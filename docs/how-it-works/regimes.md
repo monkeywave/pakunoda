@@ -104,7 +104,7 @@ lost the blob. Types must come from somewhere else. The legs run in one of two
 orders, depending on whether any BTF blob was found, and stop at the first that
 completes.
 
-![Two rows of steps: with no BTF blob found, kallsyms and the note, then vmcoreinfo types, layout types, donor and WS8; with blobs found but none parsed, Mode C under --research, then WS8, then the same preparation and the vmcoreinfo-types, layout-types and donor legs](../assets/diagrams/regimes-no-btf-orders.svg)
+![Two rows of steps: with no BTF blob found, the kallsyms scan, hardware anchor, note and table carves, then vmcoreinfo types, layout types, donor and WS8; with blobs found but none parsed, Mode C under --research, then WS8, then the same preparation and the vmcoreinfo-types, layout-types and donor legs; in both rows a run that no step completes ends with an error](../assets/diagrams/regimes-no-btf-orders.svg)
 
 **First order: no BTF blob found.** After the kallsyms scan, the hardware anchor, the
 vmcoreinfo note and the table carves

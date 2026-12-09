@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 400" width="800" height="400" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 424" width="800" height="424" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">Cross-checks between the banner, BTF, kallsyms and the vmcoreinfo note</title>
-  <desc id="d">Four sources drawn as boxes: linux_banner at the top, the vmcoreinfo note in the middle, BTF with its DATASEC records bottom left, kallsyms bottom right. Each solid edge carries numbered checks the code makes; the legend gives each check and what happens on disagreement. Banner and note: 1, the note's OSRELEASE must equal the banner release or the note is refused; 2, on a dump with several releases the running kernel's note switches the banner. Note and kallsyms: 3, one displacement must explain every shared symbol or the note is refused; 4, a table the running note contradicts is passed over; 5, a note-directed table whose locations or _stext disagree is refused and the search runs; 6, KERNELOFFSET must pass three gates or the slide is refused with a warning. Banner and kallsyms: 7, the one copy placing a running init_task is switched to; 8, a kallsyms linux_banner address selects its copy. Banner and BTF: 9, BTF copies tie-break on the nearest running banner, a rank only; 10, a banner more than 128 MiB from every BTF and kallsyms anchor is switched for a closer copy. Note and BTF: 11, OFFSET and SIZE lines against the emitted types, a warning only. BTF and kallsyms: 12, kallsyms names must agree on one DATASEC section base or the section is refused; 13, per-CPU evidence must name one base or the per-CPU symbols are dropped. Two dashed edges mark checks the code does not make: a, banner release text against BTF, which carries no release; b, banner bytes against kallsyms, which only places copies.</desc>
+  <desc id="d">Four sources drawn as boxes: linux_banner at the top, the vmcoreinfo note in the middle, BTF with its DATASEC records bottom left, kallsyms bottom right. The kallsyms box also stands for the symbol table built on it: kallsyms plus the tiers that ran before a check; checks 8, 12 and 13 read that table. Each solid edge carries numbered checks the code makes; the legend gives each check and what happens on disagreement. Banner and note: 1, the note's OSRELEASE must equal the banner release or the note is refused; 2, on a dump with several releases the running kernel's note switches the banner. Note and kallsyms: 3, one displacement must explain every shared symbol or the note is refused; 4, a table the running note contradicts is passed over; 5, a note-directed table whose locations or _stext disagree is refused and the search runs; 6, when kallsyms decodes in the link frame, KERNELOFFSET must pass three gates or the note's slide is refused with a warning; with no kallsyms slide at all the note's offset is taken ungated. Banner and kallsyms: 7, the one copy placing a running init_task is switched to; 8, the symbol table's linux_banner, translated to a physical offset, selects the copy there. Banner and BTF: 9, BTF copies tie-break on the nearest running banner, a rank only; 10, a banner more than 128 MiB from every BTF and kallsyms anchor is switched for a closer copy. Note and BTF: 11, OFFSET and SIZE lines against the emitted types, a warning only. BTF and the symbol table: 12, the names a DATASEC section shares with the symbol table must agree on one section base or the section is refused; 13, the per-CPU offsets, from the BTF DATASEC and the __ksymtab carve, and the table's __per_cpu_start and per-CPU names must name one base or the per-CPU symbols are dropped. Two dashed edges mark checks the code does not make: a, banner release text against BTF, which carries no release; b, banner bytes against kallsyms, which only places copies.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -41,7 +41,8 @@
   <text x="30" y="346">BTF</text>
   <text x="30" y="360" class="small">+ DATASEC records</text>
   <rect class="sym" x="310" y="330" width="130" height="36"/>
-  <text x="320" y="353">kallsyms</text>
+  <text x="320" y="346">kallsyms</text>
+  <text x="320" y="360" class="small">+ symbol table</text>
 
   <!-- badges -->
   <rect class="badge" x="215" y="135" width="30" height="16" rx="8"/>
@@ -70,7 +71,7 @@
   <text x="470" y="160" class="small">5</text><text x="492" y="160" class="small">directed tables, _stext</text><text x="672" y="160" class="small">→ refuse, search</text>
   <text x="470" y="178" class="small">6</text><text x="492" y="178" class="small">KERNELOFFSET gates</text><text x="672" y="178" class="small">→ refuse slide</text>
   <text x="470" y="196" class="small">7</text><text x="492" y="196" class="small">copy placing init_task</text><text x="672" y="196" class="small">→ switch banner</text>
-  <text x="470" y="214" class="small">8</text><text x="492" y="214" class="small">kallsyms linux_banner VA</text><text x="672" y="214" class="small">→ switch banner</text>
+  <text x="470" y="214" class="small">8</text><text x="492" y="214" class="small">symbol-table linux_banner</text><text x="672" y="214" class="small">→ switch banner</text>
   <text x="470" y="232" class="small">9</text><text x="492" y="232" class="small">BTF copy nearest banner</text><text x="672" y="232" class="small">→ rank only</text>
   <text x="470" y="250" class="small">10</text><text x="492" y="250" class="small">banner &gt; 128 MiB away</text><text x="672" y="250" class="small">→ switch banner</text>
   <text x="470" y="268" class="small">11</text><text x="492" y="268" class="small">OFFSET()/SIZE() vs types</text><text x="672" y="268" class="small">→ warn only</text>
@@ -79,4 +80,6 @@
   <text x="470" y="334" class="small">a</text><text x="492" y="334" class="small">banner release vs BTF</text><text x="672" y="334" class="small">→ no check</text>
   <text x="470" y="352" class="small">b</text><text x="492" y="352" class="small">banner bytes vs kallsyms</text><text x="672" y="352" class="small">→ no check</text>
   <text x="470" y="378" class="small">(BTF names no release; kallsyms only places copies)</text>
+  <text x="470" y="396" class="small">(8, 12, 13 read the symbol table: kallsyms and</text>
+  <text x="476" y="410" class="small">the tiers before; 13 also takes __ksymtab offsets)</text>
 </svg>

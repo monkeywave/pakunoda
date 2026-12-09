@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 430" width="800" height="430" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 456" width="800" height="456" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">kernel_cap_t before and from Linux 6.3: the BTF typedef graph and the user_types entries it gives</title>
-  <desc id="d">Two panels. Left, before 6.3: the cred struct's member cap_effective has type TYPEDEF kernel_cap_t, which names STRUCT kernel_cap_struct of 8 bytes with member cap, an array of two 32-bit words. The ISF gets two user_types entries, kernel_cap_struct and a copy of it under kernel_cap_t. Right, from 6.3: the same typedef names an anonymous STRUCT of 8 bytes with one 64-bit member val. The ISF gets unnamed_ followed by a hash, and a copy under kernel_cap_t; there is no kernel_cap_struct. In both panels the member descriptor of cred.cap_effective names kernel_cap_t, the typedef. The choice follows the shape of the BTF, not a kernel version test. Sizes are the kernel's; the hash is illustrative.</desc>
+  <desc id="d">Two panels. Left, before 6.3: the cred struct's member cap_effective has type TYPEDEF kernel_cap_t, which names STRUCT kernel_cap_struct of 8 bytes with member cap, an array of two 32-bit words. The ISF gets two user_types entries, kernel_cap_struct and a copy of it under kernel_cap_t. Right, from 6.3: the same typedef names an anonymous STRUCT of 8 bytes with one 64-bit member val. The ISF gets unnamed_ followed by a hash, and a copy under kernel_cap_t; there is no kernel_cap_struct. In both panels the member descriptor of cred.cap_effective names kernel_cap_t, the typedef. The choice follows the shape of the BTF, not a kernel version test. A typedef gets no copy when a struct, union, FWD or earlier typedef already owns its name, or when the aggregate has no entry to copy. The name after unnamed_ is 16 hex digits of a SHA-1 over the kind, the size and each member's name, BTF type id, bit offset and bit size, so the same shape can hash differently in another BTF table; the one shown is illustrative. Sizes are the kernel's.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -73,7 +73,9 @@
   <rect class="word" x="420" y="322" width="360" height="22"/>
   <text x="428" y="337">{"kind": "struct", "name": "kernel_cap_t"}</text>
 
-  <text x="20" y="374" class="small">Rule: a TYPEDEF that resolves to a STRUCT or UNION, under a name no aggregate already owns, gets a copy</text>
-  <text x="20" y="390" class="small">of that entry, and a member declared with the typedef names the typedef. No kernel version is tested.</text>
-  <text x="20" y="406" class="small">The hash after unnamed_ is illustrative (16 hex digits of a SHA-1 over kind, size and members).</text>
+  <text x="20" y="374" class="small">Rule: a TYPEDEF that resolves to a STRUCT or UNION gets a copy of that entry under its own name, unless</text>
+  <text x="20" y="390" class="small">a struct, union, FWD or earlier typedef owns the name or the aggregate has no entry; a member declared</text>
+  <text x="20" y="406" class="small">with a copied typedef names the typedef. No kernel version is tested.</text>
+  <text x="20" y="426" class="small">The hash after unnamed_ is illustrative: 16 hex digits of a SHA-1 over kind, size and each member's</text>
+  <text x="20" y="442" class="small">name, BTF type id, bit offset and bit size, so the same shape can hash differently in another BTF table.</text>
 </svg>

@@ -151,7 +151,8 @@ lives in `kernel/crash_core.c`.
 
 **The check.** The scanner looks for the bytes `OSRELEASE=`
 ([`_VMCOREINFO_PATTERN`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/vmcoreinfo_scanner.py#L50))
-across every physical region, keeping at most 64 hits
+across every physical region, keeping at most
+[64](../reference/thresholds.md#vmcoreinfo-pattern-hits) hits
 ([`_scan`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/vmcoreinfo_scanner.py#L121)).
 At each hit it reads [`_NOTE_READ_BYTES`](../reference/thresholds.md#vmcoreinfo-note-read),
 16 KiB, starting 64 bytes before the hit
@@ -166,10 +167,11 @@ The `vmcoreinfo_data` copy starts a fresh page, so its run also takes the previo
 bytes after their last NUL, at most 64. When there are such bytes and they do not end in a
 line break, the same rule drops that copy.
 
-Each surviving note scores `0.4 + 0.1` per evidence item, capped at 0.95
+Each surviving note scores [`0.4`](../reference/thresholds.md#vmcoreinfo-confidence-base)
+`+ 0.1` per evidence item, capped at 0.95
 ([`_note_result`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/vmcoreinfo_scanner.py#L173)).
 An item is one kind of line found, and `NUMBER(phys_base)` and `SYMBOL(page_offset_base)`
-each add one more. The three best notes are kept
+each add one more. The [three](../reference/thresholds.md#vmcoreinfo-results-kept) best notes are kept
 ([`_scan`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/vmcoreinfo_scanner.py#L125)).
 
 The parser keeps these lines and ignores the rest:

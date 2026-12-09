@@ -6,6 +6,8 @@ technique: [post-merge]
 source:
   - src/pakunoda/symbol_synthesis/text_bounds.py
   - src/pakunoda/pipeline_stages/post_merge.py
+  - src/pakunoda/pipeline_stages/merged_tiers.py
+  - src/pakunoda/pipeline_stages/keys.py
   - src/pakunoda/arch/x86_64.py
   - src/pakunoda/arch/aarch64.py
   - src/pakunoda/arch/base.py
@@ -17,8 +19,9 @@ tests:
 # `_text`
 
 The linker symbol at the start of the kernel image, Volatility's lower kernel-text bound.
-Volatility 3's `linux.kthreads` requires it, and `linux.check_syscall`, `linux.check_idt` and
-`linux.lsmod` read it when present (`core/vol3_contract.py`). They use only its address.
+Volatility 3's `linux.kthreads` requires it, and `linux.check_syscall` and `linux.check_idt` read
+it when present (`core/vol3_contract.py`). The contract also lists it for `linux.lsmod`, which
+never reads it. They use only its address.
 
 ## At a glance
 
@@ -26,7 +29,7 @@ Volatility 3's `linux.kthreads` requires it, and `linux.check_syscall`, `linux.c
 |---|---|
 | Kernel object | `extern char _text[]` declared in [`_text`](https://elixir.bootlin.com/linux/v6.12/source/include/asm-generic/sections.h#L35), set by the linker script |
 | Used when | the symbol table names `_stext` but not `_text`, which is the usual state of a `CONFIG_KALLSYMS_ALL=n` table |
-| Architectures | x86_64 and aarch64. x86_32 declines: `_stext` does not sit at `_text` there |
+| Architectures | x86_64 and aarch64. x86_32 declines: `_stext` can sit above `_text` there (`0x10e8` above it on 2.6.26) |
 | Kernel versions | every release with `_stext` in the table |
 | Pakunoda function | `text_bounds.recover_text_symbol` through `ArchDefinition.text_from_stext` |
 
@@ -52,15 +55,14 @@ are addresses, not objects. The linker script defines them.
 Without `CONFIG_KALLSYMS_ALL`, `scripts/kallsyms.c` keeps only symbols whose address falls in its
 [`text_ranges`](https://elixir.bootlin.com/linux/v6.12/source/scripts/kallsyms.c#L51-L53), which
 open at `_stext`. On aarch64 `_text` lies below `_stext` and is dropped, while `_stext` survives.
-On x86_64 the two share an address, so the range test alone does not explain a missing `_text`;
-the code records only that no `CONFIG_KALLSYMS_ALL=n` kernel in its test corpus carries `_text`
-(`recovery/fingerprints.py`). Either way the tier below fills the gap only when it exists.
+On x86_64 the two share an address, so the range test alone does not explain a missing `_text`.
+Either way the tier below fills the gap only when it exists.
 
 ## How Pakunoda finds it
 
-The post-merge tier runs on the BTF leg, after every other source has filled the merged symbol
-table, so `_stext` and `_end` are final when it reads them
+The post-merge tier runs on the BTF leg, after every other source except the `_etext` tier
 ([`pipeline.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline.py#L445)).
+That tier supplies neither `_stext` nor `_end`, so both are final when this tier reads them.
 It is a no-op unless `_text` is missing and `_stext` is present (`text_bound_gap`). Under
 `CONFIG_KALLSYMS=n` an earlier source has to supply `_stext`, for example the VMCOREINFO note,
 which exports [`_stext`](https://elixir.bootlin.com/linux/v6.12/source/kernel/vmcore_info.c#L148).
@@ -71,8 +73,8 @@ which exports [`_stext`](https://elixir.bootlin.com/linux/v6.12/source/kernel/vm
    - x86_64 returns `_stext` itself. Nothing is read.
    - aarch64 proposes `_stext − 0x10000`. If the Image magic is there, the candidate is accepted
      when `_end` is unknown or `image_size` equals `_end − candidate`, and declined when it does not.
-     If the header cannot confirm (magic absent or unreadable), the candidate is accepted only when
-     `_stext` is 64 KiB-aligned.
+     If the header cannot say (magic absent or unreadable, or `image_size` unreadable while `_end`
+     is known), the candidate is accepted only when `_stext` is 64 KiB-aligned.
    - The default, used by x86_32, declines.
 3. **De-shift and adopt.** The answer moves back to the link frame and fills the gap with
    provenance `text-from-stext`. The tier records its outcome under `text_from_stext_tier`.
@@ -88,8 +90,8 @@ flowchart TD
     A -->|yes| B{architecture}
     B -->|x86_64: = _stext| D[_text, de-shifted]
     B -->|aarch64| C(Image header at _stext - 64 KiB)
-    C -->|size fits, or no magic and aligned| D
-    C -->|size contradicts, or no magic and misaligned| X[declined]
+    C -->|header confirms, or cannot say and aligned| D
+    C -->|header contradicts, or cannot say and misaligned| X[declined]
     B -->|other| X
 ```
 
@@ -131,7 +133,8 @@ the identity.
 is de-shifted to `0xffff800080000000`.
 
 **Pinned by.** [`test_text_symbol_gap.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_text_symbol_gap.py#L70)
-(`TestTextSymbolGap`; `test_aarch64_reads_runtime_frame_and_deshifts`; `test_noop_on_complete_table`).
+(`TestTextSymbolGap`; `TestRecoverTextSymbol.test_aarch64_reads_runtime_frame_and_deshifts`;
+`TestMergeTextSymbol.test_noop_on_complete_table`).
 
 ### x86_64: `_text` is `_stext`
 
@@ -152,19 +155,24 @@ relies on the same identity, and the [`_stext` bound on `init_task`](../../how-i
 reads either name.
 
 **Pinned by.** [`test_text_from_stext.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/arch/test_text_from_stext.py#L61)
-(`test_x86_64_returns_stext`) and `test_x86_64_adopts_without_building_reads` in
+(`test_x86_64_returns_stext`, whose reader raises on any read, so the hook reads nothing and the
+tier never builds the reader) and `test_x86_64_adopts_without_building_reads` in
 [`test_text_symbol_gap.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_text_symbol_gap.py#L141),
-which also shows that x86_64 never builds the reader.
+which pins the adoption and its record.
 
 ### aarch64: one 64 KiB step, checked against the Image header
 
 **What is read.** Up to two fields of the arm64 Image header at the candidate `_text`: the
 4-byte [`magic`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/image.h#L53)
-at offset `0x38`, which must equal
+at offset `0x38`
+([`_IMAGE_HEADER_MAGIC_OFFSET`](../../reference/thresholds.md#aarch64-image-header-magic-offset)),
+which must equal
 [`ARM64_IMAGE_MAGIC`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/image.h#L6),
 `"ARM\x64"`, and the 8-byte
 [`image_size`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/image.h#L48)
-at offset `0x10`, read in the architecture's byte order. Both offsets follow from
+at offset `0x10`
+([`_IMAGE_HEADER_SIZE_OFFSET`](../../reference/thresholds.md#aarch64-image-header-size-offset)),
+read in the architecture's byte order. Both offsets follow from
 [`struct arm64_image_header`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/image.h#L44):
 two 32-bit code words and the 64-bit `text_offset` come first, then `image_size`; `flags` and
 three reserved 64-bit words put `magic` at `0x38`.
@@ -219,7 +227,8 @@ would decline even though `_stext` is aligned.
 
 **Pinned by.** [`test_text_from_stext.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/arch/test_text_from_stext.py#L66)
 (`TestAArch64`: header and size match, missing magic falls back to the layout, misaligned
-`_stext` declines, size mismatch declines, unreadable and short reads fall back,
+`_stext` declines, size mismatch declines, magic without `_end` confirms, unreadable and short
+reads fall back,
 `test_size_mismatch_beats_the_layout`) and `test_aarch64_without_btf_reads_nothing_and_falls_back_to_the_layout`
 in [`test_text_symbol_gap.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_text_symbol_gap.py#L180).
 
@@ -229,14 +238,16 @@ in [`test_text_symbol_gap.py`](https://github.com/monkeywave/pakunoda/blob/main/
 returns None.
 
 **The check.** [`_merge_text_symbol`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/merged_tiers.py#L81)
-records `{"provenance": "text-from-stext", "symbols": []}` under `text_from_stext_tier` before the
+hands the hook to `_merge_text_bound`, which records
+`{"provenance": "text-from-stext", "symbols": []}` under `text_from_stext_tier` before the
 hook runs. A None answer adds `"refusal": "the architecture could not confirm '_text' from
-'_stext'"`. A `PakunodaError` raised while reading appends *"_text recovery failed: …"* to the
-warnings and counts as a refusal. A value fills the gap through `_adopt_gap_symbols`, so a name
+'_stext'"`. A `PakunodaError` raised while the hook runs adds *"_text recovery failed: …"* to the
+warnings, and the recorded refusal is the same decline text. A failed read is not an error: it
+returns None or short bytes, which the header check treats as "cannot say". A value fills the gap through `_adopt_gap_symbols`, so a name
 another tier supplied is never replaced, and `symbols` becomes `["_text"]`.
 
 **Why this value.** No threshold. Identity is not assumed generically because it fails on 32-bit
-x86: the base hook's docstring records 2.6.26-2-686, where `_stext` sits `0x10e8` above `_text`.
+x86: the base hook's docstring records i386 2.6.26, where `_stext` sits `0x10e8` above `_text`.
 
 **Pinned by.** [`test_text_from_stext.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/arch/test_text_from_stext.py#L53)
 (`test_base_declines`, `test_x86_32_declines_because_stext_can_differ`) and
@@ -246,11 +257,11 @@ x86: the base hook's docstring records 2.6.26-2-686, where `_stext` sits `0x10e8
 ## Why the answer is unique
 
 There is no search, so there is no second candidate. The answer is a linker-script fact for the
-architecture. On aarch64 the Image header confirms it when present: its size must reach exactly to
-`_end`. When the header contradicts `_end`, the evidence is present and disagrees, and it is never
+architecture. On aarch64 the Image header confirms it when present: when `_end` is known, its size
+must reach exactly to `_end`. When the header contradicts `_end`, the evidence is present and disagrees, and it is never
 overridden by the alignment rule. Pakunoda does not assume identity generically, because the
-default hook's docstring records a 32-bit x86 counter-example: on 2.6.26-2-686 `_stext` sits `0x10e8`
-above `_text`.
+default hook's docstring records a 32-bit x86 counter-example: on i386 2.6.26 `_stext` sits
+`0x10e8` above `_text`.
 
 ### When it declines
 
@@ -259,7 +270,8 @@ above `_text`.
   recorded as the tier's refusal. This covers aarch64 when the header's `image_size` contradicts
   `_end`, or `_stext` is not 64 KiB-aligned without a header, and every architecture without a
   hook.
-- A read error inside the hook is reported as *"_text recovery failed: …"*.
+- A `PakunodaError` inside the hook adds *"_text recovery failed: …"* to the warnings, and the
+  tier records the decline text above as its refusal. An unreadable header is not an error.
 
 See [`_etext`](_etext.md) for the upper bound, [regimes](../../how-it-works/regimes.md) for when
 the tier runs, and the [symbol index](index.md) for the other recovered names.
@@ -268,6 +280,8 @@ the tier runs, and the [symbol index](index.md) for the other recovered names.
 
 - [`symbol_synthesis/text_bounds.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/text_bounds.py)
 - [`pipeline_stages/post_merge.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/post_merge.py)
+- [`pipeline_stages/merged_tiers.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/merged_tiers.py)
+- [`pipeline_stages/keys.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/keys.py)
 - [`arch/x86_64.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_64.py)
 - [`arch/aarch64.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/aarch64.py)
 - [`arch/base.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py)

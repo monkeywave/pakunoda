@@ -4,7 +4,8 @@ One page per symbol, or symbol family, that Pakunoda recovers when kallsyms does
 
 The list comes from the code, not from this page. `COMPLETION_TARGETS` in
 [`symbol_synthesis/symbol_sets.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/symbol_sets.py)
-names everything the synthesis derives. A few more names are recovered elsewhere: after the
+lists every name that a synthesis family declares. A few more names are recovered outside those
+families: by the synthesis' name-free system-call-table route, by the banner placement, after the
 merge, by the `init_task` finder, by the layout leg, or by a table carve. Symbols recovered
 together share one page. The docs tests check that every recovered name has a page and that every
 page names a recovered symbol.
@@ -37,8 +38,10 @@ The code does not group symbols by technique. It declares one
 row per recovery in `FAMILIES`, 28 rows, and sorts each row into one of four groups by its
 `optional_set`: none (the row is *demanded* and opens the
 [demand gate](../../reference/glossary.md#demand-gate)), or one of the three optional sets
-`proc_net`, `timekeeping` and `static_objects`. A further nine names have pages but no family row,
-because something other than the synthesis recovers them. The techniques below are the union of
+`proc_net`, `timekeeping` and `static_objects`. A further nine names have pages but no family row.
+Seven of them are recovered outside the synthesis. The synthesis' `function_tables` step can
+publish the other two, `ia32_sys_call_table` and `x32_sys_call_table`, through its name-free
+route. The techniques below are the union of
 the `technique:` lists on the members' pages; the `seq_afinfo` family counts as pointer chain
 only, since the shared page's post-merge tier seeks just the `*_seq_ops`.
 
@@ -48,13 +51,14 @@ only, since the shared page's post-merge tier seeks just the `*_seq_ops`.
 | `proc_net` | 1, 9 | the synthesis, else the `/proc/net` post-merge tier | pointer chain, post-merge |
 | `timekeeping` | 1, 2 | the synthesis, else the timekeeping post-merge tier | code-anchored, data scan, post-merge |
 | `static_objects` | 7, 13 | the synthesis, else the static-object post-merge tier (never for `vdso_mapping`) | data scan, code-anchored, list walk |
-| no family | –, 9 | the `init_task` finder, the layout leg, the table carves, the text-bound tiers, the signature recovery | anchor (`init_task`, `linux_banner`), list walk (`kthreadd`), table carve (the two `__tracepoints_ptrs` bounds), post-merge and code-anchored (`_text`, `_etext`), fingerprint (`ia32_sys_call_table`, `x32_sys_call_table`) |
+| no family | –, 9 | the `init_task` finder, the banner placement, the layout leg, the table carves, the text-bound tiers, the synthesis' name-free route | anchor (`init_task`, `linux_banner`), list walk (`kthreadd`), table carve (the two `__tracepoints_ptrs` bounds), post-merge and code-anchored (`_text`, `_etext`), fingerprint (`ia32_sys_call_table`, `x32_sys_call_table`) |
 
 So two of the eight techniques, anchor and table carve, recover no completion target. The
 synthesis runs only once `init_task` is known, and the anchor is what supplies it. A post-merge
-tier runs only when the synthesis did not
+object tier (`/proc/net`, timekeeping, static objects) runs only when the synthesis did not
 ([`_tier_demand`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/post_merge_tiers.py#L263));
-when it did, the synthesis has already sought the optional names.
+when it did, the synthesis has already sought the optional names. The `_text` and `_etext` tiers
+run whether or not the synthesis ran.
 
 ## All symbols
 
@@ -107,7 +111,7 @@ The Architectures column repeats each page's front matter. The table is generate
 ## Completion targets
 
 [`COMPLETION_TARGETS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/symbol_sets.py#L97)
-is every name the synthesis derives: 52 names in 28 families. 28 names are demanded
+is every name that a synthesis family declares: 52 names in 28 families. 28 names are demanded
 ([`SYNTHESIZABLE_SYMBOLS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/symbol_sets.py#L41)):
 while one of them is missing, the demand gate holds the synthesis open, and the refusal backstop
 reports it if no step explains its absence. 24 are optional
@@ -115,8 +119,8 @@ reports it if no step explains its absence. 24 are optional
 each serves one optional plugin, never opens the gate and is never swept by the backstop. Both
 sets are derived from `FAMILIES` by
 [`names_where`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/families.py#L249),
-and `tests/unit/test_catalog_snapshot.py` pins their exact contents, so a change in the code
-fails a test before it can drift from this table.
+and `tests/unit/test_catalog_snapshot.py` pins their exact contents, so a change to either set
+fails a test. No test reads the table below, so a change to a set must also be made here by hand.
 
 Demanded is the code's own rule, not membership of Volatility's list. Seven demanded names are
 not in [`VOL3_REQUIRED_SYMBOLS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/constants.py#L121):

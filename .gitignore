@@ -275,6 +275,9 @@ site/
 .lock
 paper/
 *.dwarf
+# Small donor excerpts used by the DWARF parser and ISF generator tests.
+!tests/fixtures/dwarf/debian_2_6_26_i386.dwarf
+!tests/fixtures/dwarf/debian_4_19_i686.dwarf
 !README_ARTIFACT.md
 
 .DS_Store

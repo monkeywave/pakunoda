@@ -419,7 +419,7 @@ resolves to something else. That disagreement stays visible in `arch_verdict` an
 change the run.
 
 **Illustration.** The [ladder figure](#claim-strength), bottom right: x86_32 is bound from the
-banner although the verdict says x86_64.
+banner although the cheap-tier verdict says x86_64.
 
 **Worked example** (illustrative). An Android arm64 image whose banner names no architecture
 but whose `.config` does: steps 1 and 2 are silent, the escalated verdict says aarch64, and

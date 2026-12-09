@@ -1,26 +1,26 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 464" width="780" height="464" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">KASLR on x86_64: link-time, runtime and physical addresses</title>
-  <desc id="d">The kernel image is linked at a fixed virtual address. At boot the kernel moves its virtual image by the KASLR slide and loads it at a random physical address. The image delta is the distance between a runtime image address and its physical copy. Separately, CONFIG_RANDOMIZE_MEMORY moves the direct map, vmalloc and vmemmap bases; the direct map maps all of physical memory.</desc>
+  <desc id="d">The kernel image is linked at a fixed virtual address, the frame System.map, vmlinux and the ISF use. At boot the kernel moves its virtual image by the KASLR slide and loads it at a random physical address. The image delta is the distance between a runtime image address and its physical copy. Separately, CONFIG_RANDOMIZE_MEMORY moves the direct map, vmalloc and vmemmap bases; the direct map maps all of physical memory.</desc>
   <style>
     svg { color: #1f2328; }
-    .col { fill: none; stroke: currentColor; stroke-width: 1.2; }
-    .img { fill: currentColor; fill-opacity: 0.22; stroke: currentColor; stroke-width: 1.2; }
-    .reg { fill: currentColor; fill-opacity: 0.08; stroke: currentColor; stroke-width: 1; }
-    .ln { stroke: currentColor; stroke-width: 1.4; fill: none; }
+    .col { fill: none; stroke: currentColor; stroke-width: 1; }
+    .img { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .reg { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
     .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
     text { fill: currentColor; }
     .small { font-size: 10.5px; }
     .lbl { font-weight: 600; }
   </style>
   <defs>
-    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
     </marker>
   </defs>
 
   <!-- column headers -->
   <text x="110" y="22" text-anchor="middle" class="lbl">link-time virtual</text>
-  <text x="110" y="38" text-anchor="middle" class="small">System.map, vmlinux, donor ISF</text>
+  <text x="110" y="38" text-anchor="middle" class="small">System.map, vmlinux, the ISF</text>
   <text x="390" y="22" text-anchor="middle" class="lbl">runtime virtual</text>
   <text x="390" y="38" text-anchor="middle" class="small">pointers inside the dump</text>
   <text x="660" y="22" text-anchor="middle" class="lbl">physical</text>

@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 436" width="800" height="436" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 452" width="800" height="452" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">Which checks touch which element of the ISF, and which of them gate the output</title>
-  <desc id="d">A grid. Columns are the elements of the emitted profile: base_types, user_types, enums, symbols from kallsyms, synthesized symbols, and linux_banner constant_data. Rows are the checks. A solid box means the check gates: it refuses or drops something. A dashed box means it only reports. BTF parse integrity gates base_types, user_types and enums: a copy that fails is not ranked. validate_isf with the loadability judgement reports on every element on the BTF and donor legs, where the profile is written anyway and extract exits 3, but gates every element on the vmcoreinfo-types and layout legs, together with the structural probe. The vmcoreinfo OFFSET and SIZE comparison reports on user_types only. The unique-answer rule and the agreement of two independent routes gate synthesized symbols. The Layout check gates both kinds of symbol. SYMBOL_TABLE_INVARIANTS report on both kinds of symbol.</desc>
+  <desc id="d">A grid. Columns are the elements of the emitted profile: base_types, user_types, enums, symbols from kallsyms, synthesized symbols, and linux_banner constant_data. Rows are the checks. A solid box means the check gates: it refuses or drops something. A dashed box means it only reports. BTF parse integrity gates base_types, user_types and enums: a copy that fails is not ranked. validate_isf with the loadability judgement reports on every element on the BTF, donor and WS8 legs, where the profile is written anyway and extract exits 3, but gates every element on the vmcoreinfo-types and layout legs, together with the structural probe. A vmcoreinfo note that did not cross-validate against kallsyms is gated on a swapper/0 and PID 0 read at its own offsets instead, and its structural probe only reports. The vmcoreinfo OFFSET and SIZE comparison reports on user_types only. The unique-answer rule and the agreement of two independent routes gate synthesized symbols. The Layout check gates both kinds of symbol. SYMBOL_TABLE_INVARIANTS report on both kinds of symbol.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -50,7 +50,7 @@
 
   <!-- row 2: validate_isf, BTF and donor legs -->
   <text x="20" y="158">validate_isf + loadability</text>
-  <text x="20" y="173" class="small">BTF, donor: written, extract exits 3</text>
+  <text x="20" y="173" class="small">BTF, donor, WS8: written, extract exits 3</text>
   <rect class="rep" x="334" y="150" width="50" height="22"/><text x="341" y="165" class="small">report</text>
   <rect class="rep" x="412" y="150" width="50" height="22"/><text x="419" y="165" class="small">report</text>
   <rect class="rep" x="490" y="150" width="50" height="22"/><text x="497" y="165" class="small">report</text>
@@ -59,7 +59,7 @@
   <rect class="rep" x="724" y="150" width="50" height="22"/><text x="731" y="165" class="small">report</text>
 
   <!-- row 3: validate_isf, synthesized-type legs -->
-  <text x="20" y="200">same + structural probe</text>
+  <text x="20" y="200">same + structural probe *</text>
   <text x="20" y="215" class="small">vmcoreinfo-types, layout legs</text>
   <rect class="hit" x="334" y="192" width="50" height="22"/><text x="345" y="207" class="small">gate</text>
   <rect class="hit" x="412" y="192" width="50" height="22"/><text x="423" y="207" class="small">gate</text>
@@ -92,4 +92,5 @@
 
   <text x="20" y="408" class="small">An empty cell: the check does not look at that element.</text>
   <text x="20" y="424" class="small">Cross-checks between sources run before emission and are not shown here.</text>
+  <text x="20" y="440" class="small">* A note not cross-validated against kallsyms is gated on a swapper/0, PID 0 read; its probe only reports.</text>
 </svg>

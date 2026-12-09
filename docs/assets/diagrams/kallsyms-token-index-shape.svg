@@ -42,11 +42,12 @@
   <text x="570" y="73" class="small">0–15</text>
   <rect class="hit" x="610" y="56" width="140" height="26"/>
   <text x="618" y="73">token_index</text>
-  <text x="566" y="98" class="small">padding</text>
+  <text x="566" y="50" class="small">padding</text>
   <text x="618" y="98" class="small">512 bytes, expanded below</text>
 
-  <text x="40" y="146" class="lbl">kallsyms_token_index</text>
-  <text x="200" y="146" class="small">(u16[256]; entry i = offset of token i)</text>
+  <text x="566" y="142" class="lbl">kallsyms_token_index</text>
+  <text x="566" y="158" class="small">(u16[256]; entry i =</text>
+  <text x="572" y="172" class="small">offset of token i)</text>
   <text x="48" y="170" class="small">[0]</text>
   <text x="120" y="170" class="small">[1]</text>
   <text x="192" y="170" class="small">[2]</text>
@@ -67,12 +68,12 @@
   <rect class="hit" x="470" y="176" width="72" height="26"/>
   <text x="480" y="193">1820</text>
 
-  <path class="ln" d="M60,176 L42,84" marker-end="url(#a)"/>
-  <path class="ln" d="M132,176 L114,84" marker-end="url(#a)"/>
-  <path class="ln" d="M204,176 L186,84" marker-end="url(#a)"/>
-  <path class="ln" d="M276,176 L226,84" marker-end="url(#a)"/>
-  <path class="ln" d="M348,176 L322,84" marker-end="url(#a)"/>
-  <path class="ln" d="M490,176 L472,84" marker-end="url(#a)"/>
+  <path class="ln" d="M92,176 L42,84" marker-end="url(#a)"/>
+  <path class="ln" d="M164,176 L114,84" marker-end="url(#a)"/>
+  <path class="ln" d="M236,176 L186,84" marker-end="url(#a)"/>
+  <path class="ln" d="M308,176 L226,84" marker-end="url(#a)"/>
+  <path class="ln" d="M380,176 L322,84" marker-end="url(#a)"/>
+  <path class="ln" d="M522,176 L472,84" marker-end="url(#a)"/>
 
   <text x="40" y="222" class="small">must be 0</text>
   <text x="112" y="222" class="small">1..31</text>
@@ -80,8 +81,10 @@
   <text x="470" y="222" class="small">200..4000</text>
   <text x="184" y="238" class="small">step 1 = empty token</text>
   <path class="ln" d="M40,252 L400,252"/>
+  <path class="ln" d="M400,252 L436,252" stroke-dasharray="3 3"/>
   <path class="ln" d="M40,248 L40,256"/>
-  <path class="ln" d="M400,248 L400,256"/>
+  <path class="ln" d="M436,248 L436,256"/>
+  <text x="426" y="244" class="small">[5]</text>
   <text x="40" y="270" class="small">entries 0–5: fixed by the sweep regex, high byte 0 (5 = 255 // 48)</text>
   <text x="40" y="286" class="small">every step 1..48: a token of at most 47 bytes plus its NUL</text>
 

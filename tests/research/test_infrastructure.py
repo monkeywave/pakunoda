@@ -1,20 +1,20 @@
 """Tests for the research test infrastructure itself.
 
-These tests verify that DumpDescriptor loading, fixture resolution,
-and ground truth loading work correctly. They do NOT require real
-dumps and should always pass.
+Descriptor loading is tested with temporary files. The real_dump tests
+also check the inventory and paired artifacts in the local research corpus.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+
+import pytest
 
 from pakunoda.arch.machine import KNOWN_UNMODELLED_MACHINES
 from pakunoda.arch.registry import AARCH64, X86_64, list_archs
-from tests.research.conftest import (
-    DumpDescriptor,
-    load_all_descriptors,
-)
+from tests.research import conftest
+from tests.research.conftest import DumpDescriptor
 
 
 def _bad_architecture_reason(desc: DumpDescriptor) -> str:
@@ -135,34 +135,61 @@ class TestDumpDescriptor:
 
 
 class TestLoadAllDescriptors:
-    def test_loads_from_disk(self) -> None:
-        """Should find dump descriptors from meta.json files."""
-        descs = load_all_descriptors()
-        # We know the project has 22 dumps from exploration
-        assert len(descs) >= 20
+    def test_loads_from_disk(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        dumps = tmp_path / "acquired"
+        dumps.mkdir()
+        monkeypatch.setattr(conftest, "_PROJECT_ROOT", tmp_path)
+        monkeypatch.setattr(conftest, "_DUMPS_DIR", dumps)
+        monkeypatch.setattr(conftest, "_GROUND_TRUTH_DIR", tmp_path / "ground_truth")
 
-    def test_descriptors_have_required_fields(self) -> None:
-        descs = load_all_descriptors()
-        for desc in descs:
+        (dumps / "probe.lime").touch()
+        (dumps / "probe.gt.isf.json").write_text("{}")
+        (dumps / "probe.ps_at_dump.txt").touch()
+        (dumps / "probe.meta.json").write_text(
+            json.dumps(
+                {
+                    "vm_name": "probe",
+                    "kernel_version": "6.8.0",
+                    "architecture": "arm64",
+                    "dump_path": "acquired/probe.lime",
+                    "ps_at_dump_path": "acquired/probe.ps_at_dump.txt",
+                }
+            )
+        )
+        (dumps / "missing.meta.json").write_text(json.dumps({"dump_path": "acquired/missing.lime"}))
+
+        (desc,) = conftest.load_all_descriptors()
+        assert desc.vm_name == "probe"
+        assert desc.kernel_version == "6.8.0"
+        assert desc.canonical_architecture == AARCH64.name
+        assert desc.dump_path == dumps / "probe.lime"
+        assert desc.gt_isf_path == dumps / "probe.gt.isf.json"
+        assert desc.ps_at_dump_path == dumps / "probe.ps_at_dump.txt"
+
+
+@pytest.mark.real_dump
+class TestResearchCorpus:
+    def test_inventory_size(self, dump_inventory: list[DumpDescriptor]) -> None:
+        assert len(dump_inventory) >= 20
+
+    def test_descriptors_have_required_fields(self, dump_inventory: list[DumpDescriptor]) -> None:
+        for desc in dump_inventory:
             assert desc.vm_name
             assert desc.kernel_version
             assert desc.canonical_architecture is not None, _bad_architecture_reason(desc)
             assert desc.dump_path.exists()
 
-    def test_x86_and_arm64_both_present(self) -> None:
-        descs = load_all_descriptors()
-        archs = {d.canonical_architecture for d in descs}
+    def test_x86_and_arm64_both_present(self, dump_inventory: list[DumpDescriptor]) -> None:
+        archs = {d.canonical_architecture for d in dump_inventory}
         assert X86_64.name in archs
         assert AARCH64.name in archs
 
-    def test_some_have_gt_isf(self) -> None:
-        descs = load_all_descriptors()
-        with_gt = [d for d in descs if d.has_ground_truth_isf]
+    def test_some_have_gt_isf(self, dump_inventory: list[DumpDescriptor]) -> None:
+        with_gt = [d for d in dump_inventory if d.has_ground_truth_isf]
         assert len(with_gt) >= 10
 
-    def test_some_have_ps_at_dump(self) -> None:
-        descs = load_all_descriptors()
-        with_ps = [d for d in descs if d.has_ps_at_dump]
+    def test_some_have_ps_at_dump(self, dump_inventory: list[DumpDescriptor]) -> None:
+        with_ps = [d for d in dump_inventory if d.has_ps_at_dump]
         assert len(with_ps) >= 10
 
 

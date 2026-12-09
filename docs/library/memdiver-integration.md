@@ -18,9 +18,9 @@ config:
   themeVariables: {fontSize: 13px}
 ---
 flowchart LR
-    E[explicit ISF<br/>from the user] -->|miss| C[cache<br/>keyed by image hash]
-    C -->|miss| D[saved draft]
-    D -->|miss| P[Pakunoda<br/>extract_isf]
+    E[explicit ISF<br/>from the user] -->|miss| D[selected draft]
+    D -->|miss| C[cache<br/>keyed by image hash]
+    C -->|miss| P[Pakunoda<br/>extract_isf]
     P -->|miss| V[Volatility 3<br/>symbol dirs]
     V -->|miss| F[error listing<br/>every attempt]
     P -->|hit| W[write to cache]

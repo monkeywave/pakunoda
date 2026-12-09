@@ -300,7 +300,7 @@ class TestSynthesizeDataSymbols:
         kaslr_shift = 0x4_0000  # 256KB shift (matches debian-12 case)
         delta = 0xFFFF_8000_0800_0000  # typical ARM64
 
-        init_task_phys = 0x4981_8C80
+        init_task_phys = 0x0181_8C80
         init_files_va = 0xFFFF_8000_098E_C8C0 + kaslr_shift
         init_mm_va = 0xFFFF_8000_098D_C448 + kaslr_shift
         swapper_pg_dir_va = 0xFFFF_8000_0937_A000 + kaslr_shift
@@ -348,15 +348,16 @@ class TestSynthesizeDataSymbols:
         arch = AArch64Arch()
         kaslr_shift = 0x4_0000
         delta = 0xFFFF_8000_0800_0000  # kernel image delta
-        phys_offset = 0x4000_0000
+        # Keep a nonzero RAM base and the user mm outside the 8 MiB image scan.
+        phys_offset = 0x40_0000
 
-        init_task_phys = 0x10_0000  # 1 MB
+        init_task_phys = phys_offset + 0x10_0000
 
         # init_files in kernel image range
         init_files_va = 0xFFFF_8000_098E_C8C0 + kaslr_shift
 
         # active_mm → user-space mm in LINEAR MAP
-        user_mm_va = 0xFFFF_0000_C4C3_70C0 + kaslr_shift
+        user_mm_va = 0xFFFF_0000_00C3_70C0 + kaslr_shift
         # user mm pgd → also linear map (user page table)
         user_pgd_va = 0xFFFF_0000_C4A0_1000 + kaslr_shift
         user_mm_phys = (user_mm_va - 0xFFFF_0000_0000_0000) + phys_offset

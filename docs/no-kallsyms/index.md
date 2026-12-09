@@ -54,9 +54,10 @@ own names (`modules`, `mod_tree`, `prog_idr`, `tty_drivers`, and so on).
 So on a `KALLSYMS_ALL=n` or `KALLSYMS=n` kernel, recovering these names is not optional polish. It
 decides whether Volatility loads the profile at all.
 
-The converse holds too. Most recoveries are expensive, so each tier sits behind a
-[demand gate](../reference/glossary.md#demand-gate): it runs only while a name it can supply is
-still missing. On a dump whose kallsyms already names everything, the tiers below do not run.
+The converse holds too. Most recoveries are expensive, so each costly tier sits behind a
+[demand gate](../reference/glossary.md#demand-gate): it runs only while a name on its list is
+still missing. On a dump whose kallsyms already names everything, those tiers do not run. The
+vmcoreinfo merge and the BTF per-CPU and DATASEC adoption have no demand gate.
 [The demand gate](#demand-gate) in Details states exactly which list each gate reads.
 
 ## Where names come from
@@ -193,7 +194,8 @@ Everything starts from **`init_task`**. When kallsyms does not name it, Pakunoda
 task in memory by its signature (see [init_task](../how-it-works/init-task.md)). Its physical
 address and its words are then the fixed point every other recovery is positioned by. On the BTF
 leg the member offsets come from BTF; on the no-BTF layout leg, `recovery/layout/derived.py`
-derives `init_cred`, `init_files`, `init_mm` and the `kthreadd` task from `init_task`'s own words.
+derives `init_cred`, `init_files` and the `kthreadd` task from `init_task`'s own words, and
+`init_mm` from the data word that holds the page-table root.
 
 The recoveries fall into a few families:
 
@@ -205,7 +207,7 @@ The recoveries fall into a few families:
 | List walk | walk a ring from a known member to its static sentinel | `net_namespace_list`, `super_blocks`, `sched_classes` |
 | Fingerprint | identify a table by the function addresses it holds | `socket_file_ops`, `sys_call_table` |
 | Code-anchored | decode a function that touches the object and read its address operand | `log_buf`, `tty_drivers`, `ftrace_ops_list` |
-| Post-merge | a cheap tier after the merge, for one optional plugin | `_text`, `_etext`, the `*_seq_ops`, `tk_core` |
+| Post-merge | a cheap tier that runs on the merged table, after the synthesis | `_text`, `_etext`, the `*_seq_ops`, `tk_core` |
 
 Code-anchored recovery needs an instruction decoder, and only x86_64 and aarch64 have one
 (`arch/decode_x86_64.py`, `arch/decode_aarch64.py`). Every other architecture answers
@@ -230,7 +232,7 @@ flowchart LR
     I --> W(page-table walker)
     W --> N(namespace steps)
     N --> R(readers and reader steps)
-    R --> M(module heads)
+    R --> M(module head)
     M --> L(late steps)
     L --> B[backstop]
 ```
@@ -242,8 +244,8 @@ flowchart LR
 | page-table walker | the verified page-table walk (publishes nothing) |
 | namespace steps | `net_namespace_list`, then `init_pid_ns` and `init_user_ns` |
 | readers and reader steps | the shared readers, then `idt_table` and `iomem_resource` |
-| module heads | `modules`, then `mod_tree` |
-| late steps | `module_kset`, the function tables, `super_blocks`, `sockfs_ops`, `proc_net`, `log_buf`, timekeeping, `sysctl_table_root`, `mount_hash`, the static objects, the `sys_call_table` end |
+| module head | `modules` |
+| late steps | `mod_tree`, `module_kset`, the function tables, `super_blocks`, `sockfs_ops`, `proc_net`, `log_buf`, timekeeping, `sysctl_table_root`, `mount_hash`, the static objects, the `sys_call_table` end |
 | backstop | records every demanded absence no step explained |
 
 The order carries data. The image phase reads only the kernel image, through arithmetic
@@ -276,19 +278,23 @@ publish with less checking than their siblings; [What is not checked](#validatio
 
 ### Refusals are recorded
 
-Every deliberate refusal goes to `metadata["symbol_refusals"]` as `{symbol: reason}`. A warning
-reaches `result.warnings` only when the run actually needed the symbol, so the metadata record is
-the one that also explains abstentions on dumps where kallsyms already answered.
+Every deliberate refusal of the synthesis goes to `metadata["symbol_refusals"]` as
+`{symbol: reason}`. The post-merge tiers record their refusals in their own tier records (see the
+table below). A warning reaches `result.warnings` only when the run actually needed the symbol,
+so the metadata record is the one that also explains abstentions on dumps where kallsyms already
+answered.
 
 The last synthesis phase, `_backstop`, sweeps every demanded symbol (`SYNTHESIZABLE_SYMBOLS`)
 that nobody produced or explained. It records the reason *"'…' was not recovered and no step recorded why"*.
 That entry is a defect report about Pakunoda's own reporting, not a finding about the dump: some
-precondition declined without naming itself. A `mod_tree` that was never sought, because BTF
-lacks `struct mod_tree_root` or the table already names it, is not swept.
+precondition declined without naming itself. A `mod_tree` that was never sought is not swept
+either. Where BTF lacks `struct mod_tree_root`, its step records its own refusal. Where the table
+already names it, the step excuses it.
 
 ### Provenance stays in the run metadata
 
-The ISF carries only what Volatility reads: a symbol's address and type. Pakunoda's provenance
+The ISF carries only what Volatility reads: a symbol's address and type, and the
+`constant_data` of `linux_banner`. Pakunoda's provenance
 block in `metadata.producer.pakunoda` is written by
 [`pipeline_stages/provenance.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/provenance.py)
 and records the profile mode, the slide, aliases and donor identity, not where each symbol came
@@ -304,7 +310,8 @@ Where each name came from is in the run metadata, which `pakunoda extract --json
 | `system_map_adopted`, `system_map_residue_provenance` | names taken from a page-cache `System.map` |
 | `synthesized_symbols` | every address the synthesis produced, before kallsyms won the merge |
 | `kallsyms_symbols_pre_merge` | what kallsyms held for those names before the merge |
-| `symbol_refusals` | every refusal, with its reason |
+| `symbol_refusals` | every refusal of the synthesis, with its reason |
+| `proc_net_objects_provenance`, `timekeeping_objects_provenance`, `static_objects_tier`, `text_from_stext_tier`, `etext_tier` | what each post-merge tier adopted and why it refused |
 | `static_object_provenance` | the route behind each optional static object |
 | `donor_data_symbols` | donor-derived names and their witnesses |
 
@@ -324,8 +331,8 @@ every name. What the switch adds is a per-tier cross-check against the emitted t
 `forced_recovery_crosscheck_provenance`: per name, whether the tier agreed, disagreed, was the only
 answer, or refused. A disagreement is also a warning.
 
-`PakunodaConfig.verify_data_symbol_recovery` is the evaluation mode. It is a library setting, not a
-CLI option; `experiments/verify_symbol_recovery.py` sets it. It forces every memory-content
+`PakunodaConfig.verify_data_symbol_recovery` is the evaluation mode. It is a harness-only
+configuration field: neither the CLI nor the Volatility 3 plugin offers it. It forces every memory-content
 recovery to run (not the `__tracepoints_ptrs` carve or the page-cache `System.map` tier, whose
 gates only `--force-recovery tracepoints` and `--force-recovery page-cache-map` lift) and hides the recovered names from the synthesis' own input, so kallsyms cannot
 vote on the answer it later scores. The shared table, the demand gate and the merge still see
@@ -343,8 +350,8 @@ with less checking than the rest. The symbol pages link here for all three.
 
 ### The demand gate {#demand-gate}
 
-**What is read.** The symbol table as the earlier tiers left it, and one of two lists, depending
-on the tier.
+**What is read.** The symbol table as the earlier tiers left it, and the list of names the tier
+serves. Two lists serve most tiers.
 
 The synthesis reads the families declared in
 [`symbol_synthesis/families.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/families.py#L98).
@@ -358,11 +365,12 @@ form
 24 names, which never open this gate. The [symbol index](symbols/index.md#completion-targets)
 lists both sets by family.
 
-The table carves read
+The table carves and the `System.map` tiers read
 [`VOL3_REQUIRED_SYMBOLS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/constants.py#L121),
 the names a complete Volatility 3 profile carries, through
 [`unsatisfied_required_symbols`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/constants.py#L280).
-`core/vol3_contract.py` holds the per-plugin contracts those names come from.
+The tuple is broader than the per-plugin contracts in `core/vol3_contract.py`: it also lists
+names that no contract reads, such as `vmap_area_list`.
 
 The two lists overlap but are not the same. 21 of the 28 demanded names are in
 `VOL3_REQUIRED_SYMBOLS`. The other seven (`init_cred`, `init_fs`, `init_nsproxy`, `init_user_ns`,
@@ -384,9 +392,10 @@ answers for the `log_first_idx` trio, `init_top_pgt` for `init_level4_pgt`.
 | `init_task` anchor and synthesis | `init_task` is unnamed, or a demanded name is absent under every spelling ([`_symbols_absent_entirely`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/synthesis.py#L165), [gate](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/synthesis_stage.py#L81)) | `synthesis` or `hardware` |
 | `__ksymtab` carve | a required name is unsatisfied; on the BTF leg one of them must also be exported ([`KSYMTAB_SUPPLIABLE`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/constants.py#L175)) ([`_ksymtab_gate_open`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/kernel_tables.py#L205)) | `ksymtab` |
 | `__tracepoints_ptrs` carve (no-BTF leg) | an unsatisfied required name is in [`TRACEPOINTS_SUPPLIABLE`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/constants.py#L194) ([`_tracepoints_gate_open`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/kernel_tables.py#L390)) | `tracepoints` only |
-| `System.map` page-cache map | any required name is unsatisfied ([`_page_cache_map_wanted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/post_merge.py#L238)) | `page-cache-map` only |
+| `System.map` page-cache map | any required name is unsatisfied ([`_page_cache_map_wanted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/post_merge.py#L239)) | `page-cache-map` only |
 | `System.map` residue | an unsatisfied required name is one the residue can supply | `residue` |
-| post-merge tiers | the synthesis did not run, and a name of the tier's optional set is missing ([`_tier_demand`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/post_merge_tiers.py#L263)) | `proc-net` for the `/proc/net` tier; the timekeeping and static-object tiers have no flag |
+| post-merge object tiers (`/proc/net`, timekeeping, static objects) | a BTF table is present (real BTF for the static objects), the synthesis did not run, and a name of the tier's optional set is missing ([`_tier_demand`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/post_merge_tiers.py#L263)) | `proc-net` for the `/proc/net` tier; the timekeeping and static-object tiers have no flag |
+| `_text` and `_etext` tiers | the name is missing and `_stext` is present, whether or not the synthesis ran ([`_merge_text_bound`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/post_merge.py#L94)) | no flag |
 
 `TRACEPOINTS_SUPPLIABLE` holds the two table bounds, `__start___tracepoints_ptrs` and
 `__stop___tracepoints_ptrs`, and neither is in `VOL3_REQUIRED_SYMBOLS`. So that gate never opens
@@ -401,19 +410,21 @@ tracepoints, page-cache map and `/proc/net` gates open only on their own `--forc
 
 **What a closed gate leaves behind.** Mostly nothing. A closed synthesis gate writes no
 `synthesized_symbols`, no `symbol_refusals` and no `init_task_synthesis` timing; those keys
-exist only once the synthesis ran. A closed `__ksymtab` gate writes only a debug log line,
-*"__ksymtab skipped: none of the N unsatisfied required symbols is EXPORT_SYMBOL'd (…)"*, and no
-`ksymtab_adopted`. The tracepoints carve is the exception. Its closed gate is recorded through
+exist only once the synthesis ran. A closed `__ksymtab` gate writes no `ksymtab_adopted`. When
+the BTF leg's export check closes it, a debug log line says why:
+*"__ksymtab skipped: none of the N unsatisfied required symbols is EXPORT_SYMBOL'd (…)"*. When no
+required name is missing at all, the gate closes without a log line. The tracepoints carve is the
+exception. Its closed gate is recorded through
 `_skip_tier`
-([`table_carves.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/table_carves.py#L263)):
+([`table_carves.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/table_carves.py#L263-L264)):
 a `tracepoints` timing of 0.0 and the warning *"__tracepoints_ptrs skipped: no unsatisfied
 Vol3-required symbol is one the carve supplies (--force-recovery tracepoints runs it)"*.
 
 **Why this rule.** Cost, not correctness. The merge is gap-only in every case, so a tier that ran
 needlessly could not change a name kallsyms supplied. The gates exist because the tiers scan the
 dump; the tracepoints carve sweeps the whole dump. A gate that opens on a name the tier cannot
-supply would pay that cost for nothing, which is why the carves ask for a *suppliable* name
-rather than any missing one.
+supply would pay that cost for nothing. That is why the tracepoints carve, and the `__ksymtab`
+carve on the BTF leg, ask for a *suppliable* name rather than any missing one.
 
 **Worked example** (illustrative). An x86_64 BTF kernel built with `KALLSYMS_ALL=n`: kallsyms
 names functions only, so `init_task`, `init_mm` and most demanded names are absent. The
@@ -426,7 +437,7 @@ synthesis anyway and records the cross-check.
 **Pinned by.**
 [`TestKsymtabGate`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_r251_pipeline_stage_helpers.py#L76),
 [`TestCostGate`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_tracepoints.py#L148),
-[`TestTheGateExcusesWhatAnArchitectureCannotHave`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_pointer_following.py#L1556),
+[`TestTheGateExcusesWhatAnArchitectureCannotHave`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_pointer_following.py#L1557),
 and the set snapshots in
 [`test_catalog_snapshot.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_catalog_snapshot.py).
 
