@@ -1,103 +1,107 @@
-<svg xmlns="http://www.w3.org/2000/svg" color="#1f2328" viewBox="0 0 820 520" width="820" height="520" xml:space="preserve" role="img" aria-labelledby="t d" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="currentColor" stroke="currentColor">
-  <title id="t">kallsyms tables and one decode</title>
-  <desc id="d">The kallsyms tables in v6.12 memory order on the left. On the right, one kallsyms_names entry of length 3 is decoded: each token byte indexes kallsyms_token_index, which gives an offset into kallsyms_token_table; the tokens concatenate to "Dinit_task", type letter D and name init_task. The symbol's address is the matching entry of kallsyms_offsets.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 530" width="780" height="530" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">kallsyms tables in memory order, one decoded name and the address rules</title>
+  <desc id="d">Left: the kallsyms tables in v6.12 memory order, low to high: kallsyms_num_syms, kallsyms_names, kallsyms_markers, kallsyms_token_table, kallsyms_token_index, kallsyms_offsets, kallsyms_relative_base and kallsyms_seqs_of_names. Up to 6.3 the address table comes first, before kallsyms_num_syms; 6.2 and 6.3 put kallsyms_seqs_of_names between the markers and the token table; 7.0 has no kallsyms_relative_base. Right: one kallsyms_names entry of length 3 is decoded. Each token byte indexes kallsyms_token_index, which gives an offset into kallsyms_token_table, and the tokens concatenate to "Dinit_task": type letter D, name init_task. The symbol's address is entry i of the address table. Base-relative: kallsyms_relative_base plus the entry read as u32. Under KALLSYMS_ABSOLUTE_PERCPU (x86_64 SMP, up to 6.14) the entry is signed: a non-negative entry is the value itself, a per-CPU offset, and a negative entry gives kallsyms_relative_base minus 1 minus the entry. Self-relative (7.0): the entry's own address plus the entry. Absolute (older kernels): kallsyms_addresses[i]. Byte values and offsets are illustrative.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .dash { stroke-dasharray: 3 2; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
   <defs>
-    <marker id="ka" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M0,0 L10,5 L0,10 z" fill="currentColor" stroke="none"/>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
     </marker>
   </defs>
 
-  <text x="20" y="24" font-weight="bold" stroke="none">memory order (v6.12), low to high</text>
-  <g stroke-width="1">
-    <rect x="20" y="36"  width="250" height="34" fill="currentColor" fill-opacity="0.06"/>
-    <rect x="20" y="70"  width="250" height="80" fill="currentColor" fill-opacity="0.14"/>
-    <rect x="20" y="150" width="250" height="34" fill="currentColor" fill-opacity="0.06"/>
-    <rect x="20" y="184" width="250" height="60" fill="currentColor" fill-opacity="0.14"/>
-    <rect x="20" y="244" width="250" height="50" fill="currentColor" fill-opacity="0.14"/>
-    <rect x="20" y="294" width="250" height="50" fill="currentColor" fill-opacity="0.06"/>
-    <rect x="20" y="344" width="250" height="34" fill="currentColor" fill-opacity="0.06"/>
-    <rect x="20" y="378" width="250" height="34" fill="currentColor" fill-opacity="0.06"/>
-  </g>
-  <g stroke="none">
-    <text x="28" y="58">kallsyms_num_syms      u32</text>
-    <text x="28" y="90">kallsyms_names</text>
-    <text x="28" y="108" fill-opacity="0.8">[len][tok][tok]...[len]...</text>
-    <text x="28" y="126" fill-opacity="0.8">one entry per symbol</text>
-    <text x="28" y="172">kallsyms_markers  u32 per 256</text>
-    <text x="28" y="204">kallsyms_token_table</text>
-    <text x="28" y="222" fill-opacity="0.8">256 NUL-terminated tokens</text>
-    <text x="28" y="266">kallsyms_token_index</text>
-    <text x="28" y="284" fill-opacity="0.8">u16[256], offsets of tokens</text>
-    <text x="28" y="316">kallsyms_offsets</text>
-    <text x="28" y="334" fill-opacity="0.8">s32 per symbol</text>
-    <text x="28" y="366">kallsyms_relative_base</text>
-    <text x="28" y="400">kallsyms_seqs_of_names</text>
-  </g>
-  <text x="20" y="436" stroke="none" font-size="11" fill-opacity="0.8">Older kernels write the address table</text>
-  <text x="20" y="452" stroke="none" font-size="11" fill-opacity="0.8">first; Linux 7.0 has no relative_base.</text>
+  <!-- Left: the tables in v6.12 memory order -->
+  <text x="20" y="24" class="lbl">memory order (v6.12), low to high</text>
+  <rect class="word" x="20" y="36" width="250" height="34"/>
+  <text x="28" y="58">kallsyms_num_syms</text>
+  <text x="236" y="58" class="small">u32</text>
+  <rect class="sym" x="20" y="70" width="250" height="80"/>
+  <text x="28" y="92">kallsyms_names</text>
+  <text x="28" y="110" class="small">[len][tok][tok]...[len]...</text>
+  <text x="28" y="126" class="small">one entry per symbol</text>
+  <rect class="word" x="20" y="150" width="250" height="50"/>
+  <text x="28" y="172">kallsyms_markers</text>
+  <text x="28" y="190" class="small">u32 per 256 symbols</text>
+  <rect class="sym" x="20" y="200" width="250" height="50"/>
+  <text x="28" y="222">kallsyms_token_table</text>
+  <text x="28" y="240" class="small">256 NUL-terminated tokens</text>
+  <rect class="sym" x="20" y="250" width="250" height="50"/>
+  <text x="28" y="272">kallsyms_token_index</text>
+  <text x="28" y="290" class="small">u16[256], offsets of tokens</text>
+  <rect class="word" x="20" y="300" width="250" height="50"/>
+  <text x="28" y="322">kallsyms_offsets</text>
+  <text x="28" y="340" class="small">s32 per symbol</text>
+  <rect class="word" x="20" y="350" width="250" height="34"/>
+  <text x="28" y="372">kallsyms_relative_base</text>
+  <rect class="word" x="20" y="384" width="250" height="34"/>
+  <text x="28" y="406">kallsyms_seqs_of_names</text>
+  <text x="20" y="440" class="small">Up to 6.3 the address table comes first,</text>
+  <text x="20" y="455" class="small">before kallsyms_num_syms. 6.2 and 6.3 put</text>
+  <text x="20" y="470" class="small">seqs_of_names between the markers and</text>
+  <text x="20" y="485" class="small">the token table. 7.0 has no relative_base.</text>
 
-  <!-- Decode example -->
-  <text x="330" y="24" font-weight="bold" stroke="none">decoding one entry (illustrative values)</text>
+  <!-- Right: decoding one entry -->
+  <text x="310" y="24" class="lbl">decoding one entry (illustrative values)</text>
+  <text x="310" y="58">kallsyms_names entry for symbol i:</text>
+  <rect class="sym" x="310" y="68" width="50" height="28"/>
+  <rect class="word" x="360" y="68" width="50" height="28"/>
+  <rect class="word" x="410" y="68" width="50" height="28"/>
+  <rect class="word" x="460" y="68" width="50" height="28"/>
+  <text x="322" y="87">03</text>
+  <text x="372" y="87">9A</text>
+  <text x="422" y="87">5F</text>
+  <text x="472" y="87">C7</text>
+  <text x="520" y="87" class="small">length 3, then 3 token bytes</text>
+  <path class="ln" d="M270,110 C290,110 290,82 308,82" marker-end="url(#a)"/>
 
-  <text x="330" y="58" stroke="none">kallsyms_names entry for symbol i:</text>
-  <g stroke-width="1">
-    <rect x="330" y="68" width="50" height="28" fill="currentColor" fill-opacity="0.14"/>
-    <rect x="380" y="68" width="50" height="28" fill="none"/>
-    <rect x="430" y="68" width="50" height="28" fill="none"/>
-    <rect x="480" y="68" width="50" height="28" fill="none"/>
-  </g>
-  <g stroke="none">
-    <text x="342" y="87">03</text>
-    <text x="392" y="87">9A</text>
-    <text x="442" y="87">5F</text>
-    <text x="492" y="87">C7</text>
-    <text x="540" y="87" font-size="11" fill-opacity="0.8">length 3, then 3 token bytes</text>
-  </g>
+  <path class="ln" d="M445,96 L445,148" marker-end="url(#a)"/>
+  <text x="452" y="124" class="small">each token byte, in order</text>
 
-  <text x="330" y="140" stroke="none">token_index[byte]</text>
-  <g stroke-width="1">
-    <rect x="330" y="150" width="150" height="26" fill="none"/>
-    <rect x="330" y="176" width="150" height="26" fill="none"/>
-    <rect x="330" y="202" width="150" height="26" fill="none"/>
-  </g>
-  <g stroke="none">
-    <text x="338" y="168">[0x9A] = 0x2D4</text>
-    <text x="338" y="194">[0x5F] = 0x0BE</text>
-    <text x="338" y="220">[0xC7] = 0x3A1</text>
-  </g>
+  <text x="310" y="140">token_index[byte]</text>
+  <rect class="word" x="310" y="150" width="150" height="26"/>
+  <rect class="word" x="310" y="176" width="150" height="26"/>
+  <rect class="word" x="310" y="202" width="150" height="26"/>
+  <text x="318" y="168">[0x9A] = 0x2D4</text>
+  <text x="318" y="194">[0x5F] = 0x0BE</text>
+  <text x="318" y="220">[0xC7] = 0x3A1</text>
 
-  <text x="580" y="140" stroke="none">token_table + offset</text>
-  <g stroke-width="1">
-    <rect x="580" y="150" width="210" height="26" fill="none"/>
-    <rect x="580" y="176" width="210" height="26" fill="none"/>
-    <rect x="580" y="202" width="210" height="26" fill="none"/>
-  </g>
-  <g stroke="none">
-    <text x="588" y="168">0x2D4  "Dinit\0"</text>
-    <text x="588" y="194">0x0BE  "_\0"</text>
-    <text x="588" y="220">0x3A1  "task\0"</text>
-  </g>
-  <path d="M480,163 L578,163" fill="none" marker-end="url(#ka)" stroke-dasharray="3 2"/>
-  <path d="M480,189 L578,189" fill="none" marker-end="url(#ka)" stroke-dasharray="3 2"/>
-  <path d="M480,215 L578,215" fill="none" marker-end="url(#ka)" stroke-dasharray="3 2"/>
+  <text x="560" y="140">token_table + offset</text>
+  <rect class="word" x="560" y="150" width="200" height="26"/>
+  <rect class="word" x="560" y="176" width="200" height="26"/>
+  <rect class="word" x="560" y="202" width="200" height="26"/>
+  <text x="568" y="168">0x2D4  "Dinit\0"</text>
+  <text x="568" y="194">0x0BE  "_\0"</text>
+  <text x="568" y="220">0x3A1  "task\0"</text>
+  <path class="ln dash" d="M460,163 L558,163" marker-end="url(#a)"/>
+  <path class="ln dash" d="M460,189 L558,189" marker-end="url(#a)"/>
+  <path class="ln dash" d="M460,215 L558,215" marker-end="url(#a)"/>
 
-  <path d="M455,96 L455,148" fill="none" marker-end="url(#ka)"/>
-  <text x="462" y="124" stroke="none" font-size="11" fill-opacity="0.8">each token byte, in order</text>
-  <text x="330" y="270" stroke="none">tokens in entry order: "Dinit" + "_" + "task"</text>
-  <rect x="330" y="282" width="460" height="54" fill="currentColor" fill-opacity="0.14"/>
-  <g stroke="none">
-    <text x="342" y="304">"Dinit_task"  →  type letter  D</text>
-    <text x="342" y="324">                    name         init_task</text>
-  </g>
+  <text x="310" y="270">tokens in entry order: "Dinit" + "_" + "task"</text>
+  <rect class="hit" x="310" y="282" width="450" height="54"/>
+  <text x="322" y="304">"Dinit_task"</text>
+  <text x="430" y="304">→</text>
+  <text x="460" y="304">type letter</text>
+  <text x="580" y="304">D</text>
+  <text x="460" y="324">name</text>
+  <text x="580" y="324">init_task</text>
 
-  <text x="330" y="372" stroke="none">address: entry i of kallsyms_offsets</text>
-  <g stroke="none" font-size="11" fill-opacity="0.85">
-    <text x="342" y="394">base-relative:  relative_base + (u32) offsets[i]</text>
-    <text x="342" y="412">self-relative:  &amp;offsets[i] + offsets[i]</text>
-    <text x="342" y="430">absolute (old): kallsyms_addresses[i]</text>
-  </g>
-  <path d="M270,319 C300,319 300,372 326,372" fill="none" marker-end="url(#ka)"/>
-  <path d="M270,108 C300,108 300,82 328,82" fill="none" marker-end="url(#ka)"/>
+  <!-- Address of symbol i -->
+  <text x="310" y="372">address: entry i of the address table</text>
+  <path class="ln" d="M270,325 C290,325 290,368 306,368" marker-end="url(#a)"/>
+  <text x="322" y="392" class="small">base-relative:  relative_base + (u32) offsets[i]</text>
+  <text x="322" y="410" class="small">KALLSYMS_ABSOLUTE_PERCPU (x86_64 SMP, up to 6.14):</text>
+  <text x="334" y="426" class="small">offsets[i] ≥ 0: offsets[i], a per-CPU offset</text>
+  <text x="334" y="442" class="small">offsets[i] &lt; 0: relative_base − 1 − offsets[i]</text>
+  <text x="322" y="460" class="small">self-relative (7.0):  &amp;offsets[i] + offsets[i]</text>
+  <text x="322" y="476" class="small">absolute (older kernels):  kallsyms_addresses[i]</text>
 
-  <text x="20" y="500" stroke="none" font-size="11" fill-opacity="0.8">The byte values and offsets are made up for the example. The first decoded character is always the type letter.</text>
+  <text x="20" y="514" class="small">The byte values and offsets are made up for the example. The first decoded character is always the type letter.</text>
 </svg>

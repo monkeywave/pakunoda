@@ -43,7 +43,7 @@ solver in full.
 1. `_scan_window` reads `init_task` from its base to the next kallsyms symbol, capped at
    `WINDOW_CAP` (16 KiB), and takes every pointer-sized word.
 2. Each word goes through `canonical_pointer`, which applies `arch.mask_pointer` (on aarch64 it
-   strips PAC and MTE tags by re-asserting the kernel sign extension) and keeps NULL as 0.
+   strips the `KASAN_SW_TAGS` and MTE top-byte tags by re-asserting the kernel sign extension) and keeps NULL as 0.
 3. `rule_targets` resolves `init_signals` to kallsyms addresses, widened by the port's
    `required_symbol_aliases`.
 4. `_symbol_hits` collects every word equal to one of those addresses.
@@ -94,7 +94,7 @@ before any word is counted. No port lists `init_signals` under `required_symbol_
 initialiser writes into the member, and the window cap is the leg's shared bound.
 
 **Pinned by.** [`test_missing_target_refuses_rather_than_pins`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L253) (the unnamed refusal,
-shown on `sched_class`) and [`test_a_symbol_rule_without_an_alias_keeps_its_own_targets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L657).
+shown on `sched_class`) and [`test_a_symbol_rule_without_an_alias_keeps_its_own_targets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L657) (shown on `fs`).
 
 ### One word equals `&init_signals`
 
@@ -108,9 +108,11 @@ candidate offsets, and nothing is claimed.
 
 **Why this value.** `expect` is 1 because the initialiser writes `&init_signals` into one member and no other.
 The discriminator is address equality: a word that points into `init_signals` but not at its first byte is
-not a hit. One member does point into `init_signals`: [`thread_node`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1056), initialised as [`thread_node`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L144) `= LIST_HEAD_INIT(init_signals.thread_head)`. Both of its words read `&init_signals.thread_head`. [`thread_head`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched/signal.h#L99) follows four 32-bit counters (`sigcnt`, `live`, `nr_threads`, `quick_threads`), so it sits 16 bytes in on every port, and the two words never equal `&init_signals`. The match is address equality, not "points into", which is what keeps them out of the count.
+not a hit. One member does point into `init_signals`: [`thread_node`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1056), initialised as [`thread_node`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L144) `= LIST_HEAD_INIT(init_signals.thread_head)`. Both of its words read `&init_signals.thread_head`. [`thread_head`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched/signal.h#L99) follows four 32-bit counters (`sigcnt`, `live`, `nr_threads`, `quick_threads`), so from 6.1 it sits 16 bytes in on every port. Before 6.1 only three counters precede [`thread_head`](https://elixir.bootlin.com/linux/v6.0/source/include/linux/sched/signal.h#L97), so it sits 12 bytes in on x86_32 and 16 on the 64-bit ports. Either way the two words never equal `&init_signals`. The match is address equality, not "points into", which is what keeps them out of the count.
 
-![init_task words: signal equals the address of init_signals and is the one hit; the two thread_node words read init_signals plus 16 (thread_head) and are not hits](../../assets/diagrams/anchor-signal-thread-node.svg) The decoys every window shares (words of the next object, tagged pointers,
+![init_task words: signal equals the address of init_signals and is the one hit; the two thread_node words read init_signals plus 16 (thread_head) and are not hits](../../assets/diagrams/anchor-signal-thread-node.svg)
+
+The decoys every window shares (words of the next object, tagged pointers,
 per-CPU offsets) are on the leg A [decoys](../leg-a-anchors.md#decoys) list.
 
 **Illustration.** The `signal` row of the figure under *What it is in the kernel*: one word, one named
@@ -167,7 +169,7 @@ but this pin stays.
 ### When it declines
 
 - *"task_struct.signal: target(s) init_signals not in kallsyms"*: the table names no target. A
-  text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) names no data symbols, so this is the usual outcome
+  text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) does not name `init_signals`, so this is the usual outcome
   there.
 - *"task_struct.signal: expected 1 symbol hit(s) in init_task, found N (…)"*: no word, or more
   than one, equals the target. The candidate offsets are listed.

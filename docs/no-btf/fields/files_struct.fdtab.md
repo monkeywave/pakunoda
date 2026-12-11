@@ -75,7 +75,7 @@ The rule is `AnchorRule("files_struct", "fdtab", "init_files", "interior", ("ini
 [`files_struct.fdt`](files_struct.fdt.md); the
 [leg A page](../leg-a-anchors.md#resolving-init_files) explains it in full.
 
-1. `_scan_window` reads `init_files` up to the next kallsyms symbol, at most 16 KiB.
+1. `_scan_window` reads `init_files` up to the next symbol in the run's symbol table, at most 16 KiB.
 2. `_interior_targets` maps every word pointing strictly inside the window to its pointee offset,
    leaving out self-pointing `list_head` words.
 3. The one interior word whose pointee is followed, one pointer on, by another interior word is
@@ -116,14 +116,15 @@ mapped to their target offsets
 `init_files` is named by kallsyms or derived by
 [rule E′](../../no-kallsyms/symbols/init_files.md#details).
 
-**The check.** Exactly one interior word may have an interior word one pointer past its target
+**The check.** Exactly one interior word must have an interior word one pointer past its target
 ([`_resolve_files_interiors`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L782)).
 Otherwise *"files_struct.{fdt,fdtab}: expected 1 interior pointer whose pointee holds an interior
 pointer, found N (…)"* drops `fdtab` with the other three members. The decoys and why they fail are
 listed on the [`fdt` page](files_struct.fdt.md#the-one-word-whose-target-is-followed-by-an-interior-word).
 
 **Pinned by.** [`test_files_refuses_without_an_interior_chain`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L759)
-and [`test_files_refuses_two_interior_chains`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L767).
+and [`test_files_refuses_two_interior_chains`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L767)
+(shown on `fdt`).
 
 ### `fdtab` is the target of `fdt`
 
@@ -156,7 +157,8 @@ pointer after it).
 evidence `init_files+0x18 == &init_files+0x20`. (The figure shows the v6.12 layout, illustrative:
 `fdt` +0x20, `fdtab` +0x28.)
 
-**Pinned by.** [`test_init_files_interior_chain`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L549).
+**Pinned by.** [`test_init_files_interior_chain`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L549)
+(the offset only; no test asserts the tier or the evidence of `fdtab`).
 
 ## Why the answer is unique
 
@@ -165,8 +167,8 @@ The resolver does not check that `fdtab` lies directly after `fdt`, nor that its
 `NR_OPEN_DEFAULT`; it reads the offset from the pointer.
 
 On a text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) `init_files` has no name. Rule E′,
-`derived.derive_init_files`, places it from the same structure with stricter checks: a word
-pointing at the very next word within the first 64 bytes, a 32-bit `max_fds` there equal to
+`derived.derive_init_files`, places it from the same structure with stricter checks: a word at an
+offset of at most 64 bytes that points at the very next word, a 32-bit `max_fds` there equal to
 `8 * pointer_size`, and an `fd` less than 2048 bytes past `fdt`. The resolver then runs on that
 derived base.
 

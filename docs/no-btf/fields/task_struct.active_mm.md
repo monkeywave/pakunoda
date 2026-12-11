@@ -56,9 +56,9 @@ the [`pid`](task_struct.pid.md) pin, over the slots that pin left unclaimed.
 2. **Test the three known tasks.** The first word is NULL on `init_task` and on kthreadd.
    `init_task`'s second word is NULL or a kernel address. On PID 1, a user process on every
    kernel, the first word is a kernel address and the second repeats it.
-3. **Reject self-pointers.** No word of the pair, on any task, may point inside that task's own
-   `task_struct`. A saved register area on some x86_64 kernels reads such an address and passes
-   every other test.
+3. **Reject self-pointers.** The slot is refused when a word of the pair, on any task, points
+   inside that task's own sampled bytes. A saved register area on some x86_64 kernels reads such
+   an address and passes every other test.
 4. **Test the population.** At least two distinct non-NULL `mm` values, all kernel addresses;
    `active_mm == mm` on every task that has an `mm`, forgiving `EPSILON` (1 %, at least one
    task); where `mm` is NULL, the second word is NULL or a kernel address.
@@ -66,7 +66,7 @@ the [`pid`](task_struct.pid.md) pin, over the slots that pin left unclaimed.
    `mm` pointee's `pgd` must be a page-aligned kernel address whose first word reads, again
    within the tolerance.
 6. **Decide.** Exactly one surviving offset is pinned: `mm` there and `active_mm` one pointer
-   on, both `POPULATION`, witnessed by every ring task.
+   on, both `POPULATION`, witnessed by every sampled task.
 
 ```mermaid
 ---
@@ -146,8 +146,13 @@ evidence line under `active_mm:`.
 
 **Pinned by.** [`test_a_pair_that_differs_on_pid1_is_refused`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L584),
 [`test_a_kthread_borrowing_a_user_space_word_refuses`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L897),
-[`test_active_mm_mismatches_beyond_tolerance_refuse`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L903) and
-[`test_one_exiting_task_is_tolerated`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L387).
+[`test_active_mm_mismatches_beyond_tolerance_refuse`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L903),
+[`test_a_single_word_inside_its_own_task_is_enough_to_refuse`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L605)
+(shown on the second word),
+[`test_one_exiting_task_is_tolerated`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L387) and
+[`test_two_exiting_tasks_exceed_one_percent_of_35`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L399).
+The second exiting-task test pins that an exiting task is not counted: its `flags` refusal needs
+`mm` pinned. No test pins the `init_task` clause.
 
 ### Exactly one survivor
 
@@ -155,7 +160,11 @@ evidence line under `active_mm:`.
 `mm` rule's; see [`mm`](task_struct.mm.md#details). [`_decide`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L390) pins one survivor and
 emits both claims; two or more are [withheld](../../reference/glossary.md#withheld) under the name `mm`, none is refused.
 
-**Pinned by.** [`test_evidence_names_the_trio_and_the_ring`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L292).
+**Pinned by.** [`test_pins_every_population_member_on_each_architecture`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L284)
+(both claims) and
+[`test_misaligned_pgds_beyond_tolerance_refuse_the_slot`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L642)
+(no survivor, shown on `mm`). No test leaves two `mm` survivors, and none checks the
+`active_mm` evidence line.
 
 ## Why the answer is unique
 
@@ -172,11 +181,14 @@ prefers one survivor over another.
   (…)."*, naming every surviving offset.
 - No offset survives: *"'mm' was not recovered: no slot satisfies its population invariant over
   <n> tasks."*
-- The population leg did not run at all, for a ring-level reason; see
+- The population leg did not run: the page-table walk declined, or the
+  [order witness](../../reference/glossary.md#order-witness) fired. See
+  [why it needs Tier B](../leg-a-population.md#why-it-needs-tier-b).
+- The population leg stopped for a ring-level reason; see
   [its refusals](../leg-a-population.md#when-it-declines).
 
-Both refusals name `mm` only, but `active_mm` is never pinned without it, and without `mm`
-the [`flags`](task_struct.flags.md) rule is not tried. See
+Both refusals name `mm` only, but the population leg never pins `active_mm` without it, and
+without `mm` the [`flags`](task_struct.flags.md) rule is not tried. See
 [regimes](../../how-it-works/regimes.md) for when the layout leg runs and the
 [recovered fields](index.md) for the other members.
 

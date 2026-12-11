@@ -28,9 +28,9 @@ against (`core/vol3_contract.py`).
 | | |
 |---|---|
 | Kernel object | `static const struct file_operations socket_file_ops` defined in [`socket_file_ops`](https://elixir.bootlin.com/linux/v6.12/source/net/socket.c#L154); `static const struct dentry_operations sockfs_dentry_operations` defined in [`sockfs_dentry_operations`](https://elixir.bootlin.com/linux/v6.12/source/net/socket.c#L365) |
-| Used when | The symbol table does not name them. Both are `static`, so `KALLSYMS_ALL=n` hides them. The fingerprint route needs the text symbols that `KALLSYMS_ALL=n` keeps. Under `KALLSYMS=n` only the sockfs walk can answer. |
+| Used when | The symbol table does not name them. Both are `static const` data, which `KALLSYMS_ALL=n` drops. The fingerprint route needs the text symbols that `KALLSYMS_ALL=n` keeps. Under `KALLSYMS=n` only the sockfs walk can answer. |
 | Architectures | x86_64 and aarch64. Neither route has an architecture-specific step; both need BTF, and the sockfs walk reads slab objects through the verified page-table walker. |
-| Kernel versions | All BTF kernels. Members a kernel lacks drop out of the fingerprint (`sendpage` is gone from 6.5, `d_init` and `d_real` appear in 4.6). |
+| Kernel versions | All BTF kernels. Members a kernel lacks drop out of the fingerprint (`sendpage` is gone from 6.5, `d_real` appears in 4.6 and `d_init` in 4.8). |
 | Pakunoda function | `recovery.fingerprints.recover_table_symbols` (run by `FunctionTablesStep`), then `recovery.sockfs_ops.recover_sockfs_ops` (run by `SockfsOpsStep`) |
 
 ## What it is in the kernel
@@ -72,11 +72,12 @@ Two routes run in order. The second only fills what the first left open.
 **Fingerprint route** (`FunctionTablesStep`, needs a symbol table with `_etext`):
 
 1. Build the search window `[_etext, _etext + 32 MiB)`, cut at `_end` when known. Both ends must
-   translate so that the physical distance equals the virtual one.
+   translate, and their physical distance must equal the virtual one.
 2. Resolve each signature member to a BTF offset and the address it must hold. `socket_file_ops`
    expects `sock_read_iter`, `sock_write_iter`, `sock_poll`, `sock_close`, `sock_ioctl` and six
    more. `sockfs_dentry_operations` expects `sockfs_dname` in `d_dname` and NULL in twelve other
-   members. A member without a BTF offset or an exported function drops out.
+   members. A member drops out when BTF lacks its offset, or when the symbol table does not name
+   its function. A NULL member needs only its offset.
 3. Search for an anchor member's packed address (`sock_read_iter` and the other three for
    `socket_file_ops`, `sockfs_dname` for the dentry table). An anchor with 64 or more hits is not a
    rare value, and the next anchor is tried.
@@ -117,8 +118,8 @@ flowchart TD
 
 The fingerprint route shares its window, anchor search and scoring code with
 [`sys_call_table`](sys_call_table.md#details); only what differs is repeated here. The sockfs walk
-is specific to these two objects. The five steps follow the chart. The constants link to their rows
-in [Thresholds](../../reference/thresholds.md).
+is specific to these two objects. The five steps follow the chart. Constants with a row in
+[Thresholds](../../reference/thresholds.md) link to it.
 
 ### The fingerprint window
 
@@ -143,15 +144,15 @@ and [`test_fingerprints_window_clamp.py`](https://github.com/monkeywave/pakunoda
 
 **What is read.** For each signature member, the member's byte offset from BTF
 (`btf_member_offset` on `file_operations` or `dentry_operations`) and the address the symbol table
-gives the function it must hold. A member missing either half drops out
-([`_resolve_slots`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L1040)).
+gives the function it must hold. A member missing either half drops out, but a NULL member needs
+only its offset ([`_resolve_slots`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L1040)).
 Then, for each anchor in turn, every pointer-aligned occurrence of its address in the window, and
 the words at `base + offset` for every member.
 
 | Table | Members compared (member → function) | Anchors | Needed |
 |---|---|---|---|
 | [`SOCKET_FILE_OPS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L272) | `read_iter` → `sock_read_iter`, `write_iter` → `sock_write_iter`, `poll` → `sock_poll`, `release` → `sock_close`, `unlocked_ioctl` → `sock_ioctl`, `compat_ioctl` → `compat_sock_ioctl`, `mmap` → `sock_mmap`, `fasync` → `sock_fasync`, `sendpage` → `sock_sendpage`, `splice_read` → `sock_splice_read`, `show_fdinfo` → `sock_show_fdinfo` | the first four | [6](../../reference/thresholds.md#table-min-agreeing) |
-| [`SOCKFS_DENTRY_OPERATIONS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L298) | `d_dname` → `sockfs_dname`; NULL in `d_revalidate`, `d_weak_revalidate`, `d_hash`, `d_compare`, `d_delete`, `d_init`, `d_release`, `d_prune`, `d_iput`, `d_automount`, `d_manage`, `d_real` | `d_dname` | [8](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L316) |
+| [`SOCKFS_DENTRY_OPERATIONS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L298) | `d_dname` → `sockfs_dname`; NULL in `d_revalidate`, `d_weak_revalidate`, `d_hash`, `d_compare`, `d_delete`, `d_init`, `d_release`, `d_prune`, `d_iput`, `d_automount`, `d_manage`, `d_real` | `d_dname` | [8](../../reference/thresholds.md#sockfs-dentry-min-agreeing) |
 
 **The check.** With fewer resolved members than the threshold, or no anchor, the table is refused
 with `FINGERPRINT_UNDERDETERMINED_WARNING`
@@ -178,23 +179,29 @@ can never be an anchor: zero is everywhere.
 function private to the socket layer. `splice_write` is left out because the code notes its older
 target is shared by unrelated tables; `uring_cmd` and `splice_eof` are not in the signature, and
 `sendpage` drops out by itself from 6.5. So a 6.12 kernel resolves nine or ten members against a
-threshold of six. Six is a heuristic bound, not calibrated: five corroborating members beyond the
-anchor. Higher, a build missing some handlers is refused; lower, a coincidental run of pointers
-passes. For the dentry table the kernel sets only
+threshold of six, and one fewer without `CONFIG_PROC_FS`, which makes
+[`sock_show_fdinfo`](https://elixir.bootlin.com/linux/v6.12/source/net/socket.c#L146) NULL. Six
+is a heuristic bound, not calibrated: five corroborating members beyond the anchor. Higher, a build
+missing some handlers is refused; lower, a coincidental run of pointers passes.
+
+For the dentry table the kernel sets only
 [`d_dname`](https://elixir.bootlin.com/linux/v6.12/source/net/socket.c#L366), so every other member
 of [`dentry_operations`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/dcache.h#L138)
-is NULL. NULL is weak evidence, and `d_init` and `d_real` only exist from 4.6, so the code asks for
-eight of thirteen rather than all. That eight is also a heuristic bound: higher refuses older
-kernels, lower lets an empty table that happens to hold `sockfs_dname`'s address once pass.
+is NULL. NULL is weak evidence, and older kernels lack members: `d_real` exists only from 4.6 and
+`d_init` only from 4.8. So the code asks for eight of thirteen rather than all. That eight is also a
+heuristic bound: higher refuses older kernels, lower lets an empty table that happens to hold
+`sockfs_dname`'s address once pass.
 
 **Worked example** (illustrative). `sock_read_iter` is `0xffffffff81a3c2e0`. It occurs once in the
-window, at `0xffffffff8230b0d0`. BTF gives `read_iter` at offset `0x20`, so the base is
-`0xffffffff8230b0b0`. Ten members resolve and all ten words match: one base, published.
+window, at `0xffffffff8230b0d0`. BTF gives `read_iter` at offset `0x28`, after `owner`,
+`fop_flags`, `llseek`, `read` and `write`. So the base is `0xffffffff8230b0a8`. Ten members
+resolve and all ten words match: one base, published.
 
 **Pinned by.** `TestRecovery`, `TestDropOut`, `test_too_few_members_resolve`,
 `test_two_matching_tables_are_ambiguous`, `test_saturating_the_hit_cap_is_inconclusive` and
 `test_null_member_cannot_anchor` in
 [`test_fingerprints.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_fingerprints.py#L179).
+No test pins the move to a second anchor, the exact 64-hit boundary or an unreadable word.
 
 ### The sockfs superblock
 
@@ -207,14 +214,23 @@ refusal.
 ![The super_blocks ring with one sockfs superblock whose s_d_op is sockfs_dentry_operations, and the descriptor walk from a task to a struct file whose inode lies on sockfs and whose socket points back, voting for socket_file_ops](../../assets/diagrams/sockfs-ops-chain.svg)
 
 **What is read.** Seventeen BTF member offsets, listed in `SOCKFS_OPS_NO_BTF_WARNING`; if any is
-missing both names are refused. Then the ring from the recovered
+missing, every name still sought is refused. Then the ring from the recovered
 [`super_blocks`](super_blocks.md) head, and each superblock's
 [`s_magic`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/fs.h#L1266) word.
 
 **The check.** [`_sockfs_super_block`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sockfs_ops.py#L239)
-walks the ring through `s_list` and requires it to close as a doubly linked ring
-(`SOCKFS_OPS_RING_WARNING` otherwise). Exactly one superblock must hold
-`0x534f434b` in `s_magic`, compared as a whole word. Zero or several are
+walks the ring through `s_list`. The `next` chain must come back to the head within
+[`MAX_SUPER_BLOCKS`](../../reference/thresholds.md#mount-namespace-max-super-blocks) (4,096)
+nodes, and the walk must not visit a node twice. The walk accepts a
+[smear](../../reference/glossary.md#smear): at most
+[2](../../reference/thresholds.md#smeared-links-floor) back-pointers that do not point back, or
+[5 %](../../reference/thresholds.md#smeared-links-fraction) of the ring if that is more. Each
+stray `prev` must name a ring member or a
+[detached list head](../../reference/glossary.md#detached-list-head). Otherwise the walk refuses with
+`SOCKFS_OPS_RING_WARNING`.
+
+Exactly one superblock must hold [`SOCKFS_MAGIC`](../../reference/thresholds.md#sockfs-magic)
+(`0x534f434b`) in `s_magic`, compared as a whole word. Zero or several are
 `SOCKFS_OPS_NO_SOCKFS_WARNING`.
 
 **Why this value.** [`SOCKFS_MAGIC`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/magic.h#L89)
@@ -233,9 +249,10 @@ points at.
 **The check** ([`_dentry_ops`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sockfs_ops.py#L264)).
 `s_d_op` is non-zero and lies in the [kernel-image window](../../reference/glossary.md#kernel-image-window),
 and its `d_dname` is non-zero and in kernel text. Kernel text is `[_stext, _etext)` when the symbol
-table names both, else the architecture's text window intersected with the image window
+table bounds it, with `_text` in place of a missing `_stext`. Else it is the architecture's text
+window intersected with the image window
 ([`_kernel_text_predicate`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/code_reads.py#L336)).
-Otherwise `SOCKFS_DENTRY_OPS_SHAPE_WARNING`.
+If a check fails, the walk refuses with `SOCKFS_DENTRY_OPS_SHAPE_WARNING`.
 
 **Why it works.** [`sockfs_init_fs_context`](https://elixir.bootlin.com/linux/v6.12/source/net/socket.c#L411)
 hands the table to the pseudo filesystem ([`dops`](https://elixir.bootlin.com/linux/v6.12/source/net/socket.c#L417)),
@@ -243,7 +260,7 @@ which stores it in [`s_d_op`](https://elixir.bootlin.com/linux/v6.12/source/fs/l
 `static const` object is an image address, so a slab value is not it.
 
 **Pinned by.** `test_unique_answer_publishes_both` and `test_dentry_ops_without_text_d_dname_refuses`
-in [`test_sockfs_ops.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_sockfs_ops.py#L194).
+(a NULL `d_dname`) in [`test_sockfs_ops.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_sockfs_ops.py#L194).
 
 ### `socket_file_ops` by a vote of socket files
 
@@ -252,12 +269,15 @@ the `fd` array. For each open file, `f_inode`, that inode's `i_sb`, `private_dat
 `file`, and `f_op`. Then `poll` and `release` of the winning `f_op`.
 
 **The check.** The task walk stops at `init_task`, a revisit, an unreadable link or a link whose
-`prev` does not point back, and visits at most [`MAX_TASKS`](../../reference/thresholds.md#sched-class-max-tasks)
-tasks ([`_tasks`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sockfs_ops.py#L417)).
+`prev` does not point back. It follows at most
+[`MAX_TASKS`](../../reference/thresholds.md#sched-class-max-tasks) links past `init_task`
+([`_tasks`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sockfs_ops.py#L417)).
+This is the scheduling-class walk's constant, but here the cap only ends the walk.
 Tasks that share a `files_struct` are read once. A table with `max_fds` above
 [`MAX_FDS_PER_TASK`](../../reference/thresholds.md#sockfs-max-fds-per-task) = 65,536 is skipped, and
 at most [`MAX_FD_SLOTS`](../../reference/thresholds.md#sockfs-max-fd-slots) = 2^20 slots are read in
 all ([`_open_files`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sockfs_ops.py#L347)).
+
 A file counts once, and only when `f_inode->i_sb` is the sockfs superblock and
 `private_data->file` is the file itself
 ([`_is_socket_file`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sockfs_ops.py#L336)).
@@ -280,13 +300,14 @@ walk into a sweep of the dump.
 
 **Worked example** (illustrative). `sshd` holds descriptor 3, a file at `0xffff888104a2c300`. Its
 `f_inode->i_sb` is the sockfs superblock, and its socket's `file` reads back `0xffff888104a2c300`.
-Its `f_op` is `0xffffffff8230b0b0`. `systemd` holds four more socket files with the same `f_op`.
+Its `f_op` is `0xffffffff8230b0a8`. `systemd` holds four more socket files with the same `f_op`.
 Five votes, one value, image-resident, `poll` and `release` in text: published.
 
 **Pinned by.** `test_two_different_f_ops_refuse_socket_file_ops_only`,
 `test_unlinked_socket_and_regular_files_do_not_vote`, `test_too_few_socket_files_refuse`,
 `test_duplicate_descriptors_count_once`, `test_heap_resident_f_op_refuses`,
-`test_f_op_without_text_release_refuses` and `test_smeared_task_ring_keeps_the_prefix` in
+`test_f_op_without_text_release_refuses` (a NULL `release`) and
+`test_smeared_task_ring_keeps_the_prefix` in
 [`test_sockfs_ops.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_sockfs_ops.py#L203),
 and the descriptor caps in
 [`test_r249_coverage_gaps.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_r249_coverage_gaps.py).
@@ -297,7 +318,7 @@ The fingerprint asks a content question with no score. A member either holds the
 function it is named for or it does not. Every `socket_file_ops` member points at a function
 private to the socket layer, so a table holding `sock_read_iter`, `sock_poll` and `sock_close` at
 the BTF offsets is the socket table and nothing else. `sockfs_dentry_operations` has the opposite
-shape: `sockfs_dname` is stored in precisely one place, surrounded by an otherwise empty
+shape: the kernel stores `sockfs_dname` in one initialiser only, inside an otherwise empty
 `dentry_operations`. Uniqueness is half the evidence: two survivors mean the window holds two such
 things, and the route refuses rather than pick by address.
 
@@ -321,11 +342,13 @@ Fingerprint route:
 - `FINGERPRINT_AMBIGUOUS_WARNING`: several candidates did.
 
 Sockfs walk (its refusal is filed only when nothing earlier explained the absence, and its answer
-supersedes the fingerprint's refusal):
+supersedes the fingerprint's refusal). In a pipeline run the fingerprint step always files a reason
+first, so these reasons reach only a direct caller of `recover_sockfs_ops`:
 
 - `SOCKFS_OPS_NO_BTF_WARNING`: BTF lacks one of the members the walk reads.
 - `SOCKFS_OPS_NO_ANCHOR_WARNING`: `super_blocks` was not recovered.
-- `SOCKFS_OPS_RING_WARNING`: the superblock ring did not close.
+- `SOCKFS_OPS_RING_WARNING`: the superblock ring did not close, or it has more stray back-pointers
+  than a smear explains.
 - `SOCKFS_OPS_NO_SOCKFS_WARNING`: zero or several superblocks carry `SOCKFS_MAGIC`.
 - `SOCKFS_DENTRY_OPS_SHAPE_WARNING`: `s_d_op` is not image-resident or its `d_dname` is not text.
 - `SOCKET_FILE_OPS_TOO_FEW_WARNING`: fewer than two socket files were found.

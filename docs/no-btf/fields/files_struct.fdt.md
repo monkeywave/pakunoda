@@ -45,7 +45,9 @@ table embedded right after it, and inside that table sets
 [`fd`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L459) to `&init_files.fd_array[0]`.
 At run time `fdt` moves to a larger, separately allocated table once a task outgrows
 [`NR_OPEN_DEFAULT`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/fdtable.h#L24)
-descriptors; `init_files` keeps the static value.
+descriptors. `init_files` keeps the static value unless a kernel thread outgrows it:
+[`kthreadd`](https://elixir.bootlin.com/linux/v6.12/source/init/main.c#L725) and every kernel
+thread share it through [`CLONE_FILES`](https://elixir.bootlin.com/linux/v6.12/source/kernel/kthread.c#L413).
 ([symbol page](../../no-kallsyms/symbols/init_files.md))
 
 ```mermaid
@@ -78,10 +80,10 @@ The rule is `AnchorRule("files_struct", "fdt", "init_files", "interior", ("init_
 `_resolve_files_interiors` settles `fdt`, `fdtab`, `fdtable.fd` and `fd_array` together. The
 [leg A page](../leg-a-anchors.md#resolving-init_files) explains the solver in full.
 
-1. `_scan_window` reads `init_files` from its base to the next kallsyms symbol, capped at
+1. `_scan_window` reads `init_files` from its base to the next symbol in the run's symbol table, capped at
    `WINDOW_CAP` (16 KiB), and masks every word with `arch.mask_pointer`.
 2. `_interior_targets` keeps each word that points strictly inside the window, except both words
-   of a self-pointing `list_head` (the wait-queue head `resize_wait` is one).
+   of a self-pointing `list_head` (the list head inside the wait queue `resize_wait` is one).
 3. A candidate is an interior word whose pointee, one pointer further on, holds another interior
    word.
 4. Exactly one candidate must survive. Its offset is `files_struct.fdt`, an `EXACT` claim of
@@ -136,15 +138,17 @@ are never counted one by one. With no address, named or derived, the leg refuses
 **Why this value.** The cap is the leg's shared bound, sized for a whole `task_struct`; a
 `files_struct` is far smaller (`fd_array` alone is 64 pointers, 512 bytes on x86_64). The
 [`window_length`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/sizes.py#L74)
-stops at the next *indexed* symbol, and on a text-only table only text symbols and the derived
-names are indexed. A derived `init_files` then usually gets the full 16 KiB, which takes in the
-statics that follow it. Their words can pass the candidate test below, and the resolver refuses
+stops at the next *indexed* symbol. On a text-only table the index holds text symbols and, from
+v6.10, the [`__start_`](https://elixir.bootlin.com/linux/v6.12/source/scripts/kallsyms.c#L215) and
+`__stop_` section markers. It also holds names that an earlier step added, and the derived names.
+A derived `init_files` can then get the full 16 KiB, which takes in the statics that follow it. Their words can pass the candidate test below, and the resolver refuses
 with every candidate offset listed.
 
 ![Two address lines: with a full table the window stops at the next kallsyms symbol; with a text-only table it runs to the 16 KiB cap past the struct](../../assets/diagrams/anchor-window-bound.svg)
 
 **Pinned by.** [`test_a_word_past_an_unreadable_gap_is_outside_the_window`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L690)
-and [`test_instance_window_equals_the_window_the_solver_reads`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L844).
+(shown on `init_cred`) and [`test_instance_window_equals_the_window_the_solver_reads`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L844)
+(shown on `init_task`).
 
 ### Interior words, self-lists aside
 
@@ -163,14 +167,18 @@ a word whose own offset, or the offset one pointer back, holds a `list_head` who
 [`resize_wait`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L465) a self-pointing wait
 queue ([`resize_wait`](https://elixir.bootlin.com/linux/v5.1/source/fs/file.c#L460) in v5.1). Its
 `next` word points at its own offset, and the `prev` word one pointer on points there too, so
-without the exclusion `next` would pass the candidate test. The member exists since v4.2
-([`resize_wait`](https://elixir.bootlin.com/linux/v4.2/source/include/linux/fdtable.h#L51)) but
-stays zero in `init_files` before v5.1, and v3.10 has no such member at all
+without the exclusion both words would pass the candidate test. The member exists since v4.2
+([`resize_wait`](https://elixir.bootlin.com/linux/v4.2/source/include/linux/fdtable.h#L51)), and
+v3.10 has no such member at all
 ([`struct files_struct`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/fdtable.h#L45)).
+Before v5.1 it stays zero in `init_files`: the v5.0
+[`init_files`](https://elixir.bootlin.com/linux/v5.0/source/fs/file.c#L449) initialiser does not
+set it.
 A word equal to the base is not interior: nothing in `init_files` points at its own start.
 
 **Pinned by.** [`test_init_files_interior_chain`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L549):
-the synthetic `init_files` carries a self-pointing `resize_wait`, and only `fdt` is claimed.
+the synthetic `init_files` carries a self-pointing `resize_wait` at +0x8, and the test still finds
+`fdt` at +0x18.
 
 ### The one word whose target is followed by an interior word
 
@@ -220,7 +228,8 @@ lays `init_files` out as `resize_wait` +0x8 (self-pointing), `fdt` +0x18 → +0x
 (+0x28), so `fdt` is +0x18, 8 bytes, `EXACT`. When the test adds a word at +0xf0 that also points at
 +0x20, the resolver refuses with *"found 2 (+0x18, +0xf0)"*.
 
-**Pinned by.** [`test_init_files_interior_chain`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L549),
+**Pinned by.** [`test_init_files_interior_chain`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L549)
+(the offset and `EXACT`; no test asserts the width or the evidence),
 [`test_files_refuses_without_an_interior_chain`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L759),
 [`test_files_refuses_two_interior_chains`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L767)
 and, for 4-byte pointers, [`test_32_bit_pointers_scale_every_rule`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L584).
@@ -230,14 +239,16 @@ and, for 4-byte pointers, [`test_32_bit_pointers_scale_every_rule`](https://gith
 Only `fdt` points at a member that is itself followed by a pointer into the same object:
 `fdtab` opens with `max_fds` and then `fd`, which points at `fd_array`. The other interior words
 of `init_files` fail the test: `fd` points at `fd_array[0]`, whose neighbour `fd_array[1]` is an
-open file or NULL, and the bitmap pointers of `fdtab` (two before 4.4, three from 4.4) point at
+open file or NULL, and the bitmap pointers of `fdtab` (two before 4.4, as in the v3.10
+[`struct fdtable`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/fdtable.h#L24),
+three from 4.4) point at
 bitmap words whose neighbours are bitmap words or `fd_array[0]`. The rule demands one candidate and takes no
 tie-break.
 
 On a text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) `init_files` has no name. Rule E′,
 `derived.derive_init_files`, then places it from the same structure with stricter checks:
-`_fdtab_offset` wants, within the first `FDT_REACH` (64) bytes, a word pointing at the very next
-word, a 32-bit `max_fds` equal to `8 * pointer_size`, and an `fd` less than `FD_ARRAY_REACH`
+`_fdtab_offset` wants a word at an offset of at most `FDT_REACH` (64) bytes that points at the
+very next word, a 32-bit `max_fds` equal to `8 * pointer_size`, and an `fd` less than `FD_ARRAY_REACH`
 (2048) bytes past `fdt`. The resolver then runs on that derived base. It checks neither
 adjacency nor `max_fds` itself.
 
@@ -248,7 +259,7 @@ adjacency nor `max_fds` itself.
   `init_files` members are dropped.
 - *"init_files: not in kallsyms"*: no address, named or derived, so the resolver never runs.
 - *"init_files: not in kallsyms and expected 1 in-image pointer in init_task whose pointee holds
-  the fdt -> fdtab signature (…)"*: rule E′ found no unique candidate on a text-only table.
+  the fdt -> fdtab signature (…)"*: rule E′ found no unique candidate.
 
 Every refusal is recorded under `layout_types.refusals`. See
 [regimes](../../how-it-works/regimes.md) and the [field index](index.md).

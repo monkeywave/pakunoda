@@ -16,13 +16,14 @@ each answer rests on, and when it refuses to answer.
 
 ## The approach
 
-The member offsets come from three independent evidence legs, each of which pins a member only
-when exactly one candidate survives its checks.
+The member offsets come from three independent evidence legs. Each pins a member only when its
+checks leave exactly the expected candidates. That is one candidate, or for an `ORDINAL` claim an
+exact set named in declaration order (see [Tiers](#tiers)).
 
 | Leg | Evidence | Page |
 |---|---|---|
 | A, static anchors | the words of `init_task`, `init_mm` and other statics, matched against named addresses | [Leg A: static anchors](leg-a-anchors.md) |
-| A, population | invariants that hold over every task on the live task ring | [Leg A: population](leg-a-population.md) |
+| A, population | invariants that hold over the live task ring, with a small tolerance for exceptions ([`EPSILON`](../reference/thresholds.md#population-epsilon)) | [Leg A: population](leg-a-population.md) |
 | B, code offsets | displacement immediates in named kernel functions that access a member | [Leg B: code-derived offsets](leg-b-code-offsets.md) |
 | C, CRC donors | a donor profile whose modversions CRC proves its struct identical to the target's | [Leg C: CRC-certified donors](leg-c-crc-donors.md) |
 
@@ -41,7 +42,7 @@ config:
 ---
 flowchart TD
     G{gate passes?} -->|no| X[declined: donor rung]
-    G -->|yes| R(place init_task, Tier A then B)
+    G -->|yes| R(place init_task by Tier A, walk Tier B)
     R -->|no placement| X
     R --> A(derive names, leg A anchors)
     A --> O{order holds?}
@@ -52,9 +53,11 @@ flowchart TD
     E -->|refused| X
 ```
 
-Every stage is timed, and everything it decided lands in the run metadata under `layout_types`
-(printed by `pakunoda extract --json`): the merged claims with their evidence, every refusal, both
-read reports, the derived instances and the per-stage timings.
+The whole leg is timed as `layout_types` in the run's timings, and its solver stages (walker,
+derive, anchors, order, population, code) one by one. Everything the leg decided lands in the run
+metadata under `layout_types`: the merged claims with their evidence, every refusal, both read
+reports, the derived instances and the per-stage timings. The probe's verdict sits under
+`layout_types_probe`. `pakunoda extract --json` prints the metadata when the run writes a profile.
 The chart is the overview. [Details](#details) walks each step in order: the gate, the two
 readers, the derivations and anchors, the order witness, the population leg and leg B, the merge
 and the emitter.
@@ -63,7 +66,7 @@ and the emitter.
 
 Every recovered fact is a `LayoutClaim`: a struct, a member (or none, for a size), an offset, a
 width, a tier, the leg that made it, replayable evidence strings such as
-`init_task+0x9b8 == &init_mm`, and a witness count. The tier says how the claim was established.
+`init_task+0x7d0 == &init_fs`, and a witness count. The tier says how the claim was established.
 The [layout tier](../reference/glossary.md#layout-tier) is `LayoutTier` in
 [`core/layout_claims.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/layout_claims.py#L81)
 defines seven, from strongest to weakest:
@@ -78,9 +81,13 @@ defines seven, from strongest to weakest:
 | `UPSTREAM_CONSTANT` | a layout upstream fixed from a known version on | `TASK_COMM_LEN` |
 | `BOUND` | a size upper bound from kallsyms adjacency, never an offset and never an exact size | the distance from `init_task` to the next symbol |
 
+No leg emits a `CRC_CERTIFIED` or `UPSTREAM_CONSTANT` claim today. Leg C certifies a whole donor
+during donor selection, and `TASK_COMM_LEN` sets the width of the `EXACT` `comm` claim.
+
 A `BOUND` claim with a member is rejected at construction
 ([`_validate_member_claim`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/layout_claims.py#L161)). A `RecoveredLayout` refuses two claims
-for one member at different offsets, and an exact size above a bound for the same struct. It does
+for one member at different offsets, two different exact sizes for one struct, and an exact size
+above a bound for the same struct. It does
 not resolve conflicts; the merge must have done that already.
 
 ## Details
@@ -98,16 +105,17 @@ returns the first reason that applies: the leg is disabled, no architecture was 
 table names no `init_task`, or an IKCONFIG blob states `CONFIG_RANDSTRUCT`
 ([`_randstruct_enabled`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_leg.py#L52)). Then
 [`_place_init_task_for_layout`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_stage.py#L171) tries each
-image delta the run holds. A delta places `init_task` when the Tier A self-tests pass there and the
+image delta the run holds. A delta places `init_task` when no Tier A self-test fails there and the
 16 KiB window at the placed base holds an idle comm. The first placement showing `swapper/0` wins;
 else the first showing bare `swapper`.
 
-**Why these conditions.** Every leg-A rule is anchored on `init_task`'s address, so without it
-nothing can be read. A RANDSTRUCT build breaks the declaration-order assumption the `ORDINAL` and
+**Why these conditions.** Tier A's delta is placed from `init_task`, and Tier B is self-tested on
+its mapping, so without it nothing can be read. A RANDSTRUCT build breaks the declaration-order assumption the `ORDINAL` and
 `POPULATION` tiers rest on (see [the RANDSTRUCT check](#the-randstruct-check)). The idle comm is
 the [idle task](../how-it-works/init-task.md)'s own name, so a delta that does not land on it is
-not `init_task`'s. `swapper/0` is preferred because a copy still reading the compile-time
-`swapper` belongs to an image that never booted.
+not `init_task`'s. `swapper/0` is preferred because, on a kernel that names its idle tasks per CPU, a copy still
+reading the compile-time `swapper` belongs to an image that never booted. Older kernels such as
+2.6.26 never rename it, so bare `swapper` stays the fallback.
 
 **Worked example** (illustrative). A text-only table, whose `__ksymtab` carve named `init_task`,
 passes the gate. The ksymtab delta lands on a window holding `swapper/0`, so `init_task` is placed
@@ -121,13 +129,15 @@ there and the run records the placement and its comm.
 
 Every solver reads memory through one of two readers in
 [`recovery/layout/reads.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/reads.py).
-Both return `None` for every failure and pass every pointer through the architecture's mask
+Both return `None` when nothing can be read, and a `raw` read stops at the first page that fails,
+so callers check its length. Both pass every pointer through the architecture's mask
 (see [Tier A and Tier B reads](../reference/glossary.md#tier-a-and-tier-b-reads)).
 
 **Tier A, [`ImageReads`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/reads.py#L163)**, serves kernel-*image* virtual addresses only, through one constant:
 `phys = va - delta`. The delta is `init_task`'s kallsyms address minus its physical placement. It
-needs no page tables. A self-test guards it: the bytes at `linux_banner` must open with
-`Linux version `, and on aarch64 the word at `kimage_voffset` must equal the delta. An address
+needs no page tables. Two self-tests guard it: the bytes at `linux_banner` must open with
+`Linux version `, and on aarch64 the word at `kimage_voffset` must equal the delta. Each test runs
+only when the table names its symbol, and a skipped test does not block the reads. An address
 outside the image window, a slab object or the linear map, is refused rather than translated
 through a delta that does not apply to it.
 
@@ -135,21 +145,25 @@ through a delta that does not apply to it.
 root (`swapper_pg_dir`, or x86_64's `init_top_pgt` or `init_level4_pgt`). It is handed out only
 after the walk has reproduced `init_task`'s mapping, which Tier A knows independently (see
 [Page tables](../how-it-works/page-tables.md)). With no root named but `init_mm` named, the root is
-derived from `init_mm`'s page-aligned words; with neither, from the data words shaped like
-`init_mm.pgd` (the root value with `_etext` among the words after it). Either way only a unique
+derived from `init_mm`'s page-aligned words. With neither, or when `init_mm` holds no page-aligned
+word that Tier A can place, it comes from the data words shaped like `init_mm.pgd`. Such a word
+holds the root value and has `_etext` among the words after it. Either way only a unique
 word that passes the self-test is believed. When more than one address width is plausible (LA57 on x86_64, `VA_BITS` on aarch64),
 each is tried in turn, and the first walk that passes its self-test is used.
 
 The distinction matters because the tasks live in slab, outside the image. The anchors can read
 the named statics through Tier A alone and run on Tier B when it stands. The population leg
 cannot: without Tier B it refuses with *"population leg skipped: the page-table walk declined,
-and the task ring lives outside the kernel image"*. That is what happens on x86_32 PAE images,
-where the modelled walk does not reproduce `init_task`'s mapping.
+and the task ring lives outside the kernel image"*. That is what happens on x86_32 PAE images.
+When the kernel release names a PAE flavour, such as `-686-pae`, no walk is tried, because no PAE
+paging format is modelled. Otherwise the 2-level walk fails its self-test.
 
 **The check, in numbers.** Tier A's `phys` is `va - delta` for a masked address inside the
 inclusive image window, and `None` outside it or below physical 0
 ([`phys`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/reads.py#L177)). The window is anchored at the lower of
-`_text` and `_stext` ([`image_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/reads.py#L216)). The banner
+`_text` and `_stext` ([`image_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/reads.py#L216)) and reaches 1 GiB above that
+base on x86_64, 128 MiB on aarch64 and 32 MiB on x86_32. With neither symbol named, the
+architecture's default window stands. The banner
 test reads 14 bytes at `linux_banner` and compares them with `Linux version `
 ([`_banner_check`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/reads.py#L263)). Tier B's self-test walks
 `init_task_phys + delta` and must land on `init_task_phys`
@@ -160,8 +174,9 @@ at most [`MAX_RAW_BYTES`](../reference/thresholds.md#layout-max-raw-bytes), 64 K
 kernel image's mapping only, so it is never applied outside the
 [kernel-image window](../reference/glossary.md#kernel-image-window). `init_task`'s mapping is known
 from Tier A, which is why it can [self-test](../reference/glossary.md#self-test) a walk. The 64 KiB
-read cap covers the largest window (16 KiB) with room to spare and turns a runaway length into a
-refusal.
+read cap covers the largest struct window (16 KiB) with room to spare and turns a runaway length
+into a refusal. Longer scans, such as the data-side search for the root, step through the image in
+64 KiB reads.
 
 ![Three schematic address lines: the x86_64 1 GiB window from __START_KERNEL_map, the arm64 window from KIMAGE_VADDR reaching 128 MiB, and the x86_32 window inside the direct map](../assets/diagrams/kernel-image-window.svg)
 
@@ -170,7 +185,7 @@ refusal.
 **Worked example** (illustrative). `init_task` is named at `0xffffffff82a0c140` and placed at
 physical `0x2a0c140`, so the delta is `0xffffffff80000000`. The 14 bytes at
 `linux_banner − delta` read `Linux version `, so Tier A stands. A 4-level walk from
-`swapper_pg_dir` maps `0xffffffff82a0c140` to `0x2a0c140`, so Tier B stands too, and the anchors
+`init_top_pgt` maps `0xffffffff82a0c140` to `0x2a0c140`, so Tier B stands too, and the anchors
 and the population leg read through it.
 
 **Pinned by.** [`test_reads.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_reads.py#L293) (`TestImageReads`,
@@ -179,19 +194,23 @@ and the population leg read through it.
 
 ### Derived names and leg A anchors {#derive-and-anchors}
 
-**What is read.** `init_task`'s own words, for the derivations, then the six static instances,
+**What is read.** For the derivations, `init_task`'s own words (rules C, D and E′, with D following
+the task ring through Tier B) and the image's data words (rule F). Then the six static instances,
 through Tier B when the walk stood and Tier A otherwise
 ([`_solve`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L351)).
 
 **The check.** [`derive_instances`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/derived.py#L773) names what a
 text-only table lacks: `init_cred` (rule C), kthreadd's task (rule D), `init_files` (rule E′) and
-`init_mm` (rule F), plus a page-table root the walker derived. Each is gap-only, and the table
+`init_mm` (rule F).
+[`_derive`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L268)
+adds the page-table root the walker derived, as `swapper_pg_dir`. Each is gap-only, and the table
 wins every clash ([`leg.py#L375`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L375)). The anchors then
 match each instance's words against the rule table, as [Leg A: static anchors](leg-a-anchors.md#details)
 describes, rule kind by rule kind.
 
-**Why derive first.** Every anchor rule names its targets, and on a `CONFIG_KALLSYMS_ALL=n` table
-the data symbols are missing ([`KALLSYMS_ALL`](../reference/glossary.md#kallsyms-all)). Each
+**Why derive first.** Every anchor rule names its targets, and a `CONFIG_KALLSYMS_ALL=n` table
+lacks the data symbols they name, such as `init_cred` and `init_files`
+([`KALLSYMS_ALL`](../reference/glossary.md#kallsyms-all)). Each
 derivation is the unique survivor of one structural rule, so it adds names without adding guesses.
 
 **Illustration.** [Leg A](leg-a-anchors.md#kind-symbol) shows the words matched; the symbol pages
@@ -247,7 +266,9 @@ Each adjacent pair must strictly increase; an equal offset is an inversion too. 
 cannot contradict anything. On a violation `_order_witness`
 ([`leg.py#L221`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L221)) withholds the anchor leg's `ORDINAL`
 claims with one refusal per struct, *"<struct>.{<members>}: withheld -- declaration order
-contradicted"*, and the population leg and leg B are entered but return nothing.
+contradicted"*, and the population leg and leg B do not run. Their timed stages are still entered:
+the population stage records nothing, and leg B records *"code leg skipped: declaration order
+contradicted, so the model's member order is unsafe"*.
 
 **Why only EXACT pins testify.** A `symbol` anchor finds the word wherever the compiler put it, so
 its offset is true on a shuffled build as well. An `ORDINAL` assignment is only as good as the
@@ -274,7 +295,8 @@ kernel functions through Tier A, for leg B
 **The check.** Both legs are skipped when the order witness fired. The population leg also needs
 Tier B and refuses without it (*"population leg skipped: the page-table walk declined, and the task
 ring lives outside the kernel image"*). Leg B also needs an accessor model for the architecture
-and kallsyms bounds on kernel text. Each leg receives the anchor offsets that survived the witness.
+and kallsyms bounds on kernel text. When they run, both legs receive every anchor offset, and the
+population leg also receives the `task_struct` size bound.
 
 **Why this order.** The population leg samples the [task ring](../reference/glossary.md#task-ring)
 by `tasks`, which the anchors pin, and needs at least
@@ -319,8 +341,8 @@ width exceeds its struct's known size is dropped
 
 **Why no tie-break.** Two solvers that read different evidence and place a member differently mean
 one of them mis-pinned it; nothing here can tell which, so neither is believed. A `CODE` claim
-does not promote an agreeing `ORDINAL` or `POPULATION` claim because leg B's model assumes the
-same declaration order that made the claim ordinal.
+does not promote an agreeing `ORDINAL` or `POPULATION` claim. Its agreement is corroboration, not a
+stronger proof, and leg B's model rests on the same declaration order as those two tiers.
 
 ![Three members: parent agrees between the anchor and code legs and stays ORDINAL with the sources joined; pid is placed differently by the population leg and leg B and both are dropped; comm is claimed by the anchor leg alone and kept](../assets/diagrams/layout-merge-agree-disagree.svg)
 
@@ -335,7 +357,8 @@ at 1448. The refusal reads *"task_struct.pid: offset disagreement, 1440 (populat
 
 The merged claims are emitted through `build_layout_type_store`
 ([`generators/vmcoreinfo_types.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/vmcoreinfo_types.py)),
-the same minimal-ISF builder the vmcoreinfo leg uses. It writes only what `linux.pslist` needs:
+the same minimal-ISF builder the vmcoreinfo leg uses. It writes only what Volatility's loader and
+automagic stacker, `linux.pslist` and `linux.pstree` need:
 
 - `task_struct`, with each member of
   [`_TASK_MEMBER_TYPES`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/vmcoreinfo_types.py#L105) that has a claimed offset, typed as the
@@ -343,21 +366,29 @@ the same minimal-ISF builder the vmcoreinfo leg uses. It writes only what `linux
   to `mm_struct`, and so on). Members the leg pins but the emitter does not list, such as
   `children` or `cgroups`, stay in the run metadata.
 - `cred`, with `uid` and every other id the layout pins, when `uid` is pinned.
-- `list_head`, and name-only stubs for every other type Volatility's loader requires.
+- `list_head`, and name-only stubs for every other type Volatility's loader requires and for every
+  struct an emitted member points at.
+- The base types, and the symbols the stacker reads (`init_task`, `init_mm`, `init_files`,
+  `linux_banner` with its bytes, a page-table root and `pkmap_count`), each when the run holds its
+  address.
 
 Every other claim, `mm_struct.pgd` or `nsproxy.net_ns` for example, is recorded in the run
 metadata only. The [recovered fields](fields/index.md) table says which is which for every field.
 
-`sizeof(task_struct)` is the exact size when one was measured. Otherwise `BoundedSizeOracle`
-lets the tightest kallsyms bound stand in for it, and the run records that it did. `pslist` never
+`sizeof(task_struct)` is the population leg's
+[allocation stride](../reference/glossary.md#allocation-stride) when that leg claimed one, which it
+does only without a kallsyms bound. Otherwise `BoundedSizeOracle` lets the tightest kallsyms bound
+stand in for it. The run records which one it used, with its tier, under `task_struct_size`. `pslist` never
 reads the size; it walks `tasks` and reads members at their offsets.
 
-The emitter declines when a load-bearing fact is missing: *"load-bearing layout not pinned: …"*
-names each of `task_struct.comm`, `task_struct.pid`, `task_struct.tasks` and
-`sizeof(task_struct)` that the layout lacks, and adds why Tier B declined when it did. A profile
-that is emitted still has to pass the structural probe for `linux.pslist.PsList`; a refusal there
-is the leg's decline too. In every decline case the claims stay on the result for the donor rung
-below.
+The emitter returns nothing when a load-bearing fact is missing, and the leg declines with
+*"load-bearing layout not pinned: …"*. The reason names each of `task_struct.comm`,
+`task_struct.pid`, `task_struct.tasks` and `sizeof(task_struct)` that the layout lacks, and adds why
+Tier B declined when it did
+([`_unwalkable_reason`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_leg.py#L313)).
+A profile that is emitted must still pass the Volatility loadability check, the structural probe
+and the `linux.pslist.PsList` contract. A refusal at any of them is the leg's decline too. In both
+cases the claims stay on the result and in the run metadata, but no later rung reads them yet.
 
 **The check, in detail.** [`_layout_is_walkable`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/vmcoreinfo_types.py#L324)
 needs `sizeof(task_struct)` and the offsets of `comm`, `pid` and `tasks`; the size may be the
@@ -369,10 +400,11 @@ ids ([`_cred_type`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunod
 is no process list to describe, and a donor is the better answer. A guessed `uid` offset would make
 `pslist` print wrong UIDs without warning, so `cred` falls back to a name-only stub instead.
 
-**Worked example** (illustrative). The merged layout pins `comm`, `pid`, `tasks`, `real_parent`
-and `cred`, and `cred.uid`; `sizeof(task_struct)` is a `BOUND` of 0x2a40. The profile carries a
-`task_struct` of 0x2a40 bytes with those five members, a `cred` with the pinned ids, and the run
-records that the size is a bound.
+**Worked example** (illustrative). The merged layout pins the nine `task_struct` members the
+`linux.pslist` contract names: `comm`, `pid`, `tgid`, `tasks`, `real_parent`, `parent`, `mm`,
+`cred` and `files`. It also pins the `cred` ids `uid`, `gid`, `euid` and `egid`. `sizeof(task_struct)` is a
+`BOUND` of 0x2a40. The profile carries a `task_struct` of 0x2a40 bytes with those nine members, a
+`cred` with the pinned ids, and the run records that the size is a bound.
 
 **Pinned by.** [`TestDeclines`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/generators/test_vmcoreinfo_types.py#L256) and
 [`test_missing_load_bearing_members_decline_but_keep_the_claims`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_layout_leg.py#L772).
@@ -381,22 +413,29 @@ records that the size is a bound.
 
 The gate (`_layout_leg_gate` in
 [`pipeline_stages/layout_leg.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_leg.py))
-and the placement step decline with these reasons, recorded under `layout_types.declined`:
+the placement step, the emitter and the checks after it decline with these reasons, recorded under
+`layout_types.declined`:
 
 | Condition | Reason |
 |---|---|
 | `--no-layout-leg` | *"disabled for this run (--no-layout-leg)"* |
 | no architecture | *"no architecture resolved"* |
-| no kallsyms table at all | *"no kallsyms table (CONFIG_KALLSYMS=n or undecoded): the layout leg anchors on kallsyms' init_task"* |
+| no kallsyms table at all | *"no kallsyms table (CONFIG_KALLSYMS=n or undecoded): the layout leg anchors on kallsyms' init_task"*; when other sources put names in the table, *"(measured: no decoded kallsyms table; N synthesised names in the table)"* follows |
 | a text-only table with no `init_task` from any source | *"kallsyms is text-only (CONFIG_KALLSYMS_ALL=n): init_task is not named, …"*, with the measured census and what the `__ksymtab` carve did |
 | a full table that names no `init_task` | *"kallsyms names no init_task"* |
 | `RANDSTRUCT` in an IKCONFIG blob | the RANDSTRUCT decline above |
-| no candidate delta reads the idle task's `comm` in a self-tested window | *"init_task could not be placed physically: …"*, naming each delta tried |
-| Tier A reads missing or failing a self-test | *"leg failed: layout legs need verified image reads (…)"* |
+| no candidate delta reads the idle task's `comm` in a self-tested window | *"init_task could not be placed physically: …"*, naming each delta tried, or *"no image delta held by the run"* |
+| a load-bearing member or the size is still missing after the merge | *"load-bearing layout not pinned: …"*, with *"; Tier B declined: …"* when the walk declined |
+| the emitted profile fails the loadability check, the structural probe or the `linux.pslist` contract | that check's refusal |
+| a `PakunodaError` raised inside the leg | *"leg failed: …"*, with the error's message |
+
+The placement step hands the leg only Tier A reads that no self-test failed. The leg's own guard, which fails
+with *"leg failed: layout legs need verified image reads (…)"*, therefore does not fire in a
+pipeline run.
 
 A text-only table is not a decline by itself. `init_task` is exported, so the
-[`__ksymtab` carve](../no-kallsyms/index.md) or the [init_task finder](../how-it-works/init-task.md)
-usually names it, and the leg then derives the other instances it needs from `init_task`'s own
+[`__ksymtab` carve](../no-kallsyms/index.md) usually names it. The leg then derives `init_cred`,
+`init_files` and kthreadd's task from `init_task`'s own words, and `init_mm` from the image's data
 words.
 
 ## Related pages

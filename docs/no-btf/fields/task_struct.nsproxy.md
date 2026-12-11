@@ -43,7 +43,7 @@ solver in full.
 1. `_scan_window` reads `init_task` from its base to the next kallsyms symbol, capped at
    `WINDOW_CAP` (16 KiB), and takes every pointer-sized word.
 2. Each word goes through `canonical_pointer`, which applies `arch.mask_pointer` (on aarch64 it
-   strips PAC and MTE tags by re-asserting the kernel sign extension) and keeps NULL as 0.
+   strips the `KASAN_SW_TAGS` and MTE top-byte tags by re-asserting the kernel sign extension) and keeps NULL as 0.
 3. `rule_targets` resolves `init_nsproxy` to kallsyms addresses, widened by the port's
    `required_symbol_aliases`.
 4. `_symbol_hits` collects every word equal to one of those addresses.
@@ -94,7 +94,7 @@ before any word is counted. No port lists `init_nsproxy` under `required_symbol_
 initialiser writes into the member, and the window cap is the leg's shared bound.
 
 **Pinned by.** [`test_missing_target_refuses_rather_than_pins`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L253) (the unnamed refusal,
-shown on `sched_class`) and [`test_a_symbol_rule_without_an_alias_keeps_its_own_targets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L657).
+shown on `sched_class`) and [`test_a_symbol_rule_without_an_alias_keeps_its_own_targets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L657) (shown on `fs`).
 
 ### One word equals `&init_nsproxy`
 
@@ -108,7 +108,7 @@ candidate offsets, and nothing is claimed.
 
 **Why this value.** `expect` is 1 because the initialiser writes `&init_nsproxy` into one member and no other.
 The discriminator is address equality: a word that points into `init_nsproxy` but not at its first byte is
-not a hit. The single namespaces (`init_uts_ns`, `init_net` and the rest) are what `init_nsproxy`'s own words hold; `init_task` reaches them only through this pointer, so no other word of its window carries `&init_nsproxy`. The decoys every window shares (words of the next object, tagged pointers,
+not a hit. The single namespaces (`init_uts_ns`, `init_net` and the rest) are what `init_nsproxy`'s own words hold. Those words lie outside the `init_task` window, so the rule never counts them. The decoys every window shares (words of the next object, tagged pointers,
 per-CPU offsets) are on the leg A [decoys](../leg-a-anchors.md#decoys) list.
 
 **Illustration.** The `nsproxy` row of the figure under *What it is in the kernel*: one word, one named
@@ -167,7 +167,7 @@ The leg also scans `init_nsproxy` itself for the `nsproxy.*` members. That scan 
 ### When it declines
 
 - *"task_struct.nsproxy: target(s) init_nsproxy not in kallsyms"*: the table names no target. A
-  text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) names no data symbols, so this is the usual outcome
+  text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) does not name `init_nsproxy`, so this is the usual outcome
   there.
 - *"task_struct.nsproxy: expected 1 symbol hit(s) in init_task, found N (…)"*: no word, or more
   than one, equals the target. The candidate offsets are listed.

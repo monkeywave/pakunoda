@@ -14,10 +14,11 @@ shares. The code is `recover_population_layout` in
 
 ![The task ring: init_task, PID 1, kthreadd and the last task linked through the tasks list_head, with next and prev pointing at embedded nodes](../assets/diagrams/task-ring.svg)
 
-Each rule enumerates every candidate slot that no earlier claim occupies, evaluates its invariant
-over the population with a small tolerance, and pins only when exactly one slot survives. Two
-survivors are a refusal that names both; none is a refusal that says so. There are no weights and
-no tie-breaks.
+Each rule enumerates every candidate slot that no earlier claim occupies and evaluates its
+invariant over the population, some tests with a small tolerance. It pins only when exactly one
+slot survives. Two or more survivors are a refusal that names them; none is a refusal that says
+so. There are no weights. The one tie-break picks the `cred` slot to follow when the anchors did
+not pin it: the upper of two slots ([the cred ids](#pin-cred-ids)).
 
 ## Why it needs Tier B
 
@@ -28,7 +29,8 @@ reads only through Tier B, the page-table walker that has reproduced `init_task`
 layout leg records *"population leg skipped: the page-table walk declined, and the task ring
 lives outside the kernel image"*. The leg is also skipped when the
 [order witness](index.md#the-randstruct-check) fired, because every invariant below assumes
-upstream declaration order.
+upstream declaration order. That check comes first, so then only the order witness's refusal is
+recorded, even when the walk declined too.
 
 ## Walking the ring
 
@@ -44,10 +46,10 @@ config:
 flowchart TD
     W("follow tasks.next from init_task") --> N{"16+ tasks, closed?"}
     N -->|no| X[declined]
-    N -->|yes| K{"kthreadd proven?"}
+    N -->|yes| K{"three tasks found?"}
     K -->|no| X
     K -->|yes| P("pin pid/tgid, then mm/active_mm")
-    P --> F("pin flags and the cred ids")
+    P --> F("pin flags once mm is pinned, then the cred ids")
     F --> Z("promote parent pointers, claim the stride")
 ```
 
@@ -55,14 +57,15 @@ flowchart TD
    head. A chain that re-enters another node or passes `MAX_TASKS` (65,536) is no task list. When
    one `next` link is torn, the walk follows `prev` instead and reverses it.
 2. **Require a population.** A ring of fewer than `MIN_TASKS` (16) tasks is refused: the
-   invariants mean nothing over a handful.
+   invariants mean nothing over a handful. The count is of ring nodes, taken before sampling.
 3. **Sample.** Each task's first bytes are read whole, from its base up to `0x1000` past the last
    anchored member, clipped to a known size bound but never below the anchors' own end, and never
-   above 64 KiB. A task whose bytes do not read is left out of the sample.
+   above 64 KiB. A task whose bytes do not read is left out of the sample. When `init_task` or
+   PID 1 is left out, the ring counts as broken.
 4. **Identify three tasks.** The ring's first node is `init_task` and its second is PID 1.
-   kthreadd is the task `kthreadd_task` points at, and it must be on the ring and read `kthreadd`
-   at `comm`. Without `kthreadd_task` (a text-only table), it is the one sampled task whose
-   `comm` reads `kthreadd`; more than one is ambiguous and refused.
+   kthreadd is the task `kthreadd_task` points at, and it must be a sampled task and read
+   `kthreadd` at `comm`. Without `kthreadd_task` (a text-only table), it is the one sampled task
+   whose `comm` reads `kthreadd`; more than one is ambiguous and refused.
 
 The tolerance is `EPSILON`, 1 % of the sampled tasks rounded up, so at least one. It forgives the
 one or two tasks a live capture catches mid-exit. Not every test uses it: the `pid`/`tgid` trio
@@ -70,13 +73,14 @@ and distinctness tests, for example, are exact. [Details](#details) says which t
 
 ## The pins
 
-Each pin marks its bytes as claimed, so a later rule never offers a slot an earlier one took.
+The anchored members' bytes count as claimed from the start. The `pid`/`tgid` and `mm`/`active_mm`
+pins mark their bytes as claimed too, so a later rule never offers those slots again.
 
 | Member | Invariant | Tier |
 |---|---|---|
-| [`pid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1018), [`tgid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1019) | the one 4-aligned u32 pair reading 0/1/2 (both words) on `init_task`, PID 1 and kthreadd; PIDs pairwise distinct and below `PID_MAX_LIMIT`; every `tgid` is a PID; with `group_leader` anchored, `tgid == pid` exactly when the task leads its group | `POPULATION` |
-| [`mm`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L921), [`active_mm`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L922) | the one pointer pair NULL in its first word on `init_task` and kthreadd, a kernel pointer on PID 1 that the second word repeats; `active_mm == mm` wherever `mm` is set; no word pointing inside its own task; with `mm_struct.pgd` anchored, each pointee's `pgd` a page-aligned, readable kernel address | `POPULATION` |
-| [`flags`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L800) | [`PF_KTHREAD`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1682) set exactly when `mm` is NULL; [`PF_WQ_WORKER`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1665) on every `kworker/` and only on kernel threads; [`PF_SUSPEND_TASK`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1693) set on at most `EPSILON` of the tasks; kthreadd carries `PF_KTHREAD` and PID 1 does not; not part of a pointer word | `POPULATION` |
+| [`pid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1018), [`tgid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1019) | the one 4-aligned u32 pair reading 0/1/2 (both words) on `init_task`, PID 1 and kthreadd; PIDs pairwise distinct and below `PID_MAX_LIMIT`; every `tgid` is a PID; with `group_leader` anchored, `tgid == pid` exactly when the task leads its group, within the tolerance | `POPULATION` |
+| [`mm`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L921), [`active_mm`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L922) | the one pointer pair NULL in its first word on `init_task` and kthreadd, a kernel pointer on PID 1 that the second word repeats; at least two distinct `mm` objects; `active_mm == mm` wherever `mm` is set, within the tolerance; no word pointing inside its own task; with `mm_struct.pgd` anchored, each pointee's `pgd` a page-aligned, readable kernel address, within the tolerance | `POPULATION` |
+| [`flags`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L800) | [`PF_KTHREAD`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1682) set exactly when `mm` is NULL and [`PF_WQ_WORKER`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1665) on every `kworker/` and only on kernel threads, each within the tolerance; [`PF_SUSPEND_TASK`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1693) set on at most `EPSILON` of the tasks; kthreadd carries `PF_KTHREAD` and PID 1 does not; not part of a pointer word | `POPULATION` |
 | [`cred.uid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L113), [`cred.gid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L114) | the one 4-aligned octet in each task's `cred` with `uid == suid == euid == fsuid` and `gid == sgid == egid == fsgid`, all below 2^31, on at least 90 % of the creds and of the non-root creds (one inconsistent cred is forgiven when there are at least two); `init_cred` reads uid 0; at least two distinct uids | `POPULATION` |
 | `cred.suid` … `cred.fsgid` | the six slots after `gid` in the verified octet, named by declaration order | `ORDINAL` |
 
@@ -88,8 +92,8 @@ Some details the table compresses:
   test.
 - **`flags`.** One kernel-thread-correlated bit is too thin a signature on its own. Half of a
   pointer can carry bit 21 in step with the kernel threads, and so can an all-ones word. Both carry the
-  top bit on more tasks than the tolerance allows, while the real `flags` word carries it on one
-  task at most, so the top-bit test rejects both, and the containing-word test rejects a slot that is plainly part of a
+  top bit on more tasks than the tolerance allows. The real `flags` word carries it on one task at
+  most, so the top-bit test rejects both. The containing-word test runs before it and rejects a slot that is plainly part of a
   pointer. `flags` is only tried once `mm` is pinned, because the kernel-thread rule reads it.
 - **`cred`.** The slot comes from the anchors' `task_struct.cred`. Without it, the population
   looks for the slots that read `&init_cred` on `init_task`, hold kernel pointers on every task
@@ -107,27 +111,31 @@ which is why the six after `gid` are `ORDINAL`.
 ## Promoting the anchors' parent pointers
 
 The anchors pin `group_leader` and the `real_parent`/`parent` pair from `init_task` and two
-children. The ring tests them on every task: `group_leader` must name a task on the ring and be
-idempotent (the leader's leader is the leader), and each parent pointer must name a task on the
-ring. A pointer that passes is re-emitted with source `anchor+population`, `group_leader` as
-`EXACT` and the parents as `ORDINAL`. The [merge](index.md#the-merge-rule) folds it into the
-anchor claim, so the witnesses add up.
+children. Without that hop, they count `init_task`'s three self-pointers and name all three
+`ORDINAL` by declaration order. The ring tests them on every sampled task, with no tolerance:
+`group_leader` must name a sampled task and be idempotent (the leader's leader is the leader), and
+each parent pointer must name a sampled task. A pointer that passes is re-emitted with source
+`anchor+population`, `group_leader` as `EXACT` and the parents as `ORDINAL`. The
+[merge](index.md#the-merge-rule) folds it into the anchor claim, so the witnesses add up. The
+merge keeps the stronger tier. So the promotion raises `group_leader` to `EXACT` only after the
+counted fallback; after the hop, it is `EXACT` already.
 
 ## The size of `task_struct`
 
 `task_struct`s come from one slab cache,
 [`task_struct_cachep`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L1052), whose
 object size is
-[`arch_task_struct_size`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L1023). Two
-tasks in one slab sit a whole number of objects apart, so the least gap between neighbouring ring
-tasks is taken as the allocation size ([details](#size-stride)). When the anchors gave no size bound and the ring has two distinct tasks, the population
+[`arch_task_struct_size`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L1023),
+rounded up to the cache's alignment. Two tasks in one slab sit a whole number of objects apart.
+So the least gap between the sampled tasks, sorted by address, is taken as the allocation size
+([details](#size-stride)). When the anchors gave no size bound, the population
 claims that stride as `sizeof(task_struct)`, tier `POPULATION`, with evidence beginning
 `allocation stride`.
 
 The stride is the runtime allocation size, not the static `sizeof`. The code's docstring explains
 why they differ: on x86 since 4.2 the declared register area of `thread.fpu` is replaced by the
-CPU's real XSAVE size. The stride still reaches the end of every member outside that area, which
-is all `pslist` needs.
+CPU's real XSAVE size. Slab alignment can also pad the object. The stride still reaches the end of
+every member outside that area, which is all `pslist` needs.
 
 ## Details
 
@@ -137,7 +145,9 @@ calls them, then the promotion and the stride. Each says what is read, the exact
 every number comes from, and which test pins it. Constants link to their rows in
 [Thresholds](../reference/thresholds.md). Each rule pins only when exactly one candidate survives
 ([`_decide`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L390));
-two or more are [withheld](../reference/glossary.md#withheld) by name, and none is refused.
+two or more are [withheld](../reference/glossary.md#withheld) by name, and none is refused. The six
+`ORDINAL` cred ids are not a separate rule: they follow from the one `cred.uid` slot by
+declaration order.
 
 ### Walking and sampling the ring {#ring-walk}
 
@@ -154,7 +164,7 @@ starts at `init_task + tasks` and reads one pointer per node. It stops with no r
 is NULL or unreadable, when a node repeats before the head comes back, or after `MAX_TASKS` hops.
 [`_ring_nodes`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L221)
 walks `next` first and falls back to `prev`, reversed, so one torn `next` link is bridged. A ring
-of fewer than `MIN_TASKS` nodes is refused
+of fewer than `MIN_TASKS` nodes is refused, counted before sampling
 ([`_build_ring`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L328)).
 [`_sample_limit`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L258)
 sets how many bytes of each task are read: the end of the last anchored member plus
@@ -171,8 +181,11 @@ ring counts as broken.
 reads `*kthreadd_task`. The pointee must be a sampled task, and its `comm` must read `kthreadd`.
 Without the symbol, exactly one sampled task must read that `comm`
 ([`_kthreadd_by_comm`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L315)).
-Every rule afterwards forgives `ceil(n × EPSILON)` tasks, where `n` is the number of sampled
-tasks ([`tolerance`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L163)).
+A test afterwards that forgives exceptions forgives `ceil(n × EPSILON)` tasks, where `n` is the
+number of sampled tasks
+([`tolerance`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L164)).
+Each subsection below says which of its tests forgive. The cred octet counts creds instead, against
+its own floor.
 
 **Why these values.** PID 1 is the second node because
 [`rest_init`](https://elixir.bootlin.com/linux/v6.12/source/init/main.c#L701) starts
@@ -238,10 +251,12 @@ takes its own [`pid`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.
 ![Five candidate u32 pairs on init_task, PID 1, kthreadd and two ring tasks: only the pair reading 0|0, 1|1, 2|2 with distinct PIDs and every tgid a PID is pinned](../assets/diagrams/population-pid-slots.svg)
 
 **Worked example** (illustrative offsets). The pair at `0x5c0` reads `0|0`, `1|1` and `2|2` on the
-three named tasks. Across 212 tasks the PIDs are distinct and the largest is 2,804. A thread reads
-`744|731`, and `731` is a PID on the ring. The thread's `group_leader` points at task 731, not at
-itself, so its `pid != tgid` is expected. The pair at `0x5c4` reads `1|0` on PID 1 and fails the
-trio. The result is `task_struct.pid` at `0x5c0` and `tgid` at `0x5c4`.
+three named tasks. Across 212 tasks the PIDs are distinct and the largest is 2,804. Every task on
+the ring leads its thread group, because only a leader joins `init_task.tasks`
+([`list_add_tail_rcu`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2572)). A
+thread goes on its group's `thread_node` list instead. So each task reads `pid == tgid`, and its
+`group_leader` points at itself. The pair at `0x5c4` reads `1|0` on PID 1 and fails the trio. The
+result is `task_struct.pid` at `0x5c0` and `tgid` at `0x5c4`.
 
 **Pinned by.**
 [`TestPidRule`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L851)
@@ -260,8 +275,9 @@ distinct pointee and the first word of the page it names. Pointers are masked wi
 architecture's tag mask before any comparison.
 
 **The check.** The candidates are pointer-aligned offsets with two pointers' worth of unclaimed
-bytes; the `pid`/`tgid` bytes are claimed by now
-([`_pin_mm`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L575)).
+bytes ([`_pin_mm`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L575)).
+By now the anchored members' bytes are claimed, and so are the `pid`/`tgid` bytes when those were
+pinned.
 Four tests apply in order:
 
 1. [`_mm_trio_matches`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L482):
@@ -299,8 +315,8 @@ never has. The tolerance is [`EPSILON`](../reference/thresholds.md#population-ep
 
 **Worked example** (illustrative addresses). At `0x7e8`, `init_task` reads `NULL` and `&init_mm`,
 kthreadd reads `NULL` and `NULL`, and PID 1 reads `0xffff888103a1c000` twice. Across the ring there
-are 41 distinct `mm` objects, and one task, caught mid-exit, has a second word that differs
-(within the tolerance of 3). With `mm_struct.pgd` anchored at `0x48`, all 41 pointees hold a
+are 41 distinct `mm` objects. On one task the second word differs from a set first word, within
+the tolerance of 3. With `mm_struct.pgd` anchored at `0x48`, all 41 pointees hold a
 page-aligned `pgd` that reads. The candidate at `0x810` reads `NULL` on PID 1 and fails the trio.
 The result is `mm` at `0x7e8` and `active_mm` at `0x7f0`.
 
@@ -318,8 +334,8 @@ and
 `mm` word of every task; each task's `comm`; and the pointer-sized word that contains the
 candidate.
 
-**The check.** The rule runs only when `mm` was pinned, and its candidates skip the bytes already
-claimed by `pid`, `tgid`, `mm` and `active_mm`
+**The check.** The rule runs only when `mm` was pinned. Its candidates skip the claimed bytes:
+the anchored members, `pid` and `tgid` when pinned, and `mm` and `active_mm`
 ([`_pin_flags`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L708)).
 [`_flags_holds`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L665)
 rejects a slot at the first failed test:
@@ -335,8 +351,8 @@ rejects a slot at the first failed test:
    whose `comm` starts with `kworker/` but lacks `PF_WQ_WORKER`, or a task that has
    `PF_WQ_WORKER` without `PF_KTHREAD`.
 
-The survivor is claimed as `flags`, 4 bytes, tier `POPULATION`. Its evidence line gives both
-mismatch counts.
+The survivor is claimed as `flags`, 4 bytes, tier `POPULATION`. Its evidence line gives, for each
+of the two bit rules, the tasks that agree with it, such as `on 211/212 tasks`.
 
 **Why these values.** The bits are the kernel's.
 [`PF_KTHREAD`](../reference/thresholds.md#pf-kthread) is
@@ -364,14 +380,17 @@ bit 21 in step with the kernel threads, and so does an all-ones word such as `ad
 **Worked example** (illustrative values). At `0x2c`, kthreadd reads `0x00208040` (bit 21 set) and
 PID 1 reads `0x00400100` (clear). Of 212 tasks, 118 have a NULL `mm`, and all 118 carry bit 21.
 The 37 `kworker/` tasks all carry bit 5. No task carries bit 31. The containing word at `0x28`
-reads as a kernel address on no task. The slot at `0x6f0` is the lower half of `files`. It
-tracks bit 21 the same way, but its kernel-thread values carry bit 31 on 118 tasks, far above the
-tolerance of 3. The result is `flags` at `0x2c`.
+reads as a kernel address on no task. The slot at `0x6f0` is the lower half of `files`, and it
+tracks bit 21 the same way. The containing-word test refuses it first: the word at `0x6f0` is the
+whole `files` pointer, a kernel address on all 212 tasks. Its kernel-thread values would also fail
+the top-bit test, with bit 31 on 118 tasks against a tolerance of 3. The result is `flags` at
+`0x2c`.
 
 **Pinned by.**
-[`TestFlagsRule`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L428)
-and
-[`TestFlagsSweep`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L941).
+[`TestFlagsRule`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L428),
+[`TestFlagsSweep`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L941)
+and, for the `PF_KTHREAD`/`mm` count and its tolerance,
+[`TestTolerance`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L386).
 
 ### The cred ids {#pin-cred-ids}
 
@@ -399,7 +418,7 @@ takes the upper slot when there are one or two, because
 [`real_cred`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1111). Any other
 count is refused.
 [`_cred_objects`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L757)
-reads each distinct cred once, and `init_cred` must be among those that read. Each 4-aligned
+reads each distinct cred and keeps those that read in full; `init_cred` must be among them. Each 4-aligned
 offset `u` whose eight words end by the window end is a candidate
 ([`_uid_survivors`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L840)).
 The window end is `CRED_WINDOW`, or the anchors' `cred.user` offset when that is smaller
@@ -424,8 +443,8 @@ uid group and a gid group, but on a normal cred `uid`, `suid`, `euid` and `fsuid
 value. The data cannot tell those apart, so their names come from declaration order
 ([`CRED_ID_MEMBERS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/layout_claims.py#L66)),
 which is what `ORDINAL` means ([layout tier](../reference/glossary.md#layout-tier)). `uid` and
-`gid` are the anchors of each group, so they carry `POPULATION`. When `cred.uid` is withheld,
-all eight are withheld with it.
+`gid` are the anchors of each group, so they carry `POPULATION`. When `cred.uid` is not pinned,
+for any reason, none of the eight is claimed, and the one refusal names `cred.uid`.
 
 **Why these values.** [`CRED_WINDOW`](../reference/thresholds.md#population-cred-window) (128
 bytes) and [`CRED_CONSISTENT_FRACTION`](../reference/thresholds.md#population-cred-fraction) (0.9)
@@ -484,16 +503,18 @@ The ring diagram above shows the tasks the pointers must name.
 
 **The check.**
 [`_ring_stride_claims`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L1042)
-sorts the distinct task addresses and takes the least gap between neighbours. It claims that gap
-as the size of `task_struct` (the `__size` the ISF carries), tier `POPULATION`, with evidence
-starting `allocation stride` and the task count as witnesses. It claims nothing when the anchors
-gave a size bound, or when the gap is zero (fewer than two sampled tasks).
+sorts the distinct addresses of the sampled tasks and takes the least gap between neighbours. It
+claims that gap as `sizeof(task_struct)`, the `size` the ISF carries, with tier `POPULATION`. The
+field pages write it [`task_struct.__size`](fields/task_struct.__size.md). The evidence starts
+`allocation stride`, and the witnesses are the task count. It claims nothing when the
+anchors gave a size bound. The code also skips a zero gap, but that cannot occur: `init_task` and
+PID 1 are always among the sampled tasks.
 
 **Why this value.** Tasks are allocated from one slab cache,
 [`task_struct_cachep`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L1052), whose
 object size is
-[`arch_task_struct_size`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L1023) plus
-the cache's alignment. Two tasks in the same slab sit a whole number of objects apart, so
+[`arch_task_struct_size`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L1023),
+rounded up to the cache's alignment. Two tasks in the same slab sit a whole number of objects apart, so
 when two sampled tasks occupy neighbouring objects the least gap is the object size. The code
 does not check that every gap is a multiple of the least one. On a ring where no two sampled
 tasks are neighbours, the stride over-estimates the size. The stride is the runtime size, not the static `sizeof`. On x86 since 4.2,
@@ -505,8 +526,9 @@ still reaches the end of every member outside that area, which is all `linux.psl
 ![Ten slab objects of the task_struct cache, six holding sampled tasks; the gaps between neighbours are one, three, two, one and two objects, so the least gap is one object](../assets/diagrams/population-task-stride.svg)
 
 **Worked example** (illustrative addresses). The sampled tasks begin at `0xffff888100a2c000`,
-`0xffff888100a2ec40`, `0xffff888100a37f40` and so on. The least gap is `0x2c40` (11,328 bytes), so
-the claim reads `allocation stride of 212 ring task_structs = 0x2c40`.
+`0xffff888100a2ec40`, `0xffff888100a37100` and so on, one and three objects apart. The least gap is
+`0x2c40` (11,328 bytes), so the claim's evidence begins
+`allocation stride of 212 ring task_structs = 0x2c40`.
 
 **Pinned by.**
 [`TestRingStrideSize`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L1029).
@@ -514,7 +536,8 @@ the claim reads `allocation stride of 212 ring task_structs = 0x2c40`.
 ## When it declines
 
 The ring-level refusals stop the whole leg. The per-member ones, and the missing `init_cred`, drop
-only their own members.
+only their own members. An `mm` refusal also drops `flags`, which is never tried without `mm` and
+gets no refusal of its own.
 
 | Refusal | Meaning |
 |---|---|
@@ -526,7 +549,7 @@ only their own members.
 | *"… kallsyms has no 'kthreadd_task' and <n> sampled ring tasks read comm 'kthreadd', …"* | kthreadd is ambiguous |
 | *"'<member>' was withheld: <n> slots survive its population invariant (…)."* | more than one slot survives |
 | *"'<member>' was not recovered: no slot satisfies its population invariant over <n> tasks."* | none survives |
-| *"'cred.uid' was not recovered: <n> task_struct pointer slots read &init_cred …"* | no `cred` slot to follow |
+| *"'cred.uid' was not recovered: <n> task_struct pointer slots read &init_cred …"* | no single `cred` slot to follow: none, or more than two |
 | *"'cred.uid' was not recovered: init_cred's object could not be read through the cred slot."* | `init_cred` did not read |
 
 All refusals are recorded under `layout_types.refusals`.

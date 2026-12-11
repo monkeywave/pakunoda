@@ -26,7 +26,7 @@ from 5.6 on as the second of the two words of `init_nsproxy` that hold the addre
 | Architectures | x86_64, aarch64 and x86_32; the claim is one pointer: 8 bytes on x86_64 and aarch64, 4 on x86_32 |
 | Kernel versions | from 5.6 (rule `since=(5, 6)`); the kernel fills the member only with `CONFIG_TIME_NS` |
 | Tier | ORDINAL, shared with [`nsproxy.time_ns`](nsproxy.time_ns.md) |
-| Emitted to the ISF | run metadata only: the claim is recorded under `layout_types.claims`, but no `nsproxy` type is written into the ISF |
+| Emitted to the ISF | run metadata only: the claim is recorded under `layout_types.claims`. The ISF gets at most a name-only, size-0 `nsproxy` stub with no members, written when `task_struct.nsproxy` is emitted ([what reaches the ISF](../index.md#what-reaches-the-isf)) |
 | Pakunoda function | `recovery.layout.anchors.recover_static_anchors` |
 
 ## What it is in the kernel
@@ -56,7 +56,7 @@ rule: `AnchorRule("nsproxy", "time_ns", "init_nsproxy", "symbol", ("init_time_ns
 since=(5, 6), expect=2, ordinal=("time_ns", "time_ns_for_children"))`
 ([anchor rules](../reference/anchor-rules.md), [leg A](../leg-a-anchors.md)).
 
-1. At release 5.6 or later, read `init_nsproxy` up to the next kallsyms symbol (at most 16 KiB)
+1. At release 5.6 or later, read `init_nsproxy` up to the next symbol in the run's symbol table (at most 16 KiB)
    as masked pointer-sized words.
 2. Count the words equal to `&init_time_ns`; the rule needs exactly two.
 3. Sort the two hits by offset. The higher one is `time_ns_for_children`, an `ORDINAL` claim one
@@ -110,8 +110,11 @@ not in kallsyms"*. Each refusal names both members, because they come from one r
 details on the [`time_ns` page](nsproxy.time_ns.md#time-ns-release).
 
 **Pinned by.** [`test_describe_names_the_set_for_ordinal_rules`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_rules.py#L111)
-and [`test_32_bit_pointers_scale_every_rule`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L584)
-(a 4.18 run with no time pair claimed and no refusal).
+(the braced rule name, shown on `cred`) and
+[`test_32_bit_pointers_scale_every_rule`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L584)
+(a 4.18 run that expects no refusal; it does not check that the pair is unclaimed). The bound
+itself is pinned by the rule-table snapshot
+[`test_anchor_rules_snapshot_in_order`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_catalog_snapshot.py#L980).
 
 ### The higher of two hits {#time-ns-children-pair}
 
@@ -153,14 +156,19 @@ would be +0x38 (the figure).
 **The check.** When those pins contradict declaration order,
 [`_order_witness`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L221)
 withholds every `ORDINAL` claim, this one with `time_ns`, under
-*"nsproxy.{time_ns,time_ns_for_children}: withheld -- declaration order contradicted"*. The
-[order witness](../../reference/glossary.md#order-witness) tests `task_struct` only; the
+*"nsproxy.{time_ns,time_ns_for_children}: withheld -- declaration order contradicted"*. The leg
+then also skips population and leg B, but keeps every `EXACT` pin
+([`leg.py#L387-L389`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L387-L389)).
+The [order witness](../../reference/glossary.md#order-witness) tests `task_struct` only; the
 [`time_ns` page](nsproxy.time_ns.md#time-ns-witness) explains why the pair is withheld even
 though `struct nsproxy` is not randomised.
 
 **Illustration.** ![Declaration order against the pinned offsets: in-order pins pass, an inversion names the first offending pair](../../assets/diagrams/layout-order-witness.svg)
 
 **Pinned by.** [`test_withheld_rules_are_named_per_struct_in_claim_order`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L490).
+The skips: [`test_a_violation_refuses_population_and_withholds_ordinal_claims`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L440)
+and [`test_an_order_violation_skips_the_code_stage`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L692)
+(both shown on `task_struct` pins).
 
 ## Why the answer is unique
 

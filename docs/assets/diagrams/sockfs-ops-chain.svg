@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 440" width="780" height="440" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">The sockfs walk: from the superblock ring and the descriptor tables to the two socket operation tables</title>
-  <desc id="d">Left: the super_blocks ring. Exactly one superblock carries s_magic 0x534f434b (SOCKFS_MAGIC); its s_d_op is sockfs_dentry_operations, which must lie in the kernel-image window with d_dname pointing into kernel text. Right: each task's files_struct leads through fdt to the fd array; each open file is a socket file when f_inode's i_sb is the sockfs superblock and private_data, the struct socket, points back at the file through socket.file. At least two socket files must share one f_op, which must lie in the image window with poll and release in kernel text; that f_op is socket_file_ops. Addresses are illustrative.</desc>
+  <desc id="d">Left: the super_blocks ring, walked along next from its head. The tmpfs superblock comes before sockfs, because the kernel mounts tmpfs in start_kernel and sockfs in a core initcall. Exactly one superblock carries s_magic 0x534f434b (SOCKFS_MAGIC); its s_d_op is sockfs_dentry_operations, which must lie in the kernel-image window with d_dname pointing into kernel text. Right: each task's files_struct leads through fdt to the fd array; each open file is a socket file when f_inode's i_sb is the sockfs superblock and private_data, the struct socket, points back at the file through socket.file. At least two socket files must be found, and all of them must hold one f_op, which must lie in the image window with poll and release in kernel text; that f_op is socket_file_ops. Too few files, a split vote or a bad shape withholds it. Addresses are illustrative.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -19,7 +19,7 @@
 
   <text x="40" y="24" class="lbl">Superblock ring</text>
   <rect class="sym" x="40" y="36" width="200" height="24"/><text x="48" y="52" class="small">super_blocks (image)</text>
-  <rect class="word" x="40" y="76" width="200" height="40"/><text x="48" y="92" class="small">super_block (ext4)</text><text x="48" y="108" class="small">s_magic 0xef53</text>
+  <rect class="word" x="40" y="76" width="200" height="40"/><text x="48" y="92" class="small">super_block (tmpfs)</text><text x="48" y="108" class="small">s_magic 0x01021994</text>
   <rect class="hit" x="40" y="124" width="200" height="56"/><text x="48" y="140" class="small">super_block (sockfs)</text><text x="48" y="156" class="small">s_magic 0x534f434b</text><text x="48" y="172" class="small">s_d_op 0xffffffff8230a1c0</text>
   <rect class="word" x="40" y="188" width="200" height="24"/><text x="48" y="204" class="small">… one SOCKFS_MAGIC, no more</text>
   <path class="ln" d="M30,48 L30,200" marker-end="url(#a)"/>
@@ -46,16 +46,17 @@
   <path class="ln" d="M490,188 L558,172" marker-end="url(#a)"/>
   <rect class="word" x="560" y="200" width="180" height="24"/><text x="568" y="216" class="small">socket.file == this file</text>
   <path class="ln" d="M490,204 L558,212" marker-end="url(#a)"/>
-  <path class="ln" d="M740,224 C760,240 760,170 492,170" marker-end="url(#a)"/>
+  <path class="ln" d="M740,212 L756,212 L756,150 L470,150 L470,158" marker-end="url(#a)"/>
 
   <text x="330" y="268" class="lbl">socket_file_ops</text>
-  <rect class="sym" x="330" y="278" width="410" height="66"/>
-  <text x="338" y="294" class="small">2 or more socket files, every one the same f_op, in the image window;</text>
-  <text x="338" y="310" class="small">poll -&gt; sock_poll and release -&gt; sock_close must be kernel text.</text>
-  <text x="338" y="326" class="small">A split vote or a slab-resident f_op is withheld.</text>
-  <path class="ln" d="M395,232 L395,276" marker-end="url(#a)"/>
+  <rect class="sym" x="330" y="278" width="410" height="82"/>
+  <text x="338" y="294" class="small">At least 2 socket files, all holding one f_op.</text>
+  <text x="338" y="310" class="small">That f_op lies in the image window; its poll and</text>
+  <text x="338" y="326" class="small">release point into kernel text (sock_poll, sock_close).</text>
+  <text x="338" y="342" class="small">Too few files, a split vote or a bad shape: withheld.</text>
+  <path class="ln" d="M490,220 L510,220 L510,276" marker-end="url(#a)"/>
 
-  <text x="40" y="384" class="small">Fingerprint route (needs names): socket_file_ops by 11 members, at least 6 at their BTF offsets;</text>
-  <text x="40" y="400" class="small">sockfs_dentry_operations by d_dname plus 12 NULL members, at least 8. This walk needs no names,</text>
-  <text x="40" y="416" class="small">only BTF offsets, super_blocks and the task ring. Addresses are illustrative.</text>
+  <text x="40" y="392" class="small">Fingerprint route (needs names): socket_file_ops by 11 members, at least 6 at their BTF offsets;</text>
+  <text x="40" y="408" class="small">sockfs_dentry_operations by d_dname plus 12 NULL members, at least 8. This walk needs no names,</text>
+  <text x="40" y="424" class="small">only BTF offsets, super_blocks and the task ring. Addresses are illustrative.</text>
 </svg>

@@ -108,13 +108,15 @@ kallsyms"* before counting.
 ([`cred`](https://elixir.bootlin.com/linux/v2.6.29/source/include/linux/cred.h#L114)). Before it,
 `task_struct` held the ids itself
 ([`uid`](https://elixir.bootlin.com/linux/v2.6.28/source/include/linux/sched.h#L1189) on 2.6.28),
-so a pre-cred kernel has no target and the derivation says *"pre-cred kernel (< 2.6.29)?"*.
+so a pre-cred kernel has no target. When the derivation finds no candidate pair, its refusal adds
+the hint *"pre-cred kernel (< 2.6.29)?"*
+([`_cred_refusal`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/derived.py#L256)).
 
 **Illustration.** ![init_task's words matched against named symbol addresses, each match pinning one task_struct member](../../assets/diagrams/init-task-words.svg)
 
 **Worked example** (illustrative). On a text-only table, rule C finds the pair at +0x7d0/+0x7d8
-pointing at `0xffffffff82a5d260`; the anchor rule then matches that address, and its evidence
-reads `init_task+0x7d0 == &init_cred (derived)`.
+pointing at `0xffffffff82a5d260`; the anchor rule then matches that address, and the `real_cred`
+claim's evidence reads `init_task+0x7d0 == &init_cred (derived)`.
 
 **Pinned by.** [`test_init_cred_is_the_counter_pair`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_derived.py#L295)
 and [`test_pre_cred_kernel_has_no_pair_and_says_so`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_derived.py#L347).
@@ -152,7 +154,7 @@ the same pointer. Only declaration order names them, and a
 the next step guards against.
 
 **Decoys.** A word of the next object that also points at `init_cred`, inside a window a text-only
-table leaves at the 16 KiB cap, makes the count 3 and refuses both
+table can leave at the 16 KiB cap, makes the count 3 and refuses both
 ([decoys](../leg-a-anchors.md#decoys)). When the target was derived, rule C looked for the same
 adjacent pair below `comm`, so this count confirms the derivation rather than testing it
 independently.
@@ -164,15 +166,17 @@ independently.
 symbol hit(s) in init_task, found 3 (+0x1f0, +0x7d0, +0x7d8)"*.
 
 **Pinned by.** [`test_ordinal_pairs_follow_declaration_order`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L178)
-and [`test_wrong_hit_count_refuses_the_whole_set_naming_candidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L239).
+and [`test_wrong_hit_count_refuses_the_whole_set_naming_candidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L241).
 
 ### Order witness and merge
 
 **What is read.** Nothing new: the claim's offset and the `EXACT` pins of `task_struct`.
 
-**The check.** The [order witness](../../reference/glossary.md#order-witness) withholds every
-`ORDINAL` claim of `task_struct`, this one included, when the `EXACT` pins are out of declaration
-order ([the RANDSTRUCT check](../index.md#the-randstruct-check)). An agreeing leg B claim joins the
+**The check.** When the `EXACT` pins of `task_struct` are out of declaration order, the
+[order witness](../../reference/glossary.md#order-witness) withholds the `ORDINAL` claims, this one
+included ([the RANDSTRUCT check](../index.md#the-randstruct-check)). It also skips population and
+leg B ([`_order_witness`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L221)).
+An agreeing leg B claim joins the
 sources but never promotes the tier
 ([`merge.py#L214-L222`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L214-L222));
 a disagreeing one drops the member ([merge with leg A](../leg-b-code-offsets.md#merge-with-leg-a)).
@@ -184,7 +188,13 @@ a disagreeing one drops the member ([merge with leg A](../leg-b-code-offsets.md#
 **Worked example** (illustrative). Leg B reads `real_cred` at +0x7d0 in two functions and agrees: the
 claim keeps tier `ORDINAL` with source `anchor+code`.
 
-**Pinned by.** [`test_a_code_claim_never_promotes_an_ordinal_claim`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L132).
+**Pinned by.** [`test_withheld_rules_are_named_per_struct_in_claim_order`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L490)
+(shown on `cred`);
+[`test_a_violation_refuses_population_and_withholds_ordinal_claims`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L440)
+and [`test_an_order_violation_skips_the_code_stage`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L692)
+(the skipped stages); and
+[`test_a_code_claim_never_promotes_an_ordinal_claim`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L132)
+(shown on an `ORDINAL` `fs` claim).
 
 ## Why the answer is unique
 
@@ -198,12 +208,16 @@ of declaration order, as `CONFIG_RANDSTRUCT` would leave them, the leg withholds
 
 - kallsyms does not name `init_cred` and the derivation failed: *"task_struct.{real_cred,cred}:
   target(s) init_cred not in kallsyms"*. A pre-cred kernel such as 2.6.26 has no `init_cred`
-  at all, and the derivation refuses with the hint *"pre-cred kernel (< 2.6.29)?"*.
+  at all. When the derivation finds no candidate pair there, it adds the hint
+  *"pre-cred kernel (< 2.6.29)?"*.
 - A hit count other than two: *"task_struct.{real_cred,cred}: expected 2 symbol hit(s) in
   init_task, found … (…)"*.
 - `init_task` has no address: *"init_task: not in kallsyms"*.
 
-The refusal names both members, so `real_cred` is never claimed without `cred`.
+The anchor refusal names both members, so leg A never claims `real_cred` without `cred`. The
+merge drops only a member that disagrees with another leg or does not fit the struct size
+([`_settle_member`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L144),
+[`_fits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L193)).
 See [regimes](../../how-it-works/regimes.md) for when the layout leg runs, the
 [`init_cred`](../../no-kallsyms/symbols/init_cred.md) page for the derivation, and the
 [recovered fields](index.md) for the other members.

@@ -65,8 +65,8 @@ The layout has changed twice. Before 5.9 the classes are separate objects chaine
 in the order stop, dl, rt, fair, idle. Kernel 5.9 drops `next` and lays them out the other way
 round, from [`__begin_sched_classes`](https://elixir.bootlin.com/linux/v5.9/source/include/asm-generic/vmlinux.lds.h#L129)
 with idle first; 5.18 still does. By 6.0 the order is the descending one shown above. The
-module docstring records 5.10 and 5.15 as ascending, and RHEL 9's 5.14 and every measured 6.x
-kernel as descending.
+module docstring records 5.10 and 5.15 as ascending. The code does not key on the version: it
+tries both directions.
 
 Pakunoda reads four `task_struct` members:
 [`sched_class`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L838),
@@ -84,7 +84,7 @@ There is no code route. Every task names its class, so the task population label
    `policy` and `comm`, the length of `comm`, and `struct sched_class`'s size and
    function-pointer members. When BTF has `task_struct.scx`, the class order includes `ext`.
 2. **Walk the task ring.** The `init_task.tasks` ring is walked from the
-   [recovered `init_task`](init_task.md), up to 65,536 tasks. When the ring does not close,
+   [recovered `init_task`](init_task.md), up to 65,536 tasks. When that walk fails,
    Pakunoda walks it from `init_task` by `next` and by `prev` separately and takes the union, if it
    holds at least 8 task-shaped nodes.
 3. **Label each pointer and take the majority.** `init_task` is `idle`. A task whose comm starts
@@ -116,13 +116,15 @@ flowchart TD
     H -->|fails| X
 ```
 
-The recovery runs in the static-object step of the synthesis and again in the post-merge
-static-object tier, only for class names the table lacks.
+The recovery runs in the static-object step of the synthesis, only for class names the table
+lacks. The post-merge static-object tier runs it instead when the synthesis did not run
+([`_tier_demand`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/post_merge_tiers.py#L272)).
 
 ## Details
 
-The six subsections follow the chart, then say what Volatility needs. Every offset comes from BTF;
-the recovery does not run without it. Constants link to their rows in
+The six subsections follow the chart, then say what Volatility needs. Every offset comes from BTF,
+or from the research table under `--research`; without either, the recovery does not run.
+Constants link to their rows in
 [Thresholds](../../reference/thresholds.md).
 
 ![The classes in memory: from 6.0 stop, dl, rt, fair, ext and idle back to back at a 0xe0 stride; from 5.9 to 5.18 the same layout reversed; before 5.9 separate objects chained by next; and the labels a task's pointer gets from init_task, the migration comm and the policy](../../assets/diagrams/sched-class-order.svg)
@@ -174,18 +176,18 @@ and `test_the_ext_class_needs_task_struct_scx` in
 **The check** ([`_task_nodes`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sched_classes.py#L342)).
 First the smear-tolerant ring walk shared with [`super_blocks`](super_blocks.md#strays-a-smear-explains)
 ([`walk_ring_tolerant`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/list_sentinels.py#L464)),
-capped at [`MAX_TASKS`](../../reference/thresholds.md#sched-class-max-tasks) (65,536). When it does
-not close, two one-way walks start from the head, one by `next` and one by `prev`
+capped at [`MAX_TASKS`](../../reference/thresholds.md#sched-class-max-tasks) (65,536). When that
+walk refuses the ring, two one-way walks start from the head, one by `next` and one by `prev`
 ([`_walk_one_way`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sched_classes.py#L378)).
-Each stops at a NULL, a revisit, or a node that is not task-shaped: a task is task-shaped when its
-`comm` reads as printable text and a neighbour links back to its `tasks` node
+Each stops at a NULL or unreadable link, a revisit, or a node that is not task-shaped. A task is
+task-shaped when its `comm` reads as printable text and a neighbour links back to its `tasks` node
 ([`_is_task_node`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sched_classes.py#L399)).
 A one-way walk still running at 65,536 refuses everything with
 `SCHED_CLASSES_RING_BROKEN_WARNING`. A union of fewer than
 [`MIN_HARVESTED_TASKS`](../../reference/thresholds.md#sched-class-min-harvested) (8) nodes refuses
 everything with `SCHED_CLASSES_TOO_FEW_TASKS_WARNING`.
 
-**Why these values.** Both are heuristic bounds, not calibrated. 65,536 is far above any process
+**Why these values.** Both are heuristic bounds, not calibrated. 65,536 is far above a typical process
 count, so a walk that reaches it is no task list; smaller, and a busy host's ring is refused. The
 floor of 8 keeps a handful of tasks from deciding the layout; higher, and a broken ring on a small
 system is refused. A broken ring costs tasks, not correctness, because each task's pointer is
@@ -274,8 +276,8 @@ lowest; v5.18 still starts from
 [`__begin_sched_classes`](https://elixir.bootlin.com/linux/v5.18/source/include/asm-generic/vmlinux.lds.h#L129),
 and v6.0 starts from
 [`__sched_class_highest`](https://elixir.bootlin.com/linux/v6.0/source/include/asm-generic/vmlinux.lds.h#L129).
-Distribution kernels backport the change (the module docstring names RHEL 9's 5.14 as
-descending), so the code tests both directions rather than keying on the version. sched_ext
+A distribution kernel can carry the change on an older version, so the code tests both
+directions rather than keying on the version. sched_ext
 arrived after the reversal, so with `ext` only the descending order is tried. No threshold is
 involved: the stride is the build's own `sizeof`.
 
@@ -362,14 +364,16 @@ involved.
 ### What Volatility needs
 
 [`linux.psscan.PsScan`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vol3_contract.py#L1419)
-reads `task_struct.sched_class` and builds its needles from every symbol whose name ends in
+reads `task_struct.sched_class` and builds its needles from every symbol whose name contains
 `_sched_class`, enumerated at run time rather than by fixed name. So any subset helps, and a
 missing class only hides the tasks that run it. `SCHED_CLASS_SYMBOLS` in
 [`symbol_sets.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/symbol_sets.py#L66)
 is the family's six names, and the family sits in the optional `static_objects` set: statics a
 `CONFIG_KALLSYMS_ALL=n` kernel leaves unnamed, each serving one optional plugin. The classes
 therefore never open the [demand gate](../../reference/glossary.md#demand-gate); the post-merge
-static-object tier looks for them only when the table lacks them, and only on a real BTF.
+static-object tier looks for them only when the synthesis did not run and the table lacks them.
+The tier needs a `BTFTypeTable`: the real `.BTF` one, or the research table under `--research`.
+
 `ext_sched_class` is not expected on a kernel whose BTF has no `task_struct.scx`. Only class names
 are emitted, never the `__sched_class_highest` and `__sched_class_lowest` linker bounds.
 
@@ -394,7 +398,7 @@ an address that does not hold a method table. Only class names are emitted, neve
 
 - BTF lacks a member the walk needs: *"BTF does not describe task_struct.tasks, sched_class,
   policy and a comm array, list_head.prev and a sized 'struct sched_class'"*. Every class is refused.
-- The ring does not close within 65,536 tasks: *"the init_task.tasks ring did not close …"*.
+- The ring walk fails and a one-way walk still runs after 65,536 tasks: *"the init_task.tasks ring did not close …"*.
 - The partial walks reach fewer than 8 tasks: *"… reached only … task-shaped nodes, fewer than the 8 required."*
 - No task yields a labelled pointer: *"no task in the init_task.tasks ring yielded a labelled
   sched_class pointer to anchor the layout on."*

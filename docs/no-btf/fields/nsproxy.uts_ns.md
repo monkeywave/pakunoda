@@ -25,7 +25,7 @@ the address of `init_uts_ns`.
 | Architectures | x86_64, aarch64 and x86_32; the claim is one pointer: 8 bytes on x86_64 and aarch64, 4 on x86_32 |
 | Kernel versions | every kernel the leg runs on; the rule has no `since` or `until`, so it needs no kernel version |
 | Tier | EXACT |
-| Emitted to the ISF | run metadata only: the claim is recorded under `layout_types.claims`, but no `nsproxy` type is written into the ISF |
+| Emitted to the ISF | run metadata only: the claim is recorded under `layout_types.claims`. The ISF gets at most a name-only, size-0 `nsproxy` stub with no members, written when `task_struct.nsproxy` is emitted ([what reaches the ISF](../index.md#what-reaches-the-isf)) |
 | Pakunoda function | `recovery.layout.anchors.recover_static_anchors` |
 
 ## What it is in the kernel
@@ -35,8 +35,8 @@ right after the reference count. The static
 [`init_nsproxy`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L32) sets
 [`uts_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L34) to `&init_uts_ns`
 with no configuration guard. [`init_uts_ns`](https://elixir.bootlin.com/linux/v6.12/source/init/version-timestamp.c#L10)
-is the static that also carries the build's version strings. `sethostname` rewrites the strings
-inside `init_uts_ns`, never the pointer. A task that unshares its UTS namespace gets a new
+is the static that also carries the build's version strings. In the initial namespace,
+`sethostname` rewrites the strings inside `init_uts_ns`, never the pointer. A task that unshares its UTS namespace gets a new
 `nsproxy` from [`create_new_namespaces`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L67),
 which writes the copy into [`uts_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L84);
 `init_nsproxy` itself keeps `&init_uts_ns`.
@@ -52,7 +52,7 @@ the solver in full.
 
 1. `init_nsproxy` is one of the six instances in `INSTANCE_STRUCTS`. Its address comes from the
    symbol table.
-2. `_scan_window` reads `init_nsproxy` up to the next kallsyms symbol, capped at 16 KiB, and
+2. `_scan_window` reads `init_nsproxy` up to the next symbol in the run's symbol table, capped at 16 KiB, and
    masks every pointer-sized word with `arch.mask_pointer`.
 3. `rule_targets` resolves `init_uts_ns` to its kallsyms address.
 4. `_symbol_hits` collects every word equal to that address.
@@ -115,10 +115,11 @@ no port lists `init_uts_ns` under `required_symbol_aliases` (only x86_64 overrid
 for `swapper_pg_dir`), so the rule matches that one name. An empty address set stops the rule with
 *"nsproxy.uts_ns: target(s) init_uts_ns not in kallsyms"*
 ([`UNNAMED_TARGET_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L62)).
-The target is the easy half: the kernel's vmcoreinfo note exports
-[`init_uts_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/vmcore_info.c#L142), and the
-run's symbol table includes vmcoreinfo names. `init_nsproxy` has no such second source in this
-leg ([instance addresses](../leg-a-anchors.md#instance-addresses)), so a text-only table usually
+
+The target is the easy half. The kernel's [vmcoreinfo](../../reference/glossary.md#vmcoreinfo)
+note lists [`init_uts_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/vmcore_info.c#L142),
+and Pakunoda adds the note's names to the run's symbol table when it finds the note.
+`init_nsproxy` has no such second source in this leg ([instance addresses](../leg-a-anchors.md#instance-addresses)), so a text-only table usually
 ends at the instance refusal.
 
 **Why this value.** No threshold is tuned. The target is the name the kernel's own initialiser
@@ -142,10 +143,13 @@ or two and more give *"nsproxy.uts_ns: expected 1 symbol hit(s) in init_nsproxy,
 with the candidate offsets, and nothing is claimed.
 
 **Why this value.** `expect` is 1 because the initialiser writes `&init_uts_ns` into one member.
-The discriminator is address equality with the first byte of `init_uts_ns`. Each other word of
-`init_nsproxy` holds a different static (`init_ipc_ns`, `init_pid_ns`, `init_net`,
-`init_time_ns`, `init_cgroup_ns`), NULL for a configured-out namespace, or, for `mnt_ns`, a slab
-object that `init_mount_tree` installs at boot
+The discriminator is address equality with the first byte of `init_uts_ns`.
+
+The `count` word of `init_nsproxy` holds a reference count, not an address. Each other word holds a different static
+(`init_ipc_ns`, `init_pid_ns`, `init_net`, `init_time_ns`, `init_cgroup_ns`, and on 2.6.26
+[`init_user_ns`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/init_task.h#L60)),
+or NULL for a configured-out namespace. The exception is `mnt_ns`, which holds a slab object that
+`init_mount_tree` installs at boot
 ([`mnt_ns`](https://elixir.bootlin.com/linux/v6.12/source/fs/namespace.c#L5503)). None of them equals `&init_uts_ns`. An address inside `init_uts_ns`, such as
 that of its `name` strings, is not a hit either. The decoys every window shares (words of the next
 object, tagged pointers, per-CPU offsets) are on the leg A [decoys](../leg-a-anchors.md#decoys)
@@ -177,8 +181,9 @@ tie-break; a second equal word would refuse it.
 ### When it declines
 
 - *"init_nsproxy: not in kallsyms"*: the instance has no address, and no `nsproxy` rule runs. A
-  text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) names no data symbols, and the layout leg derives
-  `init_cred`, `init_files`, `init_mm` and kthreadd, but not `init_nsproxy`, so this is the usual
+  text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) does not name `init_nsproxy`. The kernel does not
+  export it, and the vmcoreinfo note does not list it. The layout leg derives `init_cred`,
+  `init_files`, `init_mm` and `swapper_pg_dir`, but not `init_nsproxy`, so this is the usual
   outcome there.
 - *"nsproxy.uts_ns: target(s) init_uts_ns not in kallsyms"*: the table names `init_nsproxy` but not
   the target.

@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 470" width="780" height="470" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 500" width="780" height="500" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">The order in which the init_task sweep visits swapper comm hits, and the gates each hit passes</title>
-  <desc id="d">A physical-address axis with two readable ranges. Two hits read swapper/0 followed by a NUL and two read the bare swapper followed by two NULs. All swapper/0 hits are visited first, then all bare hits, each group in scan order: ascending physical address within each readable range. A bare hit that sits lower in memory than every swapper/0 hit is still visited third. Below the axis, a grid shows the six gates each hit meets in order: validate_init_task_at, a readable sweep window, the image-delta vote, the comm anchor, the BTF field vote and the heuristic score. Hit 1 is a stale copy whose delta vote is not a page multiple, so the loop moves to hit 2. Hit 2 passes the first three gates and yields a 64-byte-aligned base at the comm anchor, so it wins with source btf_comm, and hits 3 and 4 are never visited. Addresses are illustrative.</desc>
+  <desc id="d">A physical-address axis with two readable ranges. Two hits read swapper/0 followed by a NUL and two read the bare swapper followed by two NULs. All swapper/0 hits are visited first, then all bare hits, each group in scan order: ascending physical address within each readable range. A bare hit that sits lower in memory than every swapper/0 hit is still visited third. Below the axis, a grid shows the six gates each hit meets in order: validate_init_task_at, a readable sweep window, the image-delta vote, the comm anchor, the BTF field vote and the heuristic score. Hit 1 is a stale copy whose comm sits at another in-page offset than the live one, so its delta vote is not a page multiple and the loop moves to hit 2. Hit 2 passes the first three gates and yields a 64-byte-aligned base at the comm anchor, so it wins with source btf_comm (donor_layout when a donor states the comm offset), and hits 3 and 4 are never visited. A hit also moves the loop on when gates 4 to 6 give no base. Without a comm offset the self-reference ranking runs first; if it accepts no single base, this loop runs every hit except those the ranking found without a delta. Addresses are illustrative.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -36,7 +36,7 @@
   <circle class="sym" cx="250" cy="46" r="10"/>
   <text x="246" y="50">1</text>
   <path class="ln" d="M250,56 L250,73"/>
-  <text x="216" y="114" class="small">0x0b3f2d00</text>
+  <text x="216" y="114" class="small">0x0b3f2600</text>
   <text x="216" y="127" class="small">swapper/0\0</text>
 
   <!-- hit 2: swapper/0, the live init_task -->
@@ -64,14 +64,14 @@
   <text x="340" y="178" class="small">3 _vote_on</text>
   <text x="340" y="190" class="small">_delta</text>
   <text x="440" y="178" class="small">4 comm anchor</text>
-  <text x="440" y="190" class="small">btf_comm</text>
+  <text x="440" y="190" class="small">comm − offset</text>
   <text x="540" y="178" class="small">5 BTF field</text>
   <text x="540" y="190" class="small">vote</text>
   <text x="640" y="178" class="small">6 heuristic</text>
   <text x="640" y="190" class="small">score</text>
 
   <text x="40" y="217">1</text>
-  <text x="56" y="217" class="small">0x0b3f2d00</text>
+  <text x="56" y="217" class="small">0x0b3f2600</text>
   <rect class="word" x="136" y="202" width="94" height="24"/>
   <text x="144" y="218" class="small">pid proxy</text>
   <rect class="word" x="236" y="202" width="94" height="24"/>
@@ -102,13 +102,15 @@
   <text x="144" y="327" class="small">not visited</text>
 
   <path class="br" d="M436,282 L436,290 L730,290 L730,282"/>
-  <text x="436" y="306" class="small">a base rejected at 4 (misaligned or past</text>
-  <text x="436" y="319" class="small">the _stext bound) falls through to 5, then</text>
-  <text x="436" y="332" class="small">6, on the same hit; a base from either wins</text>
+  <text x="436" y="306" class="small">a base rejected at 4 (misaligned, or not in</text>
+  <text x="436" y="319" class="small">the 128 MiB after _stext) falls through to 5,</text>
+  <text x="436" y="332" class="small">then 6, on the same hit; a base from either wins</text>
 
-  <text x="40" y="370" class="small">The first hit that yields any base wins, and its source names the gate: btf_comm (verified) at 4,</text>
-  <text x="40" y="386" class="small">heuristic (never verified) at 5 or 6. Gates 1 to 3 failing move the loop to the next hit.</text>
-  <text x="40" y="410" class="small">Without a comm offset the self-reference ranking runs first, over the first 8 hits that vote a</text>
-  <text x="40" y="426" class="small">delta, in this same order; a tie hands every hit that voted a delta back to this loop.</text>
-  <text x="40" y="452" class="small">Addresses are illustrative.</text>
+  <text x="40" y="370" class="small">The first hit that yields any base wins, and its source names the gate: btf_comm, or donor_layout</text>
+  <text x="40" y="386" class="small">with a donor's comm offset (verified), at 4; heuristic (never verified) at 5 or 6. A hit that</text>
+  <text x="40" y="402" class="small">fails gate 1, 2 or 3, or gets no base from 4 to 6, moves the loop to the next hit.</text>
+  <text x="40" y="426" class="small">Without a comm offset the self-reference ranking runs first, over the first 8 hits that vote a</text>
+  <text x="40" y="442" class="small">delta, in this same order. If it accepts no single base (none, or a tie between copies), this</text>
+  <text x="40" y="458" class="small">loop runs every hit except those the ranking examined and found without a delta.</text>
+  <text x="40" y="484" class="small">Addresses are illustrative.</text>
 </svg>

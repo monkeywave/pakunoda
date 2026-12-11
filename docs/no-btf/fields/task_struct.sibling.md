@@ -13,14 +13,14 @@ tests:
 
 # `task_struct.sibling`
 
-`sibling` is a task's node in its parent's [`task_struct.children`](task_struct.children.md) list. Pakunoda pins it together with `children` from one dereference of kthreadd's task.
+`sibling` is a task's node in its parent's [`task_struct.children`](task_struct.children.md) list. Pakunoda pins it together with `children` from the address of kthreadd's task.
 
 ## At a glance
 
 | | |
 |---|---|
 | Kernel object | [`task_struct.sibling`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1041), a [`list_head`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/types.h#L193) |
-| Used when | no BTF; leg A anchors on `init_task` and needs kthreadd's task |
+| Used when | no BTF; leg A anchors on `init_task` and needs the address of kthreadd's task |
 | Architectures | x86_64, aarch64 and x86_32. The claim is two pointer widths wide. |
 | Kernel versions | every supported kernel (the rule has no `since` or `until`) |
 | Tier | EXACT |
@@ -36,8 +36,9 @@ The static initialiser of `init_task` makes both self-pointing with
 [`LIST_HEAD_INIT`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/list.h#L23)
 ([`children`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L118),
 [`sibling`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L119)).
-`copy_process` links each new task into its parent's list with
-[`list_add_tail`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2571).
+`copy_process` links each new thread-group leader into its parent's list with
+[`list_add_tail`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2571), under
+[`thread_group_leader`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2553).
 
 After boot `init_task` has two children, PID 1 and
 [`kthreadd_task`](https://elixir.bootlin.com/linux/v6.12/source/kernel/kthread.c#L36), created
@@ -100,17 +101,19 @@ section covers what is specific to `sibling`.
 
 **Why this value.** No threshold; kthreadd is the last child of `init_task`.
 
-**Pinned by.** [`test_kthreadd_task_absent_from_kallsyms_refuses_the_hop`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L740).
+**Pinned by.** [`test_kthreadd_task_absent_from_kallsyms_refuses_the_hop`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L740)
+and [`test_unreadable_kthreadd_refuses_the_hop_and_keeps_the_triple_ordinal`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L374)
+(a NULL `kthreadd_task`).
 
 ### The landing offset is `sibling`
 
 **What is read.** The member is [`sibling`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1041),
 a [`list_head`](../../reference/glossary.md#list-head) declared directly after `children`, as in
 3.10 ([`sibling`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/sched.h#L1145)).
-Pakunoda reads it twice over: in `init_task`, where the initialiser leaves it
+Pakunoda reads it in `init_task`, where the initialiser leaves it
 [self-pointing](../../reference/glossary.md#detached-list-head)
-([`sibling`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L119)), and as the
-target of `init_task.children.prev`, which points at kthreadd's `sibling` node.
+([`sibling`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L119)). It never reads
+kthreadd's `sibling` node: it takes the offset from `init_task.children.prev`, which points there.
 
 **The check.** [`_resolve_children`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L501) collects the self-list offsets of `init_task`
 ([`self_list_offsets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L134)), subtracts kthreadd's base from every word at offset ≥ one
@@ -140,7 +143,8 @@ Two landing words are refused, never ranked ([decoys](../leg-a-anchors.md#decoys
 
 ### What `sibling` anchors
 
-**What is read.** The words two, three and five pointers after `sibling` in `init_task`.
+**What is read.** The word two pointers after `sibling` in `init_task`, and the list heads three
+and five pointers after it.
 
 **The check.** `sibling` is the base for the [`ptraced`](task_struct.ptraced.md#details) and
 [`ptrace_entry`](task_struct.ptrace_entry.md#details) pair ([`_resolve_ptrace_pair`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L523)),
@@ -175,7 +179,7 @@ declaration order with the other pins.
 - No word or several words land: *"task_struct.{children,sibling}: expected 1 word ==
   *kthreadd_task + a self-list offset, found … (…)"*.
 
-Either refusal drops `children` and `sibling` together, and with them the
+Either anchor refusal drops `children` and `sibling` together, and with them the
 [`ptraced`](task_struct.ptraced.md) and [`ptrace_entry`](task_struct.ptrace_entry.md) pair, which
 is placed relative to `sibling`. The parent triple then falls back to its counted `self` rule.
 See [regimes](../../how-it-works/regimes.md) for when the layout leg runs, and the

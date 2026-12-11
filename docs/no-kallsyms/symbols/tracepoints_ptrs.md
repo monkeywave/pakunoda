@@ -23,7 +23,7 @@ The two linker symbols that bound the kernel's table of tracepoint references. V
 | | |
 |---|---|
 | Kernel object | `tracepoint_ptr_t __start___tracepoints_ptrs[]` and `__stop___tracepoints_ptrs[]`, declared in [`__start___tracepoints_ptrs`](https://elixir.bootlin.com/linux/v6.12/source/kernel/tracepoint.c#L25) |
-| Used when | the no-BTF branch runs, the bounds are missing (`CONFIG_KALLSYMS=n`, or `CONFIG_KALLSYMS_ALL=n` before 6.10), and `--force-recovery tracepoints` (or `all`) asks for the carve; see below |
+| Used when | the no-BTF branch runs, the bounds are missing (`CONFIG_KALLSYMS=n`, or `CONFIG_KALLSYMS_ALL=n` before 6.10), the `__ksymtab` rung left an image delta, and `--force-recovery tracepoints` (or `all`) asks for the carve; see below |
 | Architectures | x86_64, aarch64 and x86_32. The carve reads pointer and 32-bit widths from the architecture; the unit tests cover x86_64 and aarch64. |
 | Kernel versions | PREL32 entries from 4.19 on architectures with `CONFIG_HAVE_ARCH_PREL32_RELOCATIONS`, absolute pointers before that |
 | Pakunoda function | `recovery.kernel_tables.carve_tracepoint_anchors`, driven by `pipeline_stages.table_carves._merge_tracepoints` |
@@ -79,7 +79,8 @@ symbol as a section boundary, so a `CONFIG_KALLSYMS_ALL=n` table names them and 
    a C identifier of at most 128 characters. Each one gives a `__tracepoint_<name>` anchor.
 6. **Bounds.** When naming passes, `__start___tracepoints_ptrs` is `table_start + delta`, and
    `__stop___tracepoints_ptrs` adds `entry_count` × the entry size (4 bytes for PREL32, the
-   pointer size otherwise). Both are de-shifted and gap-filled; a name kallsyms gave is kept.
+   pointer size otherwise). Both are de-shifted and gap-filled; a name the symbol table already
+   holds is kept.
 
 ```mermaid
 ---
@@ -119,8 +120,8 @@ If `--force-recovery` names `tracepoints` (or `all`), the gate is open. Otherwis
 still missing, after alternatives, architecture exemptions and release windows) and opens only
 if one of them is in
 [`TRACEPOINTS_SUPPLIABLE`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/constants.py#L194),
-the set of the two bounds. Evaluation-mode verification does not lift this gate, because there is
-no verification record for this carve to write. A closed gate records, through `_skip_tier`, the
+the set of the two bounds. Evaluation-mode verification (`PakunodaConfig.verify_data_symbol_recovery`)
+does not lift this gate, because there is no verification record for this carve to write. A closed gate records, through `_skip_tier`, the
 run warning
 
 ```text
@@ -131,8 +132,8 @@ __tracepoints_ptrs skipped: no unsatisfied Vol3-required symbol is one the carve
 and keeps the `tracepoints` timing key at 0.0 so the rung reads as reached.
 
 **Why this gate.** The two bounds are read only by `linux.tracing.tracepoints.CheckTracepoints`
-(`core/vol3_contract.py`), which is not a required plugin, and `TRACEPOINTS_SUPPLIABLE` is
-disjoint from `VOL3_REQUIRED_SYMBOLS`. So on a default run the gate is always closed: this is a
+(`core/vol3_contract.py`). Neither bound is in `VOL3_REQUIRED_SYMBOLS`, so `TRACEPOINTS_SUPPLIABLE`
+is disjoint from it. On a default run the gate is therefore always closed: this is a
 [demand gate](../../reference/glossary.md#demand-gate) with no standing demand. The sweep reads
 the whole dump, so running it for names nothing consumes would cost time and add nothing to a
 default profile.
@@ -165,9 +166,10 @@ yield bounds. Skipping saves the full-dump sweep.
 
 ### Locating a PREL32 run
 
-**What is read.** Every 4-byte-aligned 32-bit word of every physical segment, in chunks that
-skip all-zero spans ([`_collect`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kernel_tables.py#L688)),
-and, for each candidate, the pointer-sized first word of its target.
+**What is read.** Every 4-byte-aligned ([`_SCAN_STEP`](../../reference/thresholds.md#kernel-tables-scan-step))
+32-bit word of every physical segment, read in chunks; a chunk that is all zero is skipped
+([`_collect`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kernel_tables.py#L688)).
+For each candidate, the pointer-sized first word of its target is read too.
 
 **The check** ([`_decode_prel32_tracepoint`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kernel_tables.py#L993)),
 cheapest test first, for the word `disp` at physical `entry`:
@@ -182,8 +184,10 @@ chains valid elements spaced exactly 4 bytes apart and keeps the longest chain o
 [`_MIN_RUN_TRACEPOINTS`](../../reference/thresholds.md#tracepoints-min-run) = 32; a tie goes to
 the lowest start. The window is the architecture's link-time
 `kernel_image_va_range(va_bits, kernel_version)`
-([`carve_tracepoint_anchors`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kernel_tables.py#L937));
-with no window both sweeps decline at once. The sweep stops at
+([`carve_tracepoint_anchors`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kernel_tables.py#L956));
+with no window both sweeps decline at once. The carve does not move this window by the KASLR
+slide. On arm64 the window spans 128 MiB, but the slide can be much larger (`max_kaslr_offset`).
+The `name` words of a slid image can then fall outside the window. The sweep stops at
 [`_MAX_SEEDS`](../../reference/thresholds.md#bug-table-max-seeds) valid elements and logs that it
 was truncated.
 
@@ -253,7 +257,7 @@ reads a NUL-terminated ASCII string there and keeps it when it is a bare C ident
 Each kept name gives `__tracepoint_<name>` at the struct's runtime address,
 `struct_phys + delta`; on a duplicate name the earlier element keeps it.
 [`_gate_named_tracepoints`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kernel_tables.py#L1134)
-then requires at least `_MIN_NAMED_TRACEPOINTS` = 8 names **and** names for at least half the
+then requires at least [`_MIN_NAMED_TRACEPOINTS`](../../reference/thresholds.md#tracepoints-min-named) = 8 names **and** names for at least half the
 run (`2 × named >= count`). If either fails, every name is dropped with *"__tracepoints_ptrs
 located (N entries) but its names did not read back as identifiers with the supplied delta --
 likely a wrong delta; naming declined"*.
@@ -268,7 +272,7 @@ __stop___tracepoints_ptrs  = table_start + delta + entry_count × entry_size   (
 
 [`_adopt_tracepoint_facts`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/kernel_tables.py#L445)
 [de-shifts](../../reference/glossary.md#de-shift) every name once, gap-fills the table with
-provenance `__tracepoints_ptrs carve`, and writes `tracepoints_adopted` (`layout`,
+provenance `__tracepoints_ptrs carve`, and writes `tracepoints_adopted` (`provenance`, `layout`,
 `entry_count`, `named_count`, `symbols`) even when nothing was adopted. A run that is located
 but not named adopts no bound. A carve that finds no run is recorded as a rejected tier,
 *"__tracepoints_ptrs rejected: no __tracepoints_ptrs carved: …"*.
@@ -321,8 +325,9 @@ the earlier one keeps the name.
 - Names fail under the delta: *"__tracepoints_ptrs located (… entries) but its names did not
   read back as identifiers with the supplied delta -- likely a wrong delta; naming declined"*.
   The extent is still recorded under the `tracepoints_adopted` metadata key, with no bound adopted.
-- The architecture cannot state its image window: both sweeps decline at once.
-- A read error during the sweep: *"__tracepoints_ptrs carve failed: …"*.
+- The architecture cannot state its image window: both sweeps decline at once, with the no-run
+  message above.
+- The carve raises a `PakunodaError`: *"__tracepoints_ptrs carve failed: …"*.
 
 See [regimes](../../how-it-works/regimes.md) for the no-BTF branch, and the
 [symbol index](index.md) for the other recovered names.

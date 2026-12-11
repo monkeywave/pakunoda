@@ -130,7 +130,7 @@ The seven steps below follow the chart and the two numbered lists above. Each sa
 the exact check, where every number comes from, and which test pins it. The constants link to
 their rows in [Thresholds](../../reference/thresholds.md).
 
-![The search window from _etext, the x86_64 table as slots with the four anchors, the eight other fingerprinted handlers and two native-only slots marked; below it the never-assigned slots holding one stub N, the end of the table at NR, two zero words and vdso_mapping](../../assets/diagrams/syscall-table-fingerprint.svg)
+![The search window from _etext, and the x86_64 table as slots: the four anchors, the eight other fingerprinted handlers and two native-only slots. Below, the same table numbered as at v6.8: never-assigned slots holding one stub N, the end at NR, two zero words and vdso_mapping](../../assets/diagrams/syscall-table-fingerprint.svg)
 
 ### The search window after `_etext`
 

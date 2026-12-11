@@ -80,7 +80,7 @@ member offset comes from BTF, through
 without BTF the symbol synthesis does not run, so a no-BTF image gets `init_user_ns` from another
 source, such as kallsyms, the `__ksymtab` carve or a [donor](../../reference/glossary.md#donor). The recovery has no constant of its own.
 
-![Routes A and B, init_pid_ns.user_ns and init_cred.user_ns, and the symbol table's value meet at init_user_ns](../../assets/diagrams/namespace-pid-user-routes.svg)
+![Routes A and B, init_pid_ns.user_ns and init_cred.user_ns, and the symbol table's value meet at init_user_ns. At least two must answer, all answers must agree, and no structural check follows](../../assets/diagrams/namespace-pid-user-routes.svg)
 
 ### Three readings from two anchors
 

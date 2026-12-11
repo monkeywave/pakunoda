@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 490" width="780" height="490" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 506" width="780" height="506" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">Reading the KASLR slide off kallsyms: link bases and alignment grids per architecture</title>
-  <desc id="d">Three address lines. On x86_64 the recovered _stext minus the link-time _stext 0xffffffff81000000 must land on the 2 MiB grid: 0xffffffff86000000 gives a slide of 0x5000000 and is accepted, 0xffffffff83100000 falls between grid lines and is declined. On x86_32 the recovered _text is measured against both link bases, 0xc0100000 and 0xc1000000, which sit 0xf00000 apart, so their 2 MiB grids are offset by half a slot: 0xc5000000 is aligned from 0xc1000000 (slide 0x4000000) and not from 0xc0100000. On arm64 _text is measured against the KIMAGE_VADDR candidates on a 64 KiB grid; both 48-bit candidates give aligned shifts and the smallest, 0xb6a0000 from 0xffff800080000000, is chosen. Rows one and two are to scale, row three is schematic. Addresses are illustrative.</desc>
+  <desc id="d">Three address lines. On x86_64 the recovered _stext minus the link-time _stext 0xffffffff81000000 must land on the 2 MiB grid: 0xffffffff86000000 gives a slide of 0x5000000 and is accepted, 0xffffffff83100000 falls between grid lines and is declined. On x86_32 the recovered _text is measured against both link bases, 0xc0100000 and 0xc1000000, which sit 0xf00000 apart, so their 2 MiB grids are offset by half a slot: 0xc5000000 is aligned from 0xc1000000 (slide 0x4000000) and not from 0xc0100000. On arm64 _text is measured against the KIMAGE_VADDR candidates on a 64 KiB grid; both 48-bit candidates give aligned shifts and the smallest, 0xb6a0000 from 0xffff800080000000, is chosen. Rows one and two are to scale, row three is schematic. The arm64 shifts only show the grid: with KASLR active, a real 48-bit arm64 offset is tens of TiB. Addresses are illustrative.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -316,4 +316,5 @@
   <text x="330" y="456" text-anchor="middle" class="small">0x836a0000: aligned too, but larger, not chosen</text>
 
   <text x="40" y="482" class="small">Rows 1 and 2 to scale (one tick = 2 MiB); row 3 schematic. Addresses are illustrative.</text>
+  <text x="40" y="498" class="small">Row 3 only shows the grid: with KASLR active, a real 48-bit arm64 offset is tens of TiB.</text>
 </svg>

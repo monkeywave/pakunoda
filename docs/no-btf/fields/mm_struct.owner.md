@@ -58,10 +58,10 @@ until=(3, 16))`: kind `symbol`, expect 1, no inner words, version window "before
 ([anchor rules](../reference/anchor-rules.md)). The [leg A page](../leg-a-anchors.md) explains the
 solver in full.
 
-1. `rules_for` applies the rule only to a release before 3.16; an unknown release withholds it
+1. `rules_for` applies the rule only to a release before 3.16; an unknown release refuses it
    as *kernel version unknown*.
-2. `_scan_window` reads `init_mm` from its base to the next kallsyms symbol, capped at
-   `WINDOW_CAP` (16 KiB), and masks every pointer-sized word with `arch.mask_pointer`.
+2. `_scan_window` reads `init_mm` from its base to the next symbol in the run's symbol table,
+   capped at `WINDOW_CAP` (16 KiB), and masks every pointer-sized word with `arch.mask_pointer`.
 3. `rule_targets` resolves `init_task` to its kallsyms address. No port declares an alias for it.
 4. `_symbol_hits` collects every word equal to that address.
 5. Exactly one hit becomes an `EXACT` claim of pointer width, with the evidence
@@ -116,8 +116,8 @@ release it is refused as *"mm_struct.owner: kernel version unknown"*
 called [`mm_init_owner`](https://elixir.bootlin.com/linux/v3.10/source/init/main.c#L502)`(&init_mm, &init_task)`;
 commit [`dc6f6c97f1d3`](https://github.com/torvalds/linux/commit/dc6f6c97f1d3d58fef81f0f9db0c7d068b2cf392)
 removed the call in v3.16, and the static initialiser never sets `owner`. On a newer kernel the
-member may exist (with `CONFIG_MEMCG`) but no `&init_task` is written there, so the rule would
-refuse on zero hits. The code comment at
+member exists only with [`CONFIG_MEMCG`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L941),
+and nothing writes `&init_task` there, so the rule would refuse on zero hits. The code comment at
 [`rules.py#L202`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L202) names the commit.
 
 **Pinned by.** [`test_mm_owner_rule_stops_at_3_16`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_rules.py#L72),
@@ -128,7 +128,7 @@ refusal, on x86_64, big-endian, x86_32 and aarch64) and
 ### Reading `init_mm` and naming `init_task`
 
 **What is read.** The [instance window](../../reference/glossary.md#instance-window) of
-`init_mm`: its pointer-aligned words from the base to the next named symbol, at most
+`init_mm`: its pointer-aligned words from the base to the next symbol in the run's symbol table, at most
 [`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap) (16 KiB), each masked by
 `canonical_pointer` ([`_scan_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L258)). The member is
 [`owner`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L952), a
@@ -139,7 +139,8 @@ under [`CONFIG_MM_OWNER`](https://elixir.bootlin.com/linux/v3.10/source/include/
 **The check.** The rule is
 [`AnchorRule("mm_struct", "owner", "init_mm", "symbol", ("init_task",), until=(3, 16))`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L203):
 `expect` 1, `inner_words` 0. No port declares an alias for `init_task`
-([`rule_targets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L235)). The leg cannot run at all without `init_task`, so in practice the
+([`rule_targets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L235)). The leg cannot run at all without `init_task`
+([`layout_leg.py#L212`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_leg.py#L212)), so in practice the
 target is always named; the unnamed refusal *"mm_struct.owner: target(s) init_task not in
 kallsyms"* still exists for a run that passes `init_mm` but not `init_task`.
 
@@ -177,20 +178,28 @@ member, gives zero hits, and refuses; that refusal is the correct outcome, not a
 
 **What is read.** No memory: this claim and leg B's code-offset claim for the same member.
 
-**The check.** [Leg B](../leg-b-code-offsets.md#merge-with-leg-a) may claim `owner`: the
+**The check.** [Leg B](../leg-b-code-offsets.md#merge-with-leg-a) can claim `owner`: the
 [accessor model](../../reference/glossary.md#accessor-model) names 2 aarch64 and 2 x86_64 functions that touch it
 ([accessor members](../reference/accessor-members.md)). Where the anchor refuses for want of a hit, two agreeing functions still give a `CODE` claim on their own. Agreeing claims join as
 `anchor+code`; different offsets drop both with *"mm_struct.owner: offset disagreement, …; both
 dropped"* ([`merge.py#L141`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L141)). The
-[order witness](../../reference/glossary.md#order-witness) does not apply: it checks `task_struct`
-members only ([`order.py#L83`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/order.py#L83)).
+[order witness](../../reference/glossary.md#order-witness) checks `task_struct` pins only
+([`order.py#L83`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/order.py#L83)).
+On a contradiction the leg withholds the `ORDINAL` claims and skips population and leg B, but
+keeps every `EXACT` pin, this one included ([`_order_witness`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L221)).
 
 **Why this value.** Two independent routes to one offset either agree or neither is trusted.
 
 **Illustration.** ![Leg A and leg B claims for one member: agreement joins them, disagreement drops both](../../assets/diagrams/accessor-merge-outcomes.svg)
 
-**Pinned by.** [`test_agreeing_with_an_exact_anchor_joins_sources_and_stays_exact`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L124)
-and [`test_disagreeing_with_an_anchor_drops_both_and_names_both_offsets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L153).
+**Pinned by.** [`test_a_code_only_member_is_kept_as_code`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L119),
+[`test_agreeing_with_an_exact_anchor_joins_sources_and_stays_exact`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L124)
+and [`test_disagreeing_with_an_anchor_drops_both_and_names_both_offsets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L153)
+(all three shown on `comm`). For the witness: [`test_other_structs_are_ignored`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_order.py#L120)
+(shown on `pgd` and `owner`),
+[`test_a_violation_refuses_population_and_withholds_ordinal_claims`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L440)
+and [`test_an_order_violation_skips_the_code_stage`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L692)
+(both shown on `task_struct` pins).
 
 ## Why the answer is unique
 

@@ -21,7 +21,7 @@ tests:
 | | |
 |---|---|
 | Kernel object | `struct resource iomem_resource` defined in [`iomem_resource`](https://elixir.bootlin.com/linux/v6.12/source/kernel/resource.c#L43) |
-| Used when | The symbol table does not name `iomem_resource`: `KALLSYMS_ALL=n` or `KALLSYMS=n`, with BTF. The symbol is exported, so the `__ksymtab` carve often names it too, and then it is one of the agreeing sources. |
+| Used when | kallsyms does not name `iomem_resource`: `KALLSYMS_ALL=n` or `KALLSYMS=n`, with BTF. The symbol is exported, so the `__ksymtab` carve often names it. When the symbol synthesis runs, the recovery uses that value as one of its sources, and the table keeps the carve's value. |
 | Architectures | x86_64 and aarch64. The scan has no architecture-specific step, but it needs BTF for `struct resource` and the children walk needs the verified page-table walker. |
 | Kernel versions | All BTF kernels. The `"PCI mem"` initialiser and the `start`/`end` layout are the same from 2.6 to 6.x. |
 | Pakunoda function | `symbol_synthesis.iomem._recover_iomem_resource`, run by `IomemStep` |
@@ -62,12 +62,12 @@ the `.data` scan (steps 1 and 2), the children walk (step 3) and the symbol tabl
    `name` and `parent`. The distance from `start` to `end` gives the width of
    `resource_size_t`, which must be 4 or 8 bytes.
 2. Pakunoda reads 4 MiB on either side of `init_task` (`_IOMEM_SCAN_RADIUS`) and tests every
-   pointer-aligned slot. A slot passes when `end` is an unbroken run of at least 32 set bits
-   (`_IOMEM_MIN_END_BITS`), `start` is 0, `parent` is NULL, and `name` points at the bytes
-   `PCI mem\0`. Exactly one slot must pass.
+   pointer-aligned slot. In a passing slot, `end` is an unbroken run of at least 32 set bits from
+   bit 0 (`_IOMEM_MIN_END_BITS`) and `start` is 0. Its `parent` is NULL, and `name` points at the
+   bytes `PCI mem\0`. Exactly one slot must pass.
 3. **The children walk** (`_iomem_children_derivation`). It follows the candidate's `child`
    pointer and then the `sibling` chain, up to 4096 nodes. Every child must name the candidate as
-   its `parent` and carry a printable name of at most 256 bytes. At least two children must exist
+   its `parent` and carry a printable name whose NUL falls within 256 bytes. At least two children must exist
    (`_IOMEM_MIN_CHILDREN`). This walk can only confirm the scan's address; it never offers another.
 4. **The symbol table's own value** (`_published_derivation`), from kallsyms or the `__ksymtab`
    carve, shifted back into the runtime frame.
@@ -110,7 +110,8 @@ and `resource.parent` ([`parent`](https://elixir.bootlin.com/linux/v6.12/source/
 or 8. Then one physical read of `2 ×` [`_IOMEM_SCAN_RADIUS`](../../reference/thresholds.md#iomem-scan-radius)
 (4 MiB) plus the struct's footprint, starting 4 MiB below `init_task`'s physical address
 ([`_read_iomem_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/iomem.py#L376)). Every pointer-aligned slot in it
-is a candidate start. For the survivors of the `end` test, the 8 bytes `name` points at.
+is a candidate start. For a slot that passes the `end`, `start` and `parent` tests, the 8 bytes
+that `name` points at.
 
 **The check** ([`_iomem_root_candidates`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/iomem.py#L414)), cheapest test
 first:
@@ -148,8 +149,8 @@ sets one on every child. The only other root,
 that separate the roots are kept independent, so losing one would still leave the other. The
 4 MiB radius is a heuristic bound, not calibrated: the code's comment reports
 `iomem_resource` under 0.5 MiB from `init_task` on the validation corpus, but no measurement of
-that distance is recorded. A smaller radius could miss the root on a larger build; a larger one
-only reads more bytes, since any second pass is refused rather than ranked.
+that distance is recorded. A smaller radius can miss the root on a larger build. A larger one
+reads and tests more slots, and a second passing slot makes the scan refuse, not guess.
 
 **Worked example** (illustrative). Two slots 64 bytes apart in `.data`: the first reads
 `start 0`, `end 0xffff`, `parent NULL`, `name → "PCI IO"`, and fails on its `end`. The second
@@ -172,9 +173,10 @@ memblock memory in the linear map, so these reads go through the verified page-t
 **The check** ([`_iomem_children_derivation`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/iomem.py#L201)). Every child
 must name the candidate as its `parent` and carry a printable, NUL-terminated name within
 [`_IOMEM_CHILD_NAME_MAX`](../../reference/thresholds.md#iomem-child-name-max) (256 bytes)
-([`_child_defect`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/iomem.py#L287)). The chain must not loop and every
-pointer on it must read; it stops after
-[`_IOMEM_MAX_CHILDREN`](../../reference/thresholds.md#iomem-max-children) (4,096) nodes. At
+([`_child_defect`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/iomem.py#L287)). The chain must not loop, and every
+pointer on it must read as a kernel address. The walk ends after
+[`_IOMEM_MAX_CHILDREN`](../../reference/thresholds.md#iomem-max-children) (4,096) nodes, and
+the count up to that point stands. At
 least [`_IOMEM_MIN_CHILDREN`](../../reference/thresholds.md#iomem-min-children) (2) children
 must exist. The walk answers with the scan's own address or stays silent; it never offers a
 different one. With no scan answer it is silent with `IOMEM_CHILDREN_NO_CANDIDATE_SILENCE`.
@@ -184,8 +186,8 @@ What the names say is not checked: "System RAM" is not required.
 parent of each child [`request_resource`](https://elixir.bootlin.com/linux/v6.12/source/kernel/resource.c#L274) linked under it, while a
 byte copy or a stale initialiser has no children that name it. Two children, not one, because
 a single back-pointer could be coincidence and a booted kernel registers several ("System RAM",
-"Reserved", the PCI windows). 4,096 only stops a cyclic chain; a real top-level list holds far
-fewer. 256 bytes is a heuristic cap: device-tree platforms name resources after the device,
+"Reserved", the PCI windows). The walk refuses a loop on its own, so 4,096 only bounds a long
+corrupt chain; a real top-level list holds far fewer. 256 bytes is a heuristic cap: device-tree platforms name resources after the device,
 which can exceed 64 bytes, and a name longer than the cap silences the whole walk.
 
 **Pinned by.** [`TestIomemChildrenDerivation`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_carved_symbols.py#L1046)
@@ -213,7 +215,8 @@ derivations.
 **The check.** Each answer first passes the residency gate
 ([`_only_if_image_resident`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/sources.py#L110)): it must lie inside the
 [kernel-image window](../../reference/glossary.md#kernel-image-window), or it is silenced with
-`OFF_IMAGE_SILENCE`. Then [`_corroborate`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/sources.py#L153) publishes the
+`OFF_IMAGE_SILENCE`. When the architecture places no window, every answer is silenced with
+`NO_IMAGE_WINDOW_SILENCE`. Then [`_corroborate`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/sources.py#L153) publishes the
 address only when at least two derivations answered and every answer is the same address
 ([corroboration](../../reference/glossary.md#corroboration)). No answer gives
 `CORROBORATION_NO_SOURCE_WARNING`, one answer `CORROBORATION_SINGLE_SOURCE_WARNING`, and
@@ -270,7 +273,8 @@ Silences of the children walk:
   printable string, the sibling chain loops, or a pointer is unreadable.
 - `IOMEM_CHILDREN_TOO_FEW_SILENCE`: fewer than two children name the candidate.
 
-An answer outside the kernel image is silenced with `OFF_IMAGE_SILENCE`. The refusal recorded for
+An answer outside the kernel image is silenced with `OFF_IMAGE_SILENCE`, and every answer with
+`NO_IMAGE_WINDOW_SILENCE` when the architecture places no window. The refusal recorded for
 the symbol is then one of `CORROBORATION_NO_SOURCE_WARNING` (nothing answered),
 `CORROBORATION_SINGLE_SOURCE_WARNING` (only one source answered, "one reading is not a recovery")
 or `CORROBORATION_DISAGREEMENT_WARNING` (the sources disagree).

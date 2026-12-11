@@ -1,6 +1,7 @@
 # Recovered fields
 
-One page per struct member the no-BTF layout leg recovers.
+One page per struct member that leg A of the no-BTF layout leg recovers, and one for the size of
+`task_struct`.
 
 The list comes from the code, not from this page. `expected_field_pages()` in
 [`docs/_tools/inventory.py`](https://github.com/monkeywave/pakunoda/blob/main/docs/_tools/inventory.py)
@@ -9,17 +10,22 @@ derives it from three registries: every member an anchor rule claims (`ANCHOR_RU
 each name of an ordinal set separately), the population pins in
 [`recovery/layout/population.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py),
 and the size of `task_struct`, written `task_struct.__size`. The docs tests check that every
-recovered field has a page and that every page names a recovered field.
+field in this inventory has a page and that every page names one. Leg B can also claim members
+outside the inventory, such as `task_struct.exit_state`. The generated
+[accessor members](../reference/accessor-members.md) table lists every member its model can name.
 
 The columns say:
 
 - **Recovered by**: the leg that first claims the field. [Leg B](../leg-b-code-offsets.md) can
   claim many of the same members from kernel code; when it agrees, the [merge](../index.md#the-merge-rule)
-  keeps the leg A tier, and when it disagrees, the member is dropped.
+  keeps the leg A tier, and when it disagrees, the member is dropped. When only leg B claims a
+  member, the claim stands at `CODE`.
 - **Tier**: the `LayoutTier` the claim carries when it stands (see [tiers](../index.md#tiers)).
-  `task_struct.group_leader` is `EXACT` and its two parent pointers `ORDINAL`, although all three
-  come from one rule. The size is a `BOUND` from kallsyms adjacency when `init_task` has a following
-  symbol inside the window cap, and the `POPULATION` allocation stride otherwise.
+  `task_struct.group_leader` is `EXACT` when the kthreadd hop or the task ring confirms it, and
+  `ORDINAL` from the counted fallback alone. Its two parent pointers are always `ORDINAL`. The size
+  is a `BOUND` from kallsyms adjacency when `init_task` has a following symbol inside the window
+  cap. Otherwise, when the population leg runs, it is the `POPULATION`
+  [allocation stride](../../reference/glossary.md#allocation-stride).
 - **Emitted to the ISF**: whether the field is written into the profile (`task_struct` members
   the emitter types, the `cred` ids, the size), or kept in the run metadata only (see
   [what reaches the ISF](../index.md#what-reaches-the-isf)).
@@ -40,7 +46,7 @@ Members whose rule is version-bounded exist only on some kernels; the
 | [`task_struct.files`](task_struct.files.md) | [A: anchors](../leg-a-anchors.md) | EXACT | yes |
 | [`task_struct.flags`](task_struct.flags.md) | [A: population](../leg-a-population.md) | POPULATION | yes |
 | [`task_struct.fs`](task_struct.fs.md) | [A: anchors](../leg-a-anchors.md) | EXACT | yes |
-| [`task_struct.group_leader`](task_struct.group_leader.md) | [A: anchors](../leg-a-anchors.md) | EXACT | yes |
+| [`task_struct.group_leader`](task_struct.group_leader.md) | [A: anchors](../leg-a-anchors.md) | EXACT or ORDINAL | yes |
 | [`task_struct.mm`](task_struct.mm.md) | [A: population](../leg-a-population.md) | POPULATION | yes |
 | [`task_struct.nsproxy`](task_struct.nsproxy.md) | [A: anchors](../leg-a-anchors.md) | EXACT | yes |
 | [`task_struct.parent`](task_struct.parent.md) | [A: anchors](../leg-a-anchors.md) | ORDINAL | yes |

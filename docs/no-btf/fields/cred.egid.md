@@ -13,7 +13,7 @@ tests:
 
 # `cred.egid`
 
-`egid` is the effective group ID, slot 5 of the eight ids in `struct cred`. `linux.pslist.PsList` reads it by name for its GID/EUID/EGID columns (the contract in `core/vol3_contract.py` lists `uid`, `gid`, `euid` and `egid`). Pakunoda pins it together with the other seven ids by one population rule, the id octet rule, explained in full on [`cred.uid`](cred.uid.md).
+`egid` is the effective group ID, slot 5 of the eight ids in `struct cred`. `linux.pslist.PsList` reads it by name for its EGID column (the contract in `core/vol3_contract.py` lists `uid`, `gid`, `euid` and `egid`). Pakunoda pins it together with the other seven ids by one population rule, the id octet rule, explained in full on [`cred.uid`](cred.uid.md).
 
 ## At a glance
 
@@ -24,7 +24,7 @@ tests:
 | Architectures | x86_64, aarch64 and x86_32; the id is 4 bytes on every port |
 | Kernel versions | every kernel with `struct cred` (2.6.29 and later); no version gate |
 | Tier | ORDINAL; slot 5 of the id octet, at `u + 20` |
-| Emitted to the ISF | yes, as an `unsigned int` member of `cred` |
+| Emitted to the ISF | yes, as an `unsigned int` member of `cred`, when `cred.uid` is pinned too |
 | Pakunoda function | `recovery.layout.population._cred_octet_claims` |
 
 ## What it is in the kernel
@@ -48,8 +48,9 @@ the position stays slot 5, so the octet reads the same on every version.
 1. The [population leg](../leg-a-population.md) reads every distinct `cred` the ring's tasks
    point at, through `task_struct.cred`.
 2. The id octet rule ([`cred.uid`](cred.uid.md#how-pakunoda-finds-it)) finds the one 4-aligned
-   base `u` where the even words and the odd words of the octet agree on at least 90 %
-   (`CRED_CONSISTENT_FRACTION`) of all creds and of the non-root creds.
+   base `u` where the even words and the odd words of the octet agree. All creds and,
+   separately, the non-root creds must reach 90 % (`CRED_CONSISTENT_FRACTION`), rounded up.
+   Each count forgives at least one inconsistent cred whenever there are two or more.
 3. `_cred_octet_claims` names `egid` as slot 5 of the verified octet, at `u + 20`, tier `ORDINAL`, with the evidence *"cred.egid: slot 5 of the verified id octet (ordinal by declaration order)"* and the same witness count as `uid`.
 
 ```mermaid
@@ -65,7 +66,7 @@ flowchart TD
     B -->|0 or 2+| X[refused with cred.uid]
 ```
 
-[Leg B](../leg-b-code-offsets.md) can also claim `cred.egid`: the accessor model names it in 1 aarch64 and 2 x86_64 functions ([accessor members](../reference/accessor-members.md)); leg B does not run on x86_32. When both legs claim it, the [merge](../index.md#the-merge-rule) keeps the `ORDINAL` tier with both sources if they agree and drops the member if they disagree.
+[Leg B](../leg-b-code-offsets.md) can also claim `cred.egid` on x86_64, where the accessor model names it in 2 functions ([accessor members](../reference/accessor-members.md)). On aarch64 the model names it in 1 function only, and a member only one function votes for is never claimed. Leg B does not run on x86_32. When both legs claim it, the [merge](../index.md#the-merge-rule) keeps the `ORDINAL` tier with both sources if they agree and drops the member if they disagree.
 
 ## Details
 
@@ -112,7 +113,7 @@ The octet rule proves the eight slots as a set: it only holds where uid-type and
 
 ### When it declines
 
-`cred.egid` has no refusal of its own. It is claimed only together with `cred.uid`, so every
+`cred.egid` has no refusal of its own. The population leg claims it only together with `cred.uid`, so every
 refusal listed on [`cred.uid`](cred.uid.md#when-it-declines) withholds it too: a missing or
 unreadable `init_cred`, no `task_struct.cred` slot, or zero or several surviving octet bases.
 See [regimes](../../how-it-works/regimes.md) and the [recovered fields](index.md).

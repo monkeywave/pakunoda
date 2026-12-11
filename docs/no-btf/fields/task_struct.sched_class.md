@@ -47,7 +47,7 @@ solver in full.
 1. `_scan_window` reads `init_task` from its base to the next kallsyms symbol, capped at
    `WINDOW_CAP` (16 KiB), and takes every pointer-sized word.
 2. Each word goes through `canonical_pointer`, which applies `arch.mask_pointer` (on aarch64 it
-   strips PAC and MTE tags by re-asserting the kernel sign extension) and keeps NULL as 0.
+   strips the `KASAN_SW_TAGS` and MTE top-byte tags by re-asserting the kernel sign extension) and keeps NULL as 0.
 3. `rule_targets` resolves `idle_sched_class` to kallsyms addresses, widened by the port's
    `required_symbol_aliases`.
 4. `_symbol_hits` collects every word equal to one of those addresses.
@@ -101,7 +101,7 @@ one target, `expect` 1, no inner words, no `since` or `until`. No architecture a
 is counted ([`_resolve_rule`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L290)).
 `idle_sched_class` is a data object, so only a table built with
 [`CONFIG_KALLSYMS_ALL`](../../reference/glossary.md#kallsyms-all) names it, and none of the names
-the leg derives for a text-only table (`kthreadd`, `init_cred`, `init_files`, `init_mm`) is this
+the leg derives for a text-only table (`init_cred`, `init_files`, `init_mm` and `swapper_pg_dir`) is this
 one.
 
 **Why this value.** The value is not written by the static initialiser. At boot
@@ -156,8 +156,8 @@ and [`test_tiers_follow_the_rule_kinds`](https://github.com/monkeywave/pakunoda/
 **What happens.** The pin joins the [order witness](../../reference/glossary.md#order-witness):
 `sched_class` is the second entry of
 [`TASK_STRUCT_DECLARATION_ORDER`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/order.py#L34),
-after `stack` and before `sched_task_group`. A contradiction withholds the `ORDINAL` and
-`POPULATION` claims, not this pin ([the RANDSTRUCT check](../index.md#the-randstruct-check)). Leg
+after `stack` and before `sched_task_group`. A contradiction withholds the `ORDINAL` claims and
+skips population and leg B, but keeps this pin ([the RANDSTRUCT check](../index.md#the-randstruct-check)). Otherwise leg
 B can claim the member as well; the [merge](../leg-b-code-offsets.md#merge-with-leg-a) keeps one
 `EXACT` claim with source `anchor+code` when the offsets agree and drops both when they differ.
 
@@ -177,7 +177,7 @@ but this pin stays.
 ### When it declines
 
 - *"task_struct.sched_class: target(s) idle_sched_class not in kallsyms"*: the table names no target. A
-  text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) names no data symbols, so this is the usual outcome
+  text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) does not name `idle_sched_class`, so this is the usual outcome
   there.
 - *"task_struct.sched_class: expected 1 symbol hit(s) in init_task, found N (…)"*: no word, or more
   than one, equals the target. The candidate offsets are listed.

@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 470" width="780" height="470" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
-  <title id="t">translate: one answer per address, and the one place walk and arithmetic are compared</title>
-  <desc id="d">A kernel virtual address is tested against the linear window first, then the image window, then treated as vmalloc. In the linear window a proven base gives the arithmetic answer; the link-time default base is unproven, so a verified walk answers first and the arithmetic is used only when the walk declines. In the image window a measured window below image_end gives va minus image delta; a derived window, or an address at or above image_end, is walked first, with the arithmetic as fallback. vmalloc is walked only, and without a walker there is no answer. In no case are the walked and the arithmetic answers compared. The lower band shows the only such comparison: starting at init_task's page, each mapping where the walk equals va minus image delta is skipped, and the first page where they differ becomes image_end. Addresses are illustrative.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 576" width="780" height="576" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">translate: one answer per address, and how image_end is measured</title>
+  <desc id="d">translate first masks the tag bits. An address that is not a kernel address has no regime, and translate returns None without a walk. A kernel address is tested against the linear window first, then the image window; anything else is treated as vmalloc. Proven constants give the arithmetic answer alone. Unproven ones ask an attached verified walker first, and the arithmetic answers only when the walk declines. No step marks the linear base as measured yet, so it is always unproven. In the image window, a window measured from an arm64 note's module region gives va minus the image delta below image_end; a derived window, or an address at or above image_end, is walked first. vmalloc is walked only, and without a walker there is no answer. Inside translate the walked and the arithmetic answers are never compared. The lower band shows how image_end is measured, which happens only on arm64: from init_task's page, each leaf mapping where the walk equals va minus the image delta is skipped, and the first page where they differ becomes image_end. init_task, below it, is translated by the arithmetic alone; a bpf_prog above it is walked first. The addresses are the constants of test_translate_past_image_end.py, measured on an arm64 6.1 image.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -19,68 +19,83 @@
   </defs>
 
   <text x="40" y="24" class="lbl">translate(va): the first window that contains va decides the rule</text>
-  <text x="40" y="40" class="small">(proven: arithmetic only; unproven: walk first, arithmetic if the walk declines; never both compared)</text>
+  <text x="40" y="40" class="small">(proven: arithmetic only; unproven: an attached walker first, arithmetic if it declines; never both compared)</text>
 
-  <!-- the address -->
-  <rect class="hit" x="40" y="60" width="150" height="26"/>
-  <text x="48" y="77">va (tag bits masked)</text>
+  <!-- the address, masked -->
+  <rect class="hit" x="40" y="56" width="160" height="26"/>
+  <text x="48" y="73">va, tag bits masked</text>
 
-  <!-- test 1 -->
-  <path class="ln" d="M115,86 L115,104" marker-end="url(#a)"/>
-  <rect class="sym" x="40" y="106" width="150" height="26"/>
-  <text x="48" y="123">1 linear window?</text>
-  <path class="ln" d="M190,119 L248,119" marker-end="url(#a)"/>
-  <text x="200" y="113" class="small">yes</text>
-  <rect class="word" x="250" y="100" width="245" height="38"/>
-  <text x="258" y="115" class="small">base measured:</text>
-  <text x="258" y="130" class="small">(va − linear_map_base) + phys_offset</text>
-  <rect class="word" x="505" y="100" width="235" height="38"/>
-  <text x="513" y="115" class="small">link-time default base:</text>
-  <text x="513" y="130" class="small">walk; declined → the arithmetic</text>
+  <!-- test 0: kernel address -->
+  <path class="ln" d="M120,82 L120,100" marker-end="url(#a)"/>
+  <rect class="sym" x="40" y="102" width="160" height="26"/>
+  <text x="48" y="119">kernel address?</text>
+  <path class="ln" d="M200,115 L248,115" marker-end="url(#a)"/>
+  <text x="208" y="109" class="small">no</text>
+  <rect class="word" x="250" y="102" width="490" height="26"/>
+  <text x="258" y="119" class="small">no regime: translate returns None, and nothing is walked</text>
 
-  <!-- test 2 -->
-  <path class="ln" d="M115,132 L115,160" marker-end="url(#a)"/>
-  <text x="122" y="150" class="small">no</text>
-  <rect class="sym" x="40" y="162" width="150" height="26"/>
-  <text x="48" y="179">2 image window?</text>
-  <path class="ln" d="M190,175 L248,175" marker-end="url(#a)"/>
-  <text x="200" y="169" class="small">yes</text>
-  <rect class="word" x="250" y="156" width="245" height="38"/>
-  <text x="258" y="171" class="small">measured window, va &lt; image_end:</text>
-  <text x="258" y="186" class="small">va − image_delta</text>
-  <rect class="word" x="505" y="156" width="235" height="38"/>
-  <text x="513" y="171" class="small">derived window, or va ≥ image_end:</text>
-  <text x="513" y="186" class="small">walk; declined → va − image_delta</text>
+  <!-- test 1: linear window -->
+  <path class="ln" d="M120,128 L120,156" marker-end="url(#a)"/>
+  <text x="127" y="146" class="small">yes</text>
+  <rect class="sym" x="40" y="158" width="160" height="26"/>
+  <text x="48" y="175">1 linear window?</text>
+  <path class="ln" d="M200,171 L248,171" marker-end="url(#a)"/>
+  <text x="208" y="165" class="small">yes</text>
+  <rect class="word" x="250" y="152" width="245" height="38"/>
+  <text x="258" y="167" class="small">base measured (no run sets one yet):</text>
+  <text x="258" y="182" class="small">(va − linear_map_base) + phys_offset</text>
+  <rect class="word" x="505" y="152" width="235" height="38"/>
+  <text x="513" y="167" class="small">link-time default base:</text>
+  <text x="513" y="182" class="small">walk; declined → the arithmetic</text>
 
-  <!-- test 3 -->
-  <path class="ln" d="M115,188 L115,216" marker-end="url(#a)"/>
-  <text x="122" y="206" class="small">no</text>
-  <rect class="sym" x="40" y="218" width="150" height="26"/>
-  <text x="48" y="235">3 vmalloc</text>
-  <path class="ln" d="M190,231 L248,231" marker-end="url(#a)"/>
-  <rect class="word" x="250" y="218" width="490" height="26"/>
-  <text x="258" y="235" class="small">walk only; no walker attached → None (no formula reaches it)</text>
+  <!-- test 2: image window -->
+  <path class="ln" d="M120,184 L120,212" marker-end="url(#a)"/>
+  <text x="127" y="202" class="small">no</text>
+  <rect class="sym" x="40" y="214" width="160" height="26"/>
+  <text x="48" y="231">2 image window?</text>
+  <path class="ln" d="M200,227 L248,227" marker-end="url(#a)"/>
+  <text x="208" y="221" class="small">yes</text>
+  <rect class="word" x="250" y="208" width="245" height="38"/>
+  <text x="258" y="223" class="small">measured window, va &lt; image_end:</text>
+  <text x="258" y="238" class="small">va − image_delta</text>
+  <rect class="word" x="505" y="208" width="235" height="38"/>
+  <text x="513" y="223" class="small">derived window, or va ≥ image_end:</text>
+  <text x="513" y="238" class="small">walk; declined → va − image_delta</text>
+
+  <!-- 3: everything else -->
+  <path class="ln" d="M120,240 L120,268" marker-end="url(#a)"/>
+  <text x="127" y="258" class="small">no</text>
+  <rect class="sym" x="40" y="270" width="160" height="26"/>
+  <text x="48" y="287">3 else: vmalloc</text>
+  <path class="ln" d="M200,283 L248,283" marker-end="url(#a)"/>
+  <rect class="word" x="250" y="270" width="490" height="26"/>
+  <text x="258" y="287" class="small">walk only; no walker attached → None (no formula reaches it)</text>
 
   <!-- lower band: _agreeing_span -->
-  <text x="40" y="282" class="lbl">The one comparison: measuring image_end (_agreeing_span)</text>
-  <text x="40" y="298" class="small">(image window, addresses increase to the right; one box per leaf mapping; illustrative)</text>
+  <text x="40" y="334" class="lbl">Measuring image_end (_agreeing_span): the walk compared with va − delta</text>
+  <text x="40" y="350" class="small">(only on arm64: the note's module region measured the window, the delta is known, a walker is attached;</text>
+  <text x="40" y="364" class="small">addresses increase to the right; one box per leaf mapping; the constants of test_translate_past_image_end.py)</text>
 
-  <rect class="hit" x="40" y="320" width="110" height="30"/>
-  <text x="48" y="339" class="small">init_task page</text>
-  <rect class="sym" x="150" y="320" width="130" height="30"/>
-  <text x="158" y="339" class="small">walk = va − delta</text>
-  <rect class="sym" x="280" y="320" width="130" height="30"/>
-  <text x="288" y="339" class="small">walk = va − delta</text>
-  <rect class="sym" x="410" y="320" width="130" height="30"/>
-  <text x="418" y="339" class="small">walk = va − delta</text>
-  <rect class="word" x="540" y="320" width="200" height="30"/>
-  <text x="548" y="339" class="small">walk ≠ va − delta, or None</text>
+  <rect class="hit" x="40" y="378" width="110" height="30"/>
+  <text x="48" y="397" class="small">init_task page</text>
+  <rect class="sym" x="150" y="378" width="130" height="30"/>
+  <text x="158" y="397" class="small">walk = va − delta</text>
+  <rect class="sym" x="280" y="378" width="130" height="30"/>
+  <text x="288" y="397" class="small">walk = va − delta</text>
+  <rect class="sym" x="410" y="378" width="130" height="30"/>
+  <text x="418" y="397" class="small">walk = va − delta</text>
+  <rect class="word" x="540" y="378" width="200" height="30"/>
+  <text x="548" y="397" class="small">walk ≠ va − delta, or None</text>
 
-  <line class="tick" x1="540" y1="350" x2="540" y2="372"/>
-  <text x="440" y="386" class="small">image_end = 0xffffffff9c600000</text>
-  <text x="40" y="368" class="small">start 0xffffffff9ac0c000</text>
+  <line class="tick" x1="540" y1="408" x2="540" y2="430"/>
+  <text x="40" y="426" class="small">start 0xffff800009898000: the page of init_task, 0xffff800009898c80</text>
+  <text x="440" y="444" class="small">image_end = 0xffff800009ae0000</text>
 
-  <text x="40" y="426" class="small">Walked once per run from init_task's page. Below image_end the image arithmetic is trusted;</text>
-  <text x="40" y="442" class="small">at or above it the walk answers first. A wrong image_end costs a walk, never a wrong answer.</text>
-  <text x="40" y="458" class="small">Every other check is a route's own round trip; see the table below.</text>
+  <text x="40" y="472" class="small">image delta 0xffff7ffe34400000. init_task: 0xffff800009898c80 − delta = 0x1d5498c80, by the arithmetic alone.</text>
+  <text x="40" y="488" class="small">A bpf_prog at 0xffff800009b4d000 is above image_end, so the walk answers first: 0x101ce3000. The arithmetic,</text>
+  <text x="40" y="504" class="small">0x1d574d000, answers only if the walk declines. The two answers are never compared.</text>
+
+  <text x="40" y="530" class="small">Measured once per run. Below image_end the arithmetic answers alone; at or above it the walk goes first.</text>
+  <text x="40" y="546" class="small">With no image_end, the whole measured window takes the arithmetic.</text>
+  <text x="40" y="562" class="small">A wrong image_end costs a walk, never a wrong answer.</text>
 </svg>

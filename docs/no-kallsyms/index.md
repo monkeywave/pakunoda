@@ -107,7 +107,7 @@ The entry holds
 [`name_offset`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/internal.h#L38) and
 [`namespace_offset`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/internal.h#L39).
 
-![An array of struct kernel_symbol entries in __ksymtab. Entry i holds three signed 32-bit offsets, each relative to its own field: value_offset leads to the function kfree in .text, name_offset to the string kfree in __ksymtab_strings, and namespace_offset to an empty namespace string.](../assets/diagrams/ksymtab-entry.svg)
+![An array of struct kernel_symbol entries in __ksymtab, with illustrative names. Entry i holds three signed 32-bit offsets, each relative to its own field: value_offset leads to the function kfree in .text, name_offset to the string kfree in __ksymtab_strings, and namespace_offset to the one shared empty string that means no namespace. Notes below list the three layouts Pakunoda decodes and the one it does not.](../assets/diagrams/ksymtab-entry.svg)
 
 `carve_ksymtab` decodes three layouts and keeps the one with the longest run of valid entries:
 `abs64` (before 4.19, two absolute pointers), `prel32_v2` (4.19 to 5.3, two offsets) and
@@ -469,7 +469,7 @@ which arrived in 4.19. x86 (both widths) and arm64 select it unconditionally
 So on the architectures Pakunoda supports, the release alone picks the layout. The carve does not
 trust a release, though. It decodes all three and keeps the longest run.
 
-![The __ksymtab carve on a physical address line: the strings blob on the right, a 16 MiB search window before it holding __ksymtab and __ksymtab_gpl, a located run of eight entries extended while names ascend with one reset at the gpl boundary, and one prel32_v3 entry enlarged whose name offset lands in the blob and whose value offset lands in the image segment outside the blob.](../assets/diagrams/ksymtab-carve-window.svg)
+![The __ksymtab carve on a physical address line, labelled with the five steps: the strings blob on the right, a search window of at most 16 MiB before it that holds __ksymtab and __ksymtab_gpl, a located run of eight entries, the naming floor under an image delta, and the extension while names ascend with one reset at the gpl boundary. One prel32_v3 entry is enlarged: its name offset lands in the blob, and its value offset lands in the image segment outside the blob.](../assets/diagrams/ksymtab-carve-window.svg)
 
 **The check.** Five steps, in order:
 

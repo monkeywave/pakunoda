@@ -69,11 +69,11 @@ flowchart TD
     A{below 4.19?} -->|yes| B(read the init_task window)
     A -->|4.19 or later| T[thread_pid rule instead]
     A -->|unknown| X[refused]
-    B --> C(words equal to init_struct_pid)
-    C --> D{three hits?}
+    B --> C(look up &init_struct_pid, count equal words)
+    C --> D{named, three hits?}
     D -->|yes| E(first hit minus two words)
     E --> F[pids, ORDINAL]
-    D -->|other count| X
+    D -->|no| X
 ```
 
 Leg B does not claim this member: the accessor model names no `task_struct.pids`
@@ -104,7 +104,7 @@ applies instead. With no release both are refused, *"task_struct.pids: kernel ve
 ([`VERSION_UNKNOWN_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L60), emitted at [`anchors.py#L213-L218`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L213-L218)).
 
 **Why this value.** 4.19 is the release where the member changed; the bound is the kernel's own,
-not a tuned value. Guessing across it would pin `pids` on a kernel that has no such member.
+not a tuned value. Guessing across it could pin `pids` on a kernel that has no such member.
 
 **Pinned by.** [`test_pid_rules_split_at_4_19`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_rules.py#L57) and
 [`test_unknown_kernel_version_withholds_bounded_rules_only`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L324).
@@ -168,15 +168,19 @@ x86_64). The hits are at +0xd0, +0xe8 and +0x100. The lowest minus 2 × 8 gives 
 [`TASK_STRUCT_DECLARATION_ORDER`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/order.py#L34). When the
 `EXACT` pins contradict that order, [`_order_witness`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L221)
 withholds every `ORDINAL` claim, `pids` included
-([`ORDINAL_WITHHELD_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L86)). Leg B does not
-claim `pids`.
+([`ORDINAL_WITHHELD_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L86)). The leg then skips
+population and leg B ([`leg.py#L387-L389`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L387-L389)).
+Leg B does not claim `pids`.
 
 **Why this value.** See the [order witness](../../reference/glossary.md#order-witness): the
 assignment of the lowest hit assumes upstream order.
 
 **Illustration.** ![Declaration order against the pinned offsets: in-order pins pass, an inversion names the first offending pair](../../assets/diagrams/layout-order-witness.svg)
 
-**Pinned by.** [`test_a_violation_refuses_population_and_withholds_ordinal_claims`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L440).
+**Pinned by.** [`test_a_violation_refuses_population_and_withholds_ordinal_claims`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L440)
+(shown on `real_parent` and `parent`) and
+[`test_an_order_violation_skips_the_code_stage`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L692)
+(leg B skipped).
 
 ## Why the answer is unique
 

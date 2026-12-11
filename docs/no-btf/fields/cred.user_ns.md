@@ -19,7 +19,7 @@ tests:
 | | |
 |---|---|
 | Kernel object | [`cred.user_ns`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L139) |
-| Used when | no BTF; leg A anchors on `init_cred`, and kallsyms names `init_user_ns` |
+| Used when | no BTF; leg A anchors on `init_cred`, and the run's symbol table names `init_user_ns` (kallsyms or the `__ksymtab` carve) |
 | Architectures | x86_64, aarch64 and x86_32; the claim is one pointer: 8 bytes on x86_64 and aarch64, 4 on x86_32 |
 | Kernel versions | every kernel whose `struct cred` has `user_ns`; the rule has no `since` or `until`, so an older cred is refused by its hit count (0), not by a version gate |
 | Tier | EXACT |
@@ -45,7 +45,7 @@ The rule is `AnchorRule("cred", "user_ns", "init_cred", "symbol", ("init_user_ns
 ([anchor rules](../reference/anchor-rules.md)). The [leg A page](../leg-a-anchors.md) explains the
 solver in full.
 
-1. `_scan_window` reads `init_cred` from its base to the next kallsyms symbol, capped at
+1. `_scan_window` reads `init_cred` from its base to the next symbol in the run's symbol table, capped at
    `WINDOW_CAP`, and takes every pointer-sized word, each masked by `arch.mask_pointer`.
    On a text-only table the `init_cred` address can come from the layout leg's derivation
    (see [`init_cred`](../../no-kallsyms/symbols/init_cred.md)).
@@ -116,7 +116,8 @@ initialiser writes into the member, and the window cap is the leg's shared bound
 
 **Pinned by.** [`test_without_derived_the_missing_name_stays_a_refusal`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L837)
 (no `init_user_ns`, the unnamed refusal) and
-[`test_missing_instance_is_a_named_refusal`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L333).
+[`test_missing_instance_is_a_named_refusal`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L333)
+(no `init_cred`, no `cred` claim).
 
 ### One word equals `&init_user_ns`
 
@@ -130,8 +131,8 @@ evidence `init_cred+0x… == &init_user_ns`. Zero hits or two and more give
 *"cred.user_ns: expected 1 symbol hit(s) in init_cred, found N (…)"* with the candidate offsets.
 The evidence marks a target `(derived)` only when the name came from the leg's own derivations
 ([`_describe_target`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L350));
-those are `init_cred`, `init_files` and `init_mm`, never `init_user_ns`, so in a
-real run this evidence is unmarked.
+those are `init_cred`, `init_files`, `init_mm` and `swapper_pg_dir`, never `init_user_ns`, so in
+a real run this evidence is unmarked.
 
 **Why this value.** `expect` is 1 because the initialiser writes `&init_user_ns` into one member of
 `init_cred`: the other pointers read `&root_user`, `&init_groups` and, from 5.14, `&init_ucounts`
@@ -140,7 +141,7 @@ is address equality, which holds whatever the layout; `struct cred` is `__random
 the [order witness](../../reference/glossary.md#order-witness) does not test `cred` pins. One decoy
 is specific to this target. Other static objects also hold `&init_user_ns`, for example
 `init_mm.user_ns` (from 4.10). With a derived `init_cred` on a text-only table the next named
-symbol can be far away, so the window may run to the 16 KiB cap into such an object; the count
+symbol can be far away, so the window can run to the 16 KiB cap into such an object; the count
 then reaches two and the rule refuses rather than choose. The shared
 [decoys](../leg-a-anchors.md#decoys) list covers the rest.
 
@@ -162,7 +163,7 @@ and [`test_a_derived_name_is_marked_in_the_evidence`](https://github.com/monkeyw
 
 **What is read.** No memory: this run's claims.
 
-**The check.** [Leg B](../leg-b-code-offsets.md) may claim `user_ns` from 6 x86_64 or 4 aarch64
+**The check.** [Leg B](../leg-b-code-offsets.md) can claim `user_ns` from 6 x86_64 or 4 aarch64
 modelled functions, and the [merge](../leg-b-code-offsets.md#merge-with-leg-a) joins agreeing
 claims (source `anchor+code`) or drops both on
 *"cred.user_ns: offset disagreement, …; both dropped"*
@@ -176,8 +177,9 @@ the wrong word, and the merge cannot tell which.
 **Worked example** (illustrative). The anchor pins `user_ns` at +0x88 and two x86_64 functions
 vote +0x88: one claim, `anchor+code`. Had they voted +0x90, both would be dropped and named.
 
-**Pinned by.** [`test_same_offset_from_both_legs_yields_one_claim`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L178)
-and [`test_disagreeing_with_an_anchor_drops_both_and_names_both_offsets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L153).
+**Pinned by.** [`test_agreeing_with_an_exact_anchor_joins_sources_and_stays_exact`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L124)
+and [`test_disagreeing_with_an_anchor_drops_both_and_names_both_offsets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L153)
+(both shown on `task_struct.comm`).
 
 ## Why the answer is unique
 
@@ -189,7 +191,7 @@ The [order witness](../index.md#the-randstruct-check) checks only `task_struct` 
 ### When it declines
 
 - *"cred.user_ns: target(s) init_user_ns not in kallsyms"*: the symbol table has no address for
-  `init_user_ns`. A text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) names no data symbols; the rule
+  `init_user_ns`. A text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) does not name `init_user_ns`; the rule
   still runs there when the `__ksymtab` carve names the exported `init_user_ns`.
 - *"cred.user_ns: expected 1 symbol hit(s) in init_cred, found N (…)"*: no word, or more than
   one, equals the target. The candidate offsets are listed. A 2.6.29 to 2.6.38 kernel, whose

@@ -1,18 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 370" width="760" height="370" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 456" width="760" height="456" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">x86_64 four-level page walk</title>
-  <desc id="d">A 48-bit virtual address is split into four 9-bit table indexes and a 12-bit page offset. The root table address comes from the page-table root; each index selects one 8-byte descriptor whose address field points at the next table, until a leaf descriptor names the physical page.</desc>
+  <desc id="d">A 48-bit x86_64 virtual address is split into four 9-bit table indexes and a 12-bit page offset. The walk starts at the root table's physical address, pgd_phys. Each index selects one 8-byte descriptor, whose address field points at the base of the next table, until the PTE descriptor names the 4 KiB page and the page offset selects the byte in it. A PMD descriptor with the PS bit (bit 7) set is itself a leaf: the walk stops there at a 2 MiB page, and VA bits 20..0 are the offset. A PUD descriptor with PS set is a 1 GiB leaf. A clear valid bit ends the walk with no mapping. Under LA57 the PGD index moves to bits 56..48 and a P4D index takes bits 47..39.</desc>
   <style>
     svg { color: #1f2328; }
-    .box { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1.2; }
-    .hi { fill: currentColor; fill-opacity: 0.22; stroke: currentColor; stroke-width: 1.2; }
-    .ln { stroke: currentColor; stroke-width: 1.2; fill: none; }
+    .box { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .hi { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
     .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
     text { fill: currentColor; }
     .small { font-size: 10.5px; }
     .lbl { font-weight: 600; }
   </style>
   <defs>
-    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
     </marker>
   </defs>
@@ -38,20 +38,20 @@
   <text x="515" y="80" text-anchor="middle" class="small">20..12 (9)</text>
   <text x="655" y="80" text-anchor="middle" class="small">11..0 (12)</text>
 
-  <!-- index arrows down to the tables -->
-  <path class="dash" d="M185,86 L185,170" marker-end="url(#a)"/>
-  <path class="dash" d="M295,86 L295,200" marker-end="url(#a)"/>
-  <path class="dash" d="M405,86 L405,230" marker-end="url(#a)"/>
-  <path class="dash" d="M515,86 L515,260" marker-end="url(#a)"/>
-  <path class="dash" d="M655,86 L655,290" marker-end="url(#a)"/>
+  <!-- index arrows down to the descriptor each index selects (right of the table names) -->
+  <path class="dash" d="M215,88 L215,170" marker-end="url(#a)"/>
+  <path class="dash" d="M325,88 L325,200" marker-end="url(#a)"/>
+  <path class="dash" d="M435,88 L435,230" marker-end="url(#a)"/>
+  <path class="dash" d="M545,88 L545,260" marker-end="url(#a)"/>
+  <path class="dash" d="M700,88 L700,290" marker-end="url(#a)"/>
 
-  <!-- the root -->
-  <rect class="box" x="20" y="150" width="100" height="44"/>
-  <text x="70" y="168" text-anchor="middle" class="lbl">root</text>
-  <text x="70" y="184" text-anchor="middle" class="small">pgd_phys</text>
-  <path class="ln" d="M120,172 L140,172" marker-end="url(#a)"/>
+  <!-- the root points at the base of the first table -->
+  <rect class="box" x="20" y="106" width="100" height="44"/>
+  <text x="70" y="124" text-anchor="middle" class="lbl">root</text>
+  <text x="70" y="140" text-anchor="middle" class="small">pgd_phys</text>
+  <path class="ln" d="M120,128 L138,128" marker-end="url(#a)"/>
 
-  <!-- the four tables -->
+  <!-- the four tables and the page -->
   <rect class="box" x="140" y="120" width="90" height="200"/>
   <rect class="hi"  x="140" y="170" width="90" height="16"/>
   <text x="185" y="114" text-anchor="middle" class="lbl">PGD</text>
@@ -70,14 +70,22 @@
 
   <rect class="box" x="600" y="120" width="110" height="200"/>
   <rect class="hi"  x="600" y="290" width="110" height="16"/>
-  <text x="655" y="114" text-anchor="middle" class="lbl">4 KiB page</text>
+  <text x="650" y="114" text-anchor="middle" class="lbl">4 KiB page</text>
 
-  <!-- descriptor -> next table -->
+  <!-- descriptor -> base of the next table -->
   <path class="ln" d="M230,178 C240,178 240,128 250,128" marker-end="url(#a)"/>
   <path class="ln" d="M340,208 C350,208 350,128 360,128" marker-end="url(#a)"/>
-  <path class="ln" d="M450,238 C460,238 460,128 470,128" marker-end="url(#a)"/>
+  <path class="ln" d="M450,236 C460,236 460,128 470,128" marker-end="url(#a)"/>
   <path class="ln" d="M560,268 C580,268 580,128 600,128" marker-end="url(#a)"/>
 
-  <text x="20" y="346" class="small">Each step: descriptor = read 8 bytes at table + index × 8; clear valid bit → no mapping;</text>
-  <text x="20" y="362" class="small">PS bit set in a PUD or PMD entry → 1 GiB or 2 MiB leaf, walk stops early. LA57 adds a P4D level (bits 56..48).</text>
+  <!-- early leaf: a PMD descriptor with PS set maps a 2 MiB page -->
+  <path class="dash" d="M450,242 C462,242 458,360 468,360" marker-end="url(#a)"/>
+  <rect class="box" x="470" y="334" width="240" height="52"/>
+  <text x="590" y="352" text-anchor="middle" class="lbl">2 MiB page</text>
+  <text x="590" y="367" text-anchor="middle" class="small">if the PMD entry has PS (bit 7) set</text>
+  <text x="590" y="380" text-anchor="middle" class="small">offset = VA bits 20..0</text>
+
+  <text x="20" y="412" class="small">Each step: descriptor = read 8 bytes at table + index × 8; a clear valid bit (bit 0) → no mapping.</text>
+  <text x="20" y="428" class="small">PS (bit 7) set in a PUD or PMD entry → a 1 GiB or 2 MiB leaf, and the walk stops early.</text>
+  <text x="20" y="444" class="small">LA57 adds a level: the PGD index moves to bits 56..48, and a P4D index takes bits 47..39.</text>
 </svg>

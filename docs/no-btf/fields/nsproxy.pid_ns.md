@@ -25,7 +25,7 @@ older than 3.11 from the one word of `init_nsproxy` that holds the address of `i
 | Architectures | x86_64, aarch64 and x86_32; the claim is one pointer: 8 bytes on x86_64 and aarch64, 4 on x86_32 |
 | Kernel versions | before 3.11 (rule `until=(3, 11)`, exclusive) |
 | Tier | EXACT |
-| Emitted to the ISF | run metadata only: the claim is recorded under `layout_types.claims`, but no `nsproxy` type is written into the ISF |
+| Emitted to the ISF | run metadata only: the claim is recorded under `layout_types.claims`. The ISF gets at most a name-only, size-0 `nsproxy` stub with no members, written when `task_struct.nsproxy` is emitted ([what reaches the ISF](../index.md#what-reaches-the-isf)) |
 | Pakunoda function | `recovery.layout.anchors.recover_static_anchors` |
 
 ## What it is in the kernel
@@ -54,7 +54,7 @@ until=(3, 11))`: kind `symbol`, expect 1, version window "before 3.11"
 1. **Check the version.** `rules_for("init_nsproxy", release)` includes this rule only when the
    parsed `(major, minor)` release is below `(3, 11)`. On 3.11 and later the
    `pid_ns_for_children` rule takes its place.
-2. **Read the window.** `init_nsproxy` up to the next kallsyms symbol (at most 16 KiB), as masked
+2. **Read the window.** `init_nsproxy` up to the next symbol in the run's symbol table (at most 16 KiB), as masked
    pointer-sized words.
 3. **Count hits.** Words equal to `&init_pid_ns`; exactly one is required.
 4. **Claim.** That offset is `pid_ns`, one pointer wide, `EXACT`, with the evidence
@@ -105,10 +105,10 @@ A string with no parseable version gives no release.
 [`AnchorRule("nsproxy", "pid_ns", "init_nsproxy", "symbol", ("init_pid_ns",), until=(3, 11))`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L210).
 [`applies_to`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L90)
 keeps it when the release is below `(3, 11)`; `until` is exclusive, so 3.11 itself runs the
-`pid_ns_for_children` rule instead. With no release, both bounded rules are refused as
-*"nsproxy.pid_ns: kernel version unknown"* and *"nsproxy.pid_ns_for_children: kernel version
-unknown"*, and the unbounded `nsproxy` rules still run
-([`anchors.py#L213-L218`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L213-L218)).
+`pid_ns_for_children` rule instead. With no release, every version-bounded rule is refused
+([`anchors.py#L213-L218`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L213-L218)),
+these two among them: *"nsproxy.pid_ns: kernel version unknown"* and
+*"nsproxy.pid_ns_for_children: kernel version unknown"*. The unbounded `nsproxy` rules still run.
 
 **Why this value.** 3.11 is the kernel release that renamed the member. At v3.10
 [`struct nsproxy`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/nsproxy.h#L25)
@@ -151,9 +151,11 @@ needs exactly one. One hit is an `EXACT` claim one pointer wide, with the eviden
 `init_nsproxy+0x… == &init_pid_ns`; any other count is refused with the candidate offsets.
 
 **Why this value.** `expect` is 1 because the initialiser writes `&init_pid_ns` into one member
-only. The other initialised members point at other statics
-([`mnt_ns`](https://elixir.bootlin.com/linux/v3.10/source/kernel/nsproxy.c#L37) is `NULL`), and
-`count` holds 1, not a kernel address.
+only. Each other namespace member holds a different static, or NULL when its option is off.
+[`mnt_ns`](https://elixir.bootlin.com/linux/v3.10/source/kernel/nsproxy.c#L37) is the exception: it
+starts as `NULL`, and `init_mount_tree` stores a slab object in
+[`mnt_ns`](https://elixir.bootlin.com/linux/v3.10/source/fs/namespace.c#L2700) at boot. `count`
+holds a reference count, not a kernel address.
 
 **Decoys.** `init_struct_pid` also holds `&init_pid_ns` (in `numbers[0].ns`), but the
 [`pid.numbers`](pid.numbers.md) rule reads that instance's own window, so the two rules never see
@@ -161,14 +163,14 @@ each other's word. A window that runs past `init_nsproxy` into the next object c
 hit; the count then refuses rather than picks ([decoys](../leg-a-anchors.md#decoys)).
 
 **Worked example** (illustrative). With the v3.10 layout on x86_64, `count` (padded to 8 bytes),
-`uts_ns`, `ipc_ns` and `mnt_ns` fill +0x00 to +0x18, so the one hit is at +0x20 and the claim reads
+`uts_ns`, `ipc_ns` and `mnt_ns` sit at +0x00, +0x08, +0x10 and +0x18, so the one hit is at +0x20 and the claim reads
 `nsproxy.pid_ns` at +0x20, 8 bytes, `EXACT`, evidence `init_nsproxy+0x20 == &init_pid_ns`. On
 x86_32 the same slot is at +0x10, 4 bytes.
 
 **Pinned by.** [`test_pre_4_19_pids_array_is_ordinal_from_its_first_hit`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L188)
 (the 3.10 claim), [`test_wrong_hit_count_refuses_the_whole_set_naming_candidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L241)
 and [`test_missing_target_refuses_rather_than_pins`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L253)
-(both shown on other members).
+(shown on the `cred` pair and on `sched_class`).
 
 ## Why the answer is unique
 

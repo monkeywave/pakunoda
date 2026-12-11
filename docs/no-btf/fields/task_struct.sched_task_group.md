@@ -45,7 +45,7 @@ solver in full.
 1. `_scan_window` reads `init_task` from its base to the next kallsyms symbol, capped at
    `WINDOW_CAP` (16 KiB), and takes every pointer-sized word.
 2. Each word goes through `canonical_pointer`, which applies `arch.mask_pointer` (on aarch64 it
-   strips PAC and MTE tags by re-asserting the kernel sign extension) and keeps NULL as 0.
+   strips the `KASAN_SW_TAGS` and MTE top-byte tags by re-asserting the kernel sign extension) and keeps NULL as 0.
 3. `rule_targets` resolves `root_task_group` to kallsyms addresses, widened by the port's
    `required_symbol_aliases`.
 4. `_symbol_hits` collects every word equal to one of those addresses.
@@ -111,7 +111,7 @@ and a text-only table
 [`sched_task_group`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L101) is
 `&root_task_group`, the default group defined at
 [`root_task_group`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/core.c#L8359).
-Before 4.18 the same store came from the `INIT_TASK` macro
+Before 4.16 the same store came from the `INIT_TASK` macro
 ([`sched_task_group`](https://elixir.bootlin.com/linux/v4.15/source/include/linux/init_task.h#L151),
 inside `INIT_CGROUP_SCHED`). The count of 1 is that one initialiser; no threshold is involved.
 
@@ -150,9 +150,9 @@ and [`test_tiers_follow_the_rule_kinds`](https://github.com/monkeywave/pakunoda/
 **What happens.** The pin joins the [order witness](../../reference/glossary.md#order-witness):
 `sched_task_group` is the third entry of
 [`TASK_STRUCT_DECLARATION_ORDER`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/order.py#L34), after `sched_class` and before `tasks`.
-A contradiction withholds the `ORDINAL` and `POPULATION` claims, not this pin
+A contradiction withholds the `ORDINAL` claims and skips population and leg B, but keeps this pin
 ([the RANDSTRUCT check](../index.md#the-randstruct-check)).
-Leg B can claim the member on x86_64; the [merge](../leg-b-code-offsets.md#merge-with-leg-a)
+Otherwise leg B can claim the member on x86_64; the [merge](../leg-b-code-offsets.md#merge-with-leg-a)
 keeps one `EXACT` claim with source `anchor+code` when the offsets agree and drops both when they
 differ.
 
@@ -171,7 +171,7 @@ but this pin stays.
 ### When it declines
 
 - *"task_struct.sched_task_group: target(s) root_task_group not in kallsyms"*: the table names no target. A
-  text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) names no data symbols, so this is the usual outcome
+  text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) does not name `root_task_group`, so this is the usual outcome
   there.
 - Without `CONFIG_CGROUP_SCHED` the kernel has neither the member nor `root_task_group`, so the rule is refused as unnamed.
 - *"task_struct.sched_task_group: expected 1 symbol hit(s) in init_task, found N (…)"*: no word, or more

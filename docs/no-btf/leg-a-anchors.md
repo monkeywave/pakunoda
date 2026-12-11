@@ -62,18 +62,20 @@ flowchart TD
 | `init_files` | `files_struct` | [`init_files`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L454) |
 
 An instance that the symbol table does not name is refused as *"<instance>: not in kallsyms"*.
-On a text-only table (`CONFIG_KALLSYMS_ALL=n`), the layout leg first derives `init_cred`,
-`init_files`, `init_mm` and the `kthreadd` task from `init_task`'s own words
+On a text-only table (`CONFIG_KALLSYMS_ALL=n`), the layout leg first derives the names the table
+lacks
 ([`recovery/layout/derived.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/derived.py)).
-Kallsyms wins any clash, and the derived names are marked `(derived)` in every evidence string
-that uses them. The symbol pages for [`init_cred`](../no-kallsyms/symbols/init_cred.md),
+It reads `init_cred`, `init_files` and the `kthreadd` task from `init_task`'s own words, and
+`init_mm` from the data word equal to the page-table root.
+Kallsyms wins any clash, and a derived name is marked `(derived)` in the evidence of every
+`symbol` or `boundary` hit on it. The symbol pages for [`init_cred`](../no-kallsyms/symbols/init_cred.md),
 [`init_files`](../no-kallsyms/symbols/init_files.md) and
 [`init_mm`](../no-kallsyms/symbols/init_mm.md) describe those derivations.
 
 ## Reading one instance
 
-The window an instance can occupy runs from its base to the next kallsyms symbol at a higher
-address, capped at `WINDOW_CAP` (16 KiB) when there is no closer neighbour. Clipping at the next
+The window an instance can occupy runs from its base to the next symbol at a higher address in
+the run's symbol table, capped at `WINDOW_CAP` (16 KiB) when there is no closer neighbour. Clipping at the next
 symbol keeps words of the neighbouring object from counting as hits. The same distance is an upper
 bound on the struct's size, so each instance with a following symbol inside the cap also yields a
 `BOUND` size claim (*"init_task+0x… == &… (next kallsyms symbol)"*). It is never an exact size:
@@ -240,9 +242,9 @@ link the mechanism it rests on. Constants link to their rows in
 
 **What is read.** Nothing yet: the solver looks each name of `INSTANCE_STRUCTS`
 ([`rules.py#L113`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L113))
-up in the run's symbol table, in the runtime frame. That table is kallsyms plus whatever the
-vmcoreinfo note and the [`__ksymtab` carve](../no-kallsyms/index.md#ksymtab-carve) added before
-the leg ran.
+up in the run's symbol table, in the runtime frame. That table is kallsyms plus the names that
+earlier steps added, such as those from the vmcoreinfo note and the
+[`__ksymtab` carve](../no-kallsyms/index.md#ksymtab-carve).
 
 **The check.** `recover_static_anchors`
 ([`anchors.py#L207-L212`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L207-L212))
@@ -250,11 +252,12 @@ takes the address the table holds and refuses an instance it lacks as *"<instanc
 kallsyms"*. Before that, the leg merges the names it derived under the table, so kallsyms wins
 every clash (`effective = {**derived.names, **symbols}`,
 [`leg.py#L375`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L375)).
-A derived name is marked `(derived)` in every evidence string that cites it.
+A derived name is marked `(derived)` in the evidence of every `symbol` or `boundary` hit on it.
+The evidence of a `BOUND` size claim does not mark it.
 
 | Instance | Where its address comes from | Page |
 |---|---|---|
-| `init_task` | the table; the gate declines without it. On a text-only table the `__ksymtab` carve or the `init_task` finder names it | [`init_task`](../no-kallsyms/symbols/init_task.md) |
+| `init_task` | the table; the gate declines without it. On a text-only table the `__ksymtab` carve names it, because `init_task` is exported | [`init_task`](../no-kallsyms/symbols/init_task.md) |
 | `init_mm` | the table, else rule F: the data word equal to the page-table root with `_etext` after it | [`init_mm`](../no-kallsyms/symbols/init_mm.md) |
 | `init_cred` | the table, else rule C: the one counter-headed pointer pair below `comm` | [`init_cred`](../no-kallsyms/symbols/init_cred.md) |
 | `init_files` | the table, else rule E′: the one `init_task` word whose pointee carries the `fdt` signature | [`init_files`](../no-kallsyms/symbols/init_files.md) |
@@ -263,9 +266,11 @@ A derived name is marked `(derived)` in every evidence string that cites it.
 | kthreadd's task (for the hop) | `*kthreadd_task`, else rule D: the task two hops along a live list that reads `kthreadd` | [`kthreadd`](../no-kallsyms/symbols/kthreadd.md) |
 
 **Why these sources.** Each instance is a static the kernel defines by name, so its address is a
-symbol-table fact. The derivations exist because a `CONFIG_KALLSYMS_ALL=n` table holds
-[text symbols only](../reference/glossary.md#kallsyms-all). Each is the unique survivor of one
-structural rule, and the symbol pages give the rule.
+symbol-table fact. The derivations exist because a
+[`CONFIG_KALLSYMS_ALL=n`](../reference/glossary.md#kallsyms-all) table holds text symbols and, from
+v6.10, the [`__start_`](https://elixir.bootlin.com/linux/v6.12/source/scripts/kallsyms.c#L215) and
+`__stop_` section markers, but not these statics. Each is the unique survivor of one structural
+rule, and the symbol pages give the rule.
 
 **Illustration.** The same figure as at the top of the page: the instance's own words, matched
 against named addresses.
@@ -302,8 +307,8 @@ symbol lies within the cap, the distance is also a `BOUND` size claim
 `docs/_tools/measurements.json`; 9,280 bytes is the arm64 maximum over 5 kernels). A smaller cap
 cuts the last members of a large `task_struct` off. A larger cap takes in more of the statics that
 follow the instance, whose words can then hit a rule. Clipping at the next symbol removes that
-risk wherever the table names a neighbour; a text-only table names none after a data object, so
-there every window runs to the cap.
+risk wherever the table names a neighbour. On a text-only table a window runs to the cap unless a
+section marker or a name that an earlier step added lies inside it.
 
 ![Two address lines: with a full table the window stops at the next kallsyms symbol and that distance is a BOUND claim; with a text-only table the window runs to the 16 KiB cap past the struct](../assets/diagrams/anchor-window-bound.svg)
 
@@ -497,7 +502,8 @@ and [`test_ordinal_rules_name_exactly_expect_positions`](https://github.com/monk
 
 **The check.** [`applies_to`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L90)
 keeps a rule when `since <= release < until`. A rule outside its range is not evaluated and leaves
-no refusal: the member does not exist on that kernel. With no release, every bounded rule is
+no refusal. On that kernel the member does not exist under that name, or nothing writes the
+target into it. With no release, every bounded rule is
 refused as *"<rule>: kernel version unknown"* and the unbounded rules still run
 ([`anchors.py#L213-L218`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L213-L218)).
 The ranges are in [Versioned rules](#versioned-rules).
@@ -568,13 +574,13 @@ settles them.
    the task rule D derived, else the pointer read from `kthreadd_task`. It must be a non-NULL
    kernel virtual address, or all five members are refused together.
 2. **`children` and `sibling`** ([`_resolve_children`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L501)):
-   for every word at offset ≥ one pointer, `word − kthreadd` must be the offset of a
+   a word at offset ≥ one pointer qualifies when `word − kthreadd` is the offset of a
    self-pointing list head in `init_task`. Exactly one word may qualify. That offset is
    `sibling`, and the word sits at `children.prev`, so `children` is one word lower. Both are
    `EXACT`, two pointers wide.
 3. **`ptraced` and `ptrace_entry`** ([`_resolve_ptrace_pair`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L523)):
-   the word at `sibling` + 2 words must equal `&init_task`, and the heads at `sibling` + 3 and
-   + 5 words must be self-pointing. Both are then `ORDINAL`.
+   the word at `sibling` + 2 words must equal `&init_task`, and the heads at `sibling` + 3 words
+   and `sibling` + 5 words must be self-pointing. Both are then `ORDINAL`.
 4. **`tasks`** ([`_resolve_tasks`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L544)):
    the live heads other than `children`. One live head is `EXACT`, with one more witness when
    kthreadd's node there has `prev == init_task.tasks.next`
@@ -625,8 +631,8 @@ in PID 1's.
 
 **The check.** When the hop placed `children` and `sibling`, the triple is placed by position,
 not counted ([`_resolve_parent_triple`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L613)):
-`real_parent` = `children` − 2 words, `parent` = `children` − 1 word, `group_leader` = `sibling`
-+ 2 words ([`_triple_slots`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L628)).
+`real_parent` = `children` − 2 words, `parent` = `children` − 1 word, `group_leader` =
+`sibling` + 2 words ([`_triple_slots`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L628)).
 All three slots must be self-pointers in `init_task`. Each child the hop reaches, kthreadd and,
 once `tasks` is pinned, the task `tasks.next` names, must read `&init_task` in both parent slots
 and its own base in the leader slot
@@ -727,7 +733,7 @@ assignment needs the exact candidate set first; every list resolver needs exactl
 The [order witness](index.md#the-randstruct-check) then checks the `EXACT` `task_struct` pins
 against declaration order, and on a contradiction withholds every `ORDINAL` claim. The
 [merge](index.md#the-merge-rule) drops any member the population leg or leg B places elsewhere.
-The anchor module states it plainly: *"Nothing here guesses, averages or prefers."*
+The anchor module states it plainly: *"Nothing here guesses or prefers."*
 
 ## When it declines
 

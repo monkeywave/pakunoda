@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 460" width="780" height="460" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">The routes from init_task to init_pid_ns and init_user_ns</title>
-  <desc id="d">Three words of init_task lead to three statics: thread_pid to init_struct_pid, cred to init_cred and nsproxy to init_nsproxy. Route 1 to init_pid_ns reads init_nsproxy.pid_ns_for_children. Route 2 reads init_struct_pid at offsetof(pid, numbers) plus offsetof(upid, ns), which is numbers[0].ns. Route 3 is the symbol table's own value, shifted into the runtime frame. At least two routes must answer and all answers must agree; then init_pid_ns must read level 0 and a plausible child_reaper. init_user_ns is reached by route A, init_pid_ns.user_ns, and route B, init_cred.user_ns, plus the symbol table; the same agreement rule applies and no structural check follows. Every member offset comes from BTF. Addresses are illustrative.</desc>
+  <desc id="d">Three words of init_task lead to three statics: thread_pid to init_struct_pid, cred to init_cred and nsproxy to init_nsproxy. Route 1 to init_pid_ns reads init_nsproxy.pid_ns_for_children. Route 2 reads init_struct_pid at offsetof(pid, numbers) plus offsetof(upid, ns), which is numbers[0].ns. Route 3 is the symbol table's own value, shifted into the runtime frame. An answer outside the kernel-image window is silenced. At least two routes must answer and all answers must agree, so two answers against one refuse; then init_pid_ns must read level 0 and a plausible child_reaper, a kernel pointer. init_user_ns is reached by route A, init_pid_ns.user_ns, and route B, init_cred.user_ns, plus the symbol table; the same agreement rule applies and no structural check follows. Every member offset comes from BTF. Addresses are illustrative.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -60,21 +60,22 @@
 
   <!-- init_pid_ns -->
   <text x="560" y="66" class="lbl">init_pid_ns</text>
-  <rect class="hit" x="560" y="74" width="200" height="134"/>
+  <rect class="hit" x="560" y="74" width="200" height="140"/>
   <rect class="word" x="570" y="84" width="180" height="22"/>
   <text x="578" y="99" class="small">child_reaper -> PID 1</text>
   <rect class="word" x="570" y="110" width="180" height="22"/>
-  <text x="578" y="125" class="small">level = 0  (checked)</text>
+  <text x="578" y="125" class="small">level = 0</text>
   <rect class="word" x="570" y="136" width="180" height="22"/>
   <text x="578" y="151" class="small">user_ns  (route A)</text>
-  <text x="570" y="180" class="small">0xffffffff82a0f8c0</text>
-  <text x="570" y="198" class="small">2 of 3 agree, then checks</text>
+  <text x="570" y="176" class="small">0xffffffff82a0f8c0</text>
+  <text x="570" y="192" class="small">at least 2 answer, all agree</text>
+  <text x="570" y="206" class="small">then level, reaper checked</text>
 
   <!-- init_user_ns -->
   <text x="560" y="262" class="lbl">init_user_ns</text>
   <rect class="hit" x="560" y="270" width="200" height="50"/>
-  <text x="570" y="290" class="small">no structural check</text>
-  <text x="570" y="308" class="small">2 of 3 agree</text>
+  <text x="570" y="290" class="small">at least 2 answer, all agree</text>
+  <text x="570" y="308" class="small">no structural check</text>
 
   <!-- routes to init_pid_ns -->
   <path class="ln" d="M466,117 L560,110" marker-end="url(#a)"/>
@@ -88,7 +89,7 @@
   <rect class="word" x="260" y="370" width="250" height="44"/>
   <text x="268" y="388" class="small">symbol table value</text>
   <text x="268" y="404" class="small">(kallsyms or __ksymtab), re-shifted</text>
-  <path class="dash" d="M510,382 L530,382 L530,240 L640,240 L640,208" marker-end="url(#a)"/>
+  <path class="dash" d="M510,382 L530,382 L530,240 L640,240 L640,214" marker-end="url(#a)"/>
   <text x="646" y="232" class="small">route 3</text>
   <path class="dash" d="M510,402 L610,402 L610,320" marker-end="url(#a)"/>
   <text x="616" y="350" class="small">route 3</text>

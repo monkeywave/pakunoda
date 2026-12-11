@@ -82,11 +82,11 @@ config:
 flowchart TD
     A(synthesized sys_call_table) --> B(measure NR from content)
     B --> C{NR confirmed?}
-    C -->|yes| E(first non-zero word within 4)
+    C -->|yes, end unmarked| E(first non-zero word within 4)
     E --> F{vdso name?}
     F -->|yes| V[vdso_mapping]
     F -->|no| M[__pakunoda_sys_call_table_end]
-    C -->|no| X[refused]
+    C -->|no, or end already marked| X[refused]
 ```
 
 `__syscall_meta__*` symbols are never emitted for this purpose. Volatility takes the smaller of
@@ -99,7 +99,7 @@ address. Its address is arithmetic: the table's base plus NR words plus padding.
 only confirms NR. The five steps below follow the chart and the numbered list. The constants link
 to their rows in [Thresholds](../../reference/thresholds.md).
 
-![The x86_64 sys_call_table as slots, the never-assigned slots holding one stub, the end at NR, two zero words of padding and vdso_mapping whose name points at "[vdso]"](../../assets/diagrams/syscall-table-fingerprint.svg)
+![The x86_64 sys_call_table as slots, numbered as at v6.8: never-assigned slots hold one stub N, and the table ends at NR. Two zero words follow, then vdso_mapping, whose name points at "[vdso]"](../../assets/diagrams/syscall-table-fingerprint.svg)
 
 ### The gate: a synthesized table, nothing marking its end
 

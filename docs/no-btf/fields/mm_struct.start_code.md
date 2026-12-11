@@ -55,20 +55,21 @@ The rule is `AnchorRule("mm_struct", "start_code", "init_mm", "boundary", role="
 the architecture supplies, because each port stores a label of its own choosing. The
 [leg A page](../leg-a-anchors.md#rule-kinds) explains the solver in full.
 
-1. `_scan_window` reads `init_mm` from its base to the next kallsyms symbol, capped at
-   `WINDOW_CAP` (16 KiB), and masks every pointer-sized word with `arch.mask_pointer`.
+1. `_scan_window` reads `init_mm` from its base to the next symbol in the run's symbol table,
+   capped at `WINDOW_CAP` (16 KiB), and masks every pointer-sized word with `arch.mask_pointer`.
 2. `rule_targets` takes the names `init_mm_boundary_aliases["start_code"]` lists for the port:
 
     | Port | Labels for `start_code` |
     |---|---|
     | aarch64 (the generic set) | `_text`, `_stext` |
-    | x86_64 | `_text`, `_stext`, `startup_64` (a second kallsyms name at `_text`) |
+    | x86_64 | `_text`, `_stext`, `startup_64` (a third kallsyms name at `_text`) |
     | x86_32 | `_text`, `_stext` |
 
-    The labels are one set of spellings, so their order carries no meaning.
+    The labels form a set, so their order carries no meaning.
+
 3. `_symbol_hits` collects every word equal to any address those names resolve to.
 4. Exactly one hit becomes an `EXACT` claim of pointer width, with the evidence
-   `init_mm+0x… == &…` naming every label at that address.
+   `init_mm+0x… == &…` naming every symbol at that address.
 
 ```mermaid
 ---
@@ -102,7 +103,7 @@ This section covers what is specific to `start_code`.
 ### Reading `init_mm` and naming the role's labels
 
 **What is read.** The [instance window](../../reference/glossary.md#instance-window) of `init_mm`:
-its pointer-aligned words from the base to the next named symbol, at most
+its pointer-aligned words from the base to the next symbol in the run's symbol table, at most
 [`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap) (16 KiB), each masked by
 `canonical_pointer` ([`_scan_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L258)).
 The member is [`start_code`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L922),
@@ -126,7 +127,7 @@ stops with *"mm_struct.start_code: target(s) _stext/_text/startup_64 not in kall
 sorted, per port) before any word is counted.
 
 **Why this value.** No threshold is tuned. The labels are the ones the kernel's own `setup_arch`
-passes, and `startup_64` is the first instruction of the x86_64 image, a second name at `_text`.
+passes, and `startup_64` is the first instruction of the x86_64 image, a third name at `_text`.
 The window cap is the leg's shared bound.
 
 **Pinned by.** [`test_boundary_rules_carry_a_role_and_no_targets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_rules.py#L135),
@@ -142,13 +143,14 @@ resolve to.
 keeps each word in that set, and [`_resolve_counted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L422)
 needs exactly one. One hit is an `EXACT` claim at the hit's offset, one pointer wide, with the
 evidence `init_mm+0x… == &…`; [`_describe_target`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L350)
-names every kallsyms symbol at the matched address, listed or not. Zero hits or two and more give
+names every symbol the run's symbol table has at the matched address, listed or not. Zero hits
+or two and more give
 *"mm_struct.start_code: expected 1 boundary hit(s) in init_mm, found N (…)"* with the candidate
 offsets.
 
 **Why this value.** `expect` is 1 because `setup_initial_init_mm` writes the start of text into
-one member only. The discriminator is address equality against a set: the labels are spellings
-of one boundary, so matching the set adds names, not hits. The decoys are specific to the role:
+one member only. The discriminator is address equality against a set. On x86 the labels spell one
+address, so matching the set adds names, not hits. The decoys are specific to the role:
 
 - On x86 `_text` and `_stext` are one address ([`_stext`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/vmlinux.lds.S#L123)),
   and `startup_64` is a third name there: one word, one hit.
@@ -169,7 +171,8 @@ On x86_64 `_text`, `_stext` and `startup_64` all sit at the image base `0xffffff
 `mm_struct.start_code` at +0xf8, 8 bytes, `EXACT`, with evidence ending `== &_stext/_text/startup_64`.
 
 **Pinned by.** [`test_alias_sets_match_by_address_and_name_every_alias`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L170)
-(the evidence string) and [`test_tiers_follow_the_rule_kinds`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L111).
+(the evidence string) and [`test_every_laid_out_member_is_pinned_and_nothing_else`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L104)
+(the offset). No test asserts the tier of an `mm_struct` claim other than `owner`.
 
 ### Merge with leg B
 
@@ -181,7 +184,9 @@ function that touch `start_code` ([accessor members](../reference/accessor-membe
 [merge](../leg-b-code-offsets.md#merge-with-leg-a) joins agreeing claims as `anchor+code`, tier
 `EXACT`, and on different offsets drops both with *"mm_struct.start_code: offset disagreement, …;
 both dropped"* ([`merge.py#L141`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L141)).
-The `task_struct` [order witness](../../reference/glossary.md#order-witness) never withholds this pin: it withholds `ORDINAL` claims only, and `start_code` is `EXACT`.
+The [order witness](../../reference/glossary.md#order-witness) checks `task_struct` pins only. On
+a contradiction the leg withholds the `ORDINAL` claims and skips population and leg B, but keeps
+every `EXACT` pin, this one included ([`_order_witness`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L221)).
 
 **Why this value.** Two independent sources must agree or neither stands.
 
@@ -190,7 +195,13 @@ The `task_struct` [order witness](../../reference/glossary.md#order-witness) nev
 **Worked example** (illustrative). Leg A pins +0xf8 and leg B's aarch64 vote also reads +0xf8:
 one claim, source `anchor+code`. Had leg B read +0x100, both would be dropped.
 
-**Pinned by.** [`test_disagreeing_with_an_anchor_drops_both_and_names_both_offsets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L153).
+**Pinned by.** [`test_agreeing_with_an_exact_anchor_joins_sources_and_stays_exact`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L124)
+and [`test_disagreeing_with_an_anchor_drops_both_and_names_both_offsets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L153)
+(both shown on `comm`). For the witness: [`test_other_structs_are_ignored`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_order.py#L120)
+(shown on `pgd` and `owner`),
+[`test_a_violation_refuses_population_and_withholds_ordinal_claims`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L440)
+and [`test_an_order_violation_skips_the_code_stage`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L692)
+(both shown on `task_struct` pins).
 
 ## Why the answer is unique
 

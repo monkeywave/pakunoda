@@ -12,7 +12,7 @@ tests:
 
 # `cred.user`
 
-`user` points at the `user_struct` that accounts the task's real user (process counts, locked memory). Pakunoda pins its offset from the one word of `init_cred` that holds the address of `root_user`.
+`user` points at the `user_struct` that accounts the task's real user (for example locked memory and pipe buffers). Pakunoda pins its offset from the one word of `init_cred` that holds the address of `root_user`.
 
 ## At a glance
 
@@ -46,11 +46,11 @@ The rule is `AnchorRule("cred", "user", "init_cred", "symbol", ("root_user",))` 
 ([anchor rules](../reference/anchor-rules.md)). The [leg A page](../leg-a-anchors.md) explains the
 solver in full.
 
-1. `_scan_window` reads `init_cred` from its base to the next kallsyms symbol, capped at
+1. `_scan_window` reads `init_cred` from its base to the next symbol in the run's symbol table, capped at
    `WINDOW_CAP`, and takes every pointer-sized word, each masked by `arch.mask_pointer`.
    On a text-only table the `init_cred` address can come from the layout leg's derivation
    (see [`init_cred`](../../no-kallsyms/symbols/init_cred.md)).
-2. `rule_targets` resolves `root_user` to its kallsyms addresses.
+2. `rule_targets` resolves `root_user` to its addresses in the run's symbol table.
 3. `_symbol_hits` collects every word equal to one of those addresses.
 4. `_resolve_counted` turns exactly one hit into an `EXACT` claim of pointer width at that offset,
    with the evidence `init_cred+0x… == &root_user`.
@@ -111,8 +111,9 @@ stops with *"cred.user: target(s) root_user not in kallsyms"*
 ([`UNNAMED_TARGET_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L62))
 before any word is counted. [`root_user`](https://elixir.bootlin.com/linux/v6.12/source/kernel/user.c#L112)
 is a global but not exported, so the [`__ksymtab`](../../reference/glossary.md#ksymtab) carve never
-names it, and the leg derives no `root_user`: on a
-[text-only table](../../reference/glossary.md#kallsyms-all) the rule always ends in the unnamed refusal.
+names it, and the leg derives no `root_user`. On a
+[text-only table](../../reference/glossary.md#kallsyms-all) the rule therefore ends in the unnamed
+refusal whenever `init_cred` has an address.
 
 **Why this value.** No threshold is tuned here. The target is the name the kernel's own
 initialiser writes into the member, and the window cap is the leg's shared bound.
@@ -163,7 +164,7 @@ and [`test_an_unreadable_instance_refuses_every_rule_quietly`](https://github.co
 
 **What is read.** No memory: this run's claims.
 
-**The check.** On x86_64 [leg B](../leg-b-code-offsets.md) may claim `user` too, and the
+**The check.** On x86_64 [leg B](../leg-b-code-offsets.md) can claim `user` too, and the
 [merge](../leg-b-code-offsets.md#merge-with-leg-a) joins agreeing claims or drops both on
 *"cred.user: offset disagreement, …; both dropped"*
 ([`merge.py#L141`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L141)).
@@ -184,7 +185,9 @@ octet at +0x8 and records *"octet ends by cred.user+0x28"* in its evidence.
 
 **Pinned by.** [`test_the_anchored_cred_user_bounds_the_octet_from_the_right`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L738),
 [`test_single_function_is_refused_even_with_anchor_corroboration`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_accessors.py#L143)
-and [`test_disagreeing_with_an_anchor_drops_both_and_names_both_offsets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L153).
+(shown on `task_struct.pid`)
+and [`test_disagreeing_with_an_anchor_drops_both_and_names_both_offsets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L153)
+(shown on `task_struct.comm`).
 
 ## Why the answer is unique
 
@@ -196,8 +199,8 @@ The [order witness](../index.md#the-randstruct-check) checks only `task_struct` 
 ### When it declines
 
 - *"cred.user: target(s) root_user not in kallsyms"*: kallsyms has no address for `root_user`. A
-  text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) names no data symbols, and `root_user` is not
-  exported, so this is the outcome there.
+  text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) does not name `root_user`, and `root_user` is not
+  exported, so this is the outcome there whenever `init_cred` has an address.
 - *"cred.user: expected 1 symbol hit(s) in init_cred, found N (…)"*: no word, or more than
   one, equals the target. The candidate offsets are listed.
 - *"init_cred: not in kallsyms"*: `init_cred` has no address, named or derived, so no `init_cred`

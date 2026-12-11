@@ -49,7 +49,7 @@ width=TASK_COMM_LEN)`: kind `string`, expect 1, no version window
 ([anchor rules](../reference/anchor-rules.md)). The [leg A page](../leg-a-anchors.md) explains
 the solver in full.
 
-1. `_scan_window` reads `init_task` from its base to the next kallsyms symbol, capped at
+1. `_scan_window` reads `init_task` from its base to the next symbol in the run's symbol table, capped at
    `WINDOW_CAP` (16 KiB). The `string` kind searches these raw bytes, not the masked words, so
    `arch.mask_pointer` plays no part.
 2. `_string_hits` searches for `"swapper/0\0"` and `"swapper\0"`. Each needle carries its own
@@ -91,7 +91,7 @@ kind. This section covers what is specific to `comm`. Constants link to their ro
 [`comm`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1128) as
 `char comm[TASK_COMM_LEN]`, after `real_cred` and `cred`. The array has the same form on 2.6.26
 ([`comm`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/sched.h#L1151)). The leg
-reads `init_task`'s raw bytes once, from its base to the next kallsyms symbol, at most
+reads `init_task`'s raw bytes once, from its base to the next symbol in the run's symbol table, at most
 [`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap)
 ([`_scan_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L258);
 see [instance window](../../reference/glossary.md#instance-window) and
@@ -112,8 +112,9 @@ and the boot CPU's idle task is renamed with
 2.6.26 writes [`comm`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/init_task.h#L157)
 as bare `"swapper"` and never renames it. The 16 KiB cap must hold a whole `task_struct`; the
 largest measured is 14,016 bytes across 27 kernels (`task_struct_size` in
-`docs/_tools/measurements.json`), about 1.17× headroom. A smaller cap would cut `comm` off on
-the largest builds; a larger one takes in more bytes of the statics that follow.
+`docs/_tools/measurements.json`), about 1.17× headroom. A smaller cap would leave the members
+near the end of `task_struct` outside the window on the largest builds. A larger one takes in
+more bytes of the statics that follow.
 
 ![The window's bytes at +0x7b8 read swapper/0 and a NUL; the needle swapper/0 with its NUL matches, the needle swapper with its NUL does not because the eighth byte is a slash](../../assets/diagrams/anchor-string-needles.svg)
 
@@ -164,7 +165,10 @@ One hit is required because the leg does not choose between copies.
 
 **The check.** The `EXACT` pin joins the [order witness](../../reference/glossary.md#order-witness)
 ([the RANDSTRUCT check](../index.md#the-randstruct-check)) and the
-[merge with leg B](../leg-b-code-offsets.md#merge-with-leg-a). The population leg will not walk the
+[merge with leg B](../leg-b-code-offsets.md#merge-with-leg-a). A contradiction withholds the
+`ORDINAL` claims and skips population and leg B, but keeps this pin
+([`_order_witness`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L221)).
+The population leg will not walk the
 ring without it
 ([`population.py#L336-L338`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L336-L338)).
 It reads each sampled task's 16 bytes at that offset up to the first NUL
@@ -172,9 +176,10 @@ It reads each sampled task's 16 bytes at that offset up to the first NUL
 proves kthreadd by the name `kthreadd`
 ([`population.py#L298-L311`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L298-L311)),
 and tells workqueue workers by the `kworker/` prefix ([`flags`](../leg-a-population.md#pin-flags)); see the [ring walk](../leg-a-population.md#ring-walk).
-The `init_cred` derivation pins `comm` separately with the same needles
+The `init_cred` and kthreadd derivations (rules C and D) pin `comm` separately with the same needles
 ([`_comm_pinned`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/derived.py#L206);
-see [`init_cred`](../../no-kallsyms/symbols/init_cred.md#details)).
+see [`init_cred`](../../no-kallsyms/symbols/init_cred.md#details) and
+[`kthreadd`](../../no-kallsyms/symbols/kthreadd.md#details)).
 
 **Why this value.** No constant: kthreadd names itself with
 [`set_task_comm`](https://elixir.bootlin.com/linux/v6.12/source/kernel/kthread.c#L744)`(tsk, "kthreadd")`.
@@ -203,7 +208,7 @@ withheld, but this pin stays.
 - *"task_struct.comm: offset disagreement, …; both dropped"*: the merge found leg B placing the
   member elsewhere.
 
-Without a `comm` claim the population leg refuses with *"population rules were not run: the
+Without a `comm` claim, but with `tasks` pinned, the population leg refuses with *"population rules were not run: the
 anchor leg pinned no task_struct.comm, without which the ring cannot be walked."*, and the emitter
 declines with *"load-bearing layout not pinned: …"*. See
 [regimes](../../how-it-works/regimes.md) and the [field index](index.md).

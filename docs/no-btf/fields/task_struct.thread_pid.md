@@ -63,7 +63,7 @@ flowchart TD
     A{release 4.19+?} -->|unknown| X[declined]
     A -->|no| P[pids rule instead]
     A -->|yes| B(read init_task window, mask words)
-    B --> C(count words equal to &init_struct_pid)
+    B --> C(look up &init_struct_pid, count equal words)
     C --> D{named, 1 hit?}
     D -->|no| X
     D -->|yes| E[EXACT claim at that offset]

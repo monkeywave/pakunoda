@@ -107,10 +107,10 @@ The step runs only when the table holds neither name. Every offset comes from BT
    `ktime_get`, `ktime_get_raw` and `ktime_get_with_offset`, which must also load `seq`. A getter
    votes for a base `B` only when every field it should read is a load of exactly that field's BTF
    width at `B`. It is vetoed if it stores into the container, or loads anything that is not
-   inside one field. Two or more votes for one base answer; votes for two bases refuse.
+   inside one field. One vote names a base, and votes for two bases refuse.
 2. **Route 2, the `offsets[]` relocation.** `ktime_get_with_offset`,
    `ktime_get_coarse_with_offset` and `ktime_mono_to_any` index `offsets[]`. Every address they
-   load or build is a candidate. Exactly one candidate outside the container may hold three
+   load or build is a candidate. Exactly one candidate outside the container must hold three
    pointers, at the `tk_offsets` indices, that agree on one base. Only when no getter names any
    address, and Route 1 has a base, does a search of the
    [data window](../../reference/glossary.md#data-window) for the three pointers that base
@@ -168,8 +168,10 @@ explained in the note above. The constants link to their rows in
 and `timekeeper`, as at v6.12
 ([`seq`](https://elixir.bootlin.com/linux/v6.12/source/kernel/time/timekeeping.c#L51),
 [`tk_core`](https://elixir.bootlin.com/linux/v6.12/source/kernel/time/timekeeping.c#L53)). The
-sequence word is `seq.seqcount.sequence` (a `seqcount_raw_spinlock_t`, v5.10 on) or
-`seq.sequence`. The `struct timekeeper` fields are looked up by their current and older spellings:
+sequence word is `seq.seqcount.sequence` (a `seqcount_raw_spinlock_t`, v5.9 on) or
+`seq.sequence` (a plain
+[`seqcount_t`](https://elixir.bootlin.com/linux/v5.8/source/kernel/time/timekeeping.c#L47) before).
+The `struct timekeeper` fields are looked up by their current and older spellings:
 [`tkr`](https://elixir.bootlin.com/linux/v4.0/source/include/linux/timekeeper_internal.h#L79) became
 [`tkr_mono`](https://elixir.bootlin.com/linux/v4.1/source/include/linux/timekeeper_internal.h#L79) and
 [`base_mono`](https://elixir.bootlin.com/linux/v4.0/source/include/linux/timekeeper_internal.h#L38)
@@ -178,11 +180,12 @@ in the same release, v4.1. Also read: `struct clocksource`'s `name`, `read` and 
 from 6.17 `enum timekeeper_ids` for `TIMEKEEPER_CORE`.
 
 **The check**
-([`TimekeeperLayout.from_btf`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/timekeeping.py#L277),
-[`_find_container`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/timekeeping.py#L317)).
-No `tk_data` and no `{seq, timekeeper}` struct, or two such structs, or a container without a
-sequence word, or none of the fields the routes read: the group is refused with
-`TIMEKEEPING_NO_LAYOUT_WARNING`. The container is also flattened into leaves, every scalar and
+([`TimekeeperLayout.from_btf`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/timekeeping.py#L278),
+[`_find_container`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/timekeeping.py#L318)).
+The group is refused with `TIMEKEEPING_NO_LAYOUT_WARNING` when BTF has neither `tk_data` nor one
+`{seq, timekeeper}` struct, or has more than one such struct. It is also refused when the
+container lacks a `timekeeper` member or a sequence word, or has none of the fields the routes
+read. The container is also flattened into leaves, every scalar and
 pointer with its offset and size, through nested structs, unions and arrays, at most
 [`_MAX_FLATTEN_DEPTH`](../../reference/thresholds.md#timekeeping-flatten-depth) (16) levels deep.
 Route 1's veto uses the leaves.
@@ -200,7 +203,7 @@ and
 
 **What is read.** The bodies of six exported getters, by name from the symbol table, up to
 [`_FUNCTION_READ_LIMIT`](../../reference/thresholds.md#function-read-limit) (512) bytes each
-([`GETTER_RECIPES`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/timekeeping.py#L423)):
+([`GETTER_RECIPES`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/timekeeping.py#L424)):
 
 | Getter (v6.12) | Fields it must load |
 |---|---|
@@ -211,17 +214,19 @@ and
 | [`ktime_get_raw`](https://elixir.bootlin.com/linux/v6.12/source/kernel/time/timekeeping.c#L945) | `tkr_raw.base`, `seq` |
 | [`ktime_get_with_offset`](https://elixir.bootlin.com/linux/v6.12/source/kernel/time/timekeeping.c#L881) | `tkr_mono.base`, `seq` |
 
-Without a symbol table that names the getters, the group is refused with
-`TIMEKEEPING_NO_SYMBOLS_WARNING`.
+Without any symbol table, the group is refused with `TIMEKEEPING_NO_SYMBOLS_WARNING`. A table
+that does not name the getters gives no votes and no `offsets[]` candidates, so the group is
+refused with `TIMEKEEPING_REFUSED_WARNING`.
 
 **The check**
-([`_recipe_base`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/timekeeping.py#L474)).
-A getter abstains when BTF lacks one of its fields or its decode is incomplete. For each field,
+([`_recipe_base`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/timekeeping.py#L475)).
+A getter abstains when BTF lacks one of its fields, the table does not name it, or its decode is
+incomplete. For each field,
 every load of exactly the field's BTF width gives a base candidate, load target minus field offset.
 The candidates common to all fields must be exactly one `B`
-([`_common_bases`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/timekeeping.py#L504)).
+([`_common_bases`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/timekeeping.py#L505)).
 Then the veto
-([`_veto`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/timekeeping.py#L523)):
+([`_veto`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/timekeeping.py#L524)):
 any store into `[B, B + sizeof container)` drops the getter, and so does a load there that does not
 lie wholly inside one leaf (padding, or a load straddling two fields). Votes for two different
 bases refuse the group (*"getters disagree: …"*).
@@ -237,10 +242,11 @@ truncated `ktime_get_with_offset` shows only its `offsets[]` load, which alone c
 (2) is a heuristic, not calibrated. With 1, a single decoded body would decide the base alone; with
 more, a kernel that inlines most getters would never publish.
 
-**Worked example** (illustrative values). `ktime_get_real_seconds` loads 8 bytes from
-`0xffffffff83a1c0d8`. BTF puts `xtime_sec` at `+0x98`, so its vote is `0xffffffff83a1c040`.
-`getboottime64` loads 8 bytes from `0xffffffff83a1c0f0` and `0xffffffff83a1c100`; with `offs_real`
-at `+0xb0` and `offs_boot` at `+0xc0` both give the same `B`. Two votes.
+**Worked example** (illustrative addresses; the offsets are those of v6.12 on x86_64 without
+`CONFIG_LOCKDEP` or `CONFIG_PREEMPT_RT`). `ktime_get_real_seconds` loads 8 bytes from
+`0xffffffff83a1c0b8`. BTF puts `xtime_sec` at `+0x78`, so its vote is `0xffffffff83a1c040`.
+`getboottime64` loads 8 bytes from `0xffffffff83a1c0d8` and `0xffffffff83a1c0e0`; with `offs_real`
+at `+0x98` and `offs_boot` at `+0xa0` both give the same `B`. Two votes.
 
 **Pinned by.**
 [`TestRecipeVeto`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_timekeeping.py#L614)
@@ -263,18 +269,18 @@ initialiser holds [`TK_OFFS_REAL`](https://elixir.bootlin.com/linux/v6.12/source
 [`enum tk_offsets`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/timekeeping.h#L61).
 
 **The check**
-([`run_route_two`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/timekeeping.py#L563)).
+([`run_route_two`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/timekeeping.py#L564)).
 BTF must give all three `tk_offsets` constants. Every address the bodies load or build is a
 candidate: x86 indexes the array with one load whose displacement is the array, arm64 builds it
 with `adrp`+`add`. For each candidate, the three pointers at its `tk_offsets` indices are read, and
 each minus its field offset must give one and the same base
-([`_base_from_triple`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/timekeeping.py#L607)).
+([`_base_from_triple`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/timekeeping.py#L608)).
 A candidate that lies inside the container at that base does not count. Exactly one candidate must
 hold the triple
-([`_check_candidates`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/timekeeping.py#L588)).
+([`_check_candidates`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/timekeeping.py#L589)).
 
 When no getter names any address at all, and Route 1 has a base, the needle stands in
-([`_needle`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/timekeeping.py#L622)).
+([`_needle`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/timekeeping.py#L623)).
 It packs the three pointers that Route 1's base predicts, in index order, and searches the
 [data window](../../reference/glossary.md#data-window) for them at pointer alignment. Exactly one
 hit confirms that base. A getter that names addresses none of which holds the triple is evidence
@@ -293,9 +299,9 @@ and
 ### Route 3: identities at `B`
 
 **What is read.** The whole container at the agreed `B`, once
-([`run_route_three`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/timekeeping.py#L824)),
+([`run_route_three`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/timekeeping.py#L825)),
 and for identity k the clocksource `tkr_mono.clock` points at. First the routes must agree
-([`_agreed_base`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/timekeeping.py#L967)):
+([`_agreed_base`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/timekeeping.py#L968)):
 getters in conflict, or getters and `offsets[]` naming different bases, or no base at all, refuse.
 
 **The check.** Each identity runs only when BTF has its fields; the first failure refuses with its
@@ -311,9 +317,9 @@ letter.
 | f | `ktime_sec` is those seconds plus the carry of `wtm.tv_nsec + (xtime_nsec >> shift)` | [`ktime_sec`](https://elixir.bootlin.com/linux/v6.12/source/kernel/time/timekeeping.c#L747) |
 | g | `tkr_mono` and `tkr_raw` share `clock`, `mask`, `shift`, `cycle_last` | both readers are set from one clocksource |
 | h | `xtime_interval == cycle_interval × tkr_mono.mult` | [`xtime_interval`](https://elixir.bootlin.com/linux/v6.12/source/kernel/time/timekeeping.c#L329) |
-| i | `raw_interval == cycle_interval × tkr_raw.mult`, only when `raw_interval` is 8 bytes | [`raw_interval`](https://elixir.bootlin.com/linux/v6.12/source/kernel/time/timekeeping.c#L331); before v4.13 it was a u32 holding a shifted product |
+| i | `raw_interval == cycle_interval × tkr_raw.mult`, only when `raw_interval` is 8 bytes | [`raw_interval`](https://elixir.bootlin.com/linux/v6.12/source/kernel/time/timekeeping.c#L331); before v4.12 [`raw_interval`](https://elixir.bootlin.com/linux/v4.11/source/include/linux/timekeeper_internal.h#L103) was a u32 holding the product shifted right by `shift` |
 | j | `offs_boot ≥ 0` | [`offs_boot`](https://elixir.bootlin.com/linux/v6.12/source/kernel/time/timekeeping.c#L170) only grows by suspend time |
-| k | the clocksource has a printable `name` of at most [64](../../reference/thresholds.md#clocksource-name-max) bytes, a `read` callback in the image or module space, and `mask == tkr_mono.mask` | [`clocksource.name`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/clocksource.h#L112), [`read`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/clocksource.h#L101) |
+| k | the clocksource has a printable `name` whose NUL falls within [64](../../reference/thresholds.md#clocksource-name-max) bytes, a `read` callback in the image or module space, and `mask == tkr_mono.mask` | [`clocksource.name`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/clocksource.h#L112), [`read`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/clocksource.h#L101) |
 
 Products are compared modulo 2⁶⁴. `mult` and `shift` are deliberately not compared with the
 clocksource, because its frequency can be updated after the timekeeper copied them. `xtime_sec` as
@@ -322,8 +328,9 @@ a date is only a note: boards without an RTC boot in 1970.
 **Why these values.** Each identity is an exact relation the kernel's own writers maintain, so no
 tolerance is involved. The 64-byte floor
 ([`cacheline_alignment_floor`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_64.py#L334))
-divides every cache-line size these architectures use. The 64-byte name bound only limits the read
-(`arch_sys_counter` is 16 characters).
+divides every cache-line size these architectures use. The 64-byte bound also caps the name: a
+name with no NUL in its first 64 bytes fails k. Real names are short (`arch_sys_counter` is 16
+characters).
 
 **Pinned by.**
 [`TestIdentities`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_timekeeping.py#L710)
@@ -332,13 +339,13 @@ divides every cache-line size these architectures use. The 64-byte name bound on
 ### Published or withheld, and which name
 
 **The check**
-([`_classify`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/timekeeping.py#L977)).
+([`_classify`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/timekeeping.py#L978)).
 Published only when Route 1 has at least two votes and Route 2 names the same `B`. A base that
 passed every identity with only one route, or with one getter vote, is withheld with
 `TIMEKEEPING_WITHHELD_WARNING`: real evidence, but not a recovery. The name is `tk_core` at `B`,
 or from 6.17, when BTF has `enum timekeeper_ids`, `timekeeper_data` at
 `B - TIMEKEEPER_CORE × sizeof(struct tk_data)`
-([`symbol_address`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/timekeeping.py#L272)).
+([`symbol_address`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/timekeeping.py#L273)).
 
 **Why the copies lose.** [`shadow_timekeeper`](https://elixir.bootlin.com/linux/v6.12/source/kernel/time/timekeeping.c#L57)
 is a byte copy of the timekeeper
@@ -353,11 +360,14 @@ and
 
 ### The post-merge tier and the ISF alias
 
-**The post-merge tier.** When the merged table still names neither `tk_core` nor
-`timekeeper_data`, and the synthesis did not run the step, the tier runs the same three routes
-([`recover_timekeeping_symbols`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/timekeeping.py#L177)),
-through a reader anchored at the table's `swapper_pg_dir`, with the merged table's getters and the
-data window built from it. It decides exactly as the synthesis step does.
+**The [post-merge tier](../../reference/glossary.md#post-merge-tier).** The tier needs BTF, or
+the table of types that stands in for BTF under `--research`. It runs when the merged table
+still names neither `tk_core` nor `timekeeper_data` and the symbol synthesis did not run (no
+[`synthesized_symbols`](../../reference/glossary.md#synthesized-symbols) record). It runs the
+same three routes
+([`recover_timekeeping_symbols`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/timekeeping.py#L177))
+through a reader anchored at the table's `swapper_pg_dir`. The routes use the merged table's
+getters and a data window built from that table. It decides exactly as the synthesis step does.
 
 **The ISF alias.** On 6.17 and later Volatility's `linux.boottime` still looks up `tk_core`, which
 is a macro there. `ISFGenerator._prove_tk_core_alias`
@@ -384,15 +394,16 @@ clocksource without a name or an executable `read` refuses the candidate.
 
 ### When it declines
 
-- `TIMEKEEPING_NO_SYMBOLS_WARNING`: no symbol table names the getters.
+- `TIMEKEEPING_NO_SYMBOLS_WARNING`: there is no symbol table, so no getter can be read.
 - `TIMEKEEPING_NO_LAYOUT_WARNING`: BTF gives no layout, for example no `struct tk_data` and no
   single struct with exactly `{seq, timekeeper}`, or none of the fields the routes read.
 - `TIMEKEEPING_REFUSED_WARNING`: the getters disagree, the getters and `offsets[]` name
   different bases, neither route names a base, the container is unreadable, or an identity fails
   (the reason names it, for example "a: seq ... is odd (write in progress)").
-- `TIMEKEEPING_WITHHELD_WARNING`: a base passed every identity but only one route named it,
-  either fewer than two getter votes or no `offsets[]` confirmation. The name is withheld, not
-  merely absent.
+- `TIMEKEEPING_WITHHELD_WARNING`: a base passed every identity, but it has fewer than two getter
+  votes or no `offsets[]` confirmation. The name is withheld, not merely absent.
+- `TIMEKEEPING_NO_ANCHOR` (post-merge tier only): no `init_task` anchor could be computed. The
+  tier records this as the `refusal` in its `timekeeping_objects_provenance` metadata.
 
 See [Kernel regimes](../../how-it-works/regimes.md) and the [symbol index](index.md).
 

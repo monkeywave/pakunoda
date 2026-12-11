@@ -13,14 +13,14 @@ tests:
 
 # `task_struct.children`
 
-`children` is the head of the list of a task's children, linked through each child's [`task_struct.sibling`](task_struct.sibling.md) node. Pakunoda pins it together with `sibling` from one dereference of kthreadd's task.
+`children` is the head of the list of a task's children, linked through each child's [`task_struct.sibling`](task_struct.sibling.md) node. Pakunoda pins it together with `sibling` from the address of kthreadd's task.
 
 ## At a glance
 
 | | |
 |---|---|
 | Kernel object | [`task_struct.children`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1040), a [`list_head`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/types.h#L193) |
-| Used when | no BTF; leg A anchors on `init_task` and needs kthreadd's task |
+| Used when | no BTF; leg A anchors on `init_task` and needs the address of kthreadd's task |
 | Architectures | x86_64, aarch64 and x86_32. The claim is two pointer widths wide. |
 | Kernel versions | every supported kernel (the rule has no `since` or `until`) |
 | Tier | EXACT |
@@ -36,8 +36,9 @@ The static initialiser of `init_task` makes both self-pointing with
 [`LIST_HEAD_INIT`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/list.h#L23)
 ([`children`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L118),
 [`sibling`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L119)).
-`copy_process` links each new task into its parent's list with
-[`list_add_tail`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2571).
+`copy_process` links each new thread-group leader into its parent's list with
+[`list_add_tail`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2571), under
+[`thread_group_leader`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2553).
 
 After boot `init_task` has two children, PID 1 and
 [`kthreadd_task`](https://elixir.bootlin.com/linux/v6.12/source/kernel/kthread.c#L36), created
@@ -108,6 +109,8 @@ kthreadd_task unreadable or not in kallsyms"*, and none of the five members is t
 last entry of `init_task`'s children list. No threshold is involved.
 
 **Pinned by.** [`test_kthreadd_task_absent_from_kallsyms_refuses_the_hop`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L740),
+[`test_unreadable_kthreadd_refuses_the_hop_and_keeps_the_triple_ordinal`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L374)
+(a NULL `kthreadd_task`),
 [`test_an_explicit_kthreadd_drives_the_hop_without_kthreadd_task`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L857) and
 [`test_an_explicit_kthreadd_that_is_not_a_kernel_va_refuses_the_hop`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L866).
 
@@ -125,11 +128,12 @@ evidence `init_task+0x… == *kthreadd_task+0x…`. No word, or two and more, gi
 [`CHILDREN_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L67), *"task_struct.{children,sibling}: expected 1 word ==
 *kthreadd_task + a self-list offset, found N (…)"*, which names each candidate `children` offset.
 
-**Why this value.** `copy_process` appends every new child with
+**Why this value.** `copy_process` appends each new thread-group leader to its parent's list with
 [`list_add_tail`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2571), so the
-head's `prev` names the last child's `sibling` node, and the idle tasks of other CPUs skip that step
-([`p->pid`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2549)). The discriminator
-joins two facts: the word points into kthreadd's task at some offset, and that offset is a
+head's `prev` names the last child's `sibling` node. The idle tasks of other CPUs skip that step
+([`p->pid`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2549)).
+
+The discriminator joins two facts: the word points into kthreadd's task at some offset, and that offset is a
 self-pointing list in `init_task`, because `init_task` is nobody's child
 ([`sibling`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L119)). The decoys:
 `children.next` points at PID 1, not kthreadd. A word that points into kthreadd at a live offset,
@@ -190,7 +194,7 @@ declaration order with the other pins.
 - No word or several words land: *"task_struct.{children,sibling}: expected 1 word ==
   *kthreadd_task + a self-list offset, found … (…)"*.
 
-Either refusal drops `children` and `sibling` together, and with them the
+Either anchor refusal drops `children` and `sibling` together, and with them the
 [`ptraced`](task_struct.ptraced.md) and [`ptrace_entry`](task_struct.ptrace_entry.md) pair, which
 is placed relative to `sibling`. The parent triple then falls back to its counted `self` rule.
 See [regimes](../../how-it-works/regimes.md) for when the layout leg runs, and the

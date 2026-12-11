@@ -15,8 +15,11 @@ tests:
 
 # `task_struct.real_parent`
 
-`real_parent` points at the task that created this one, or at the reaper that adopted it after its creator exited. Pakunoda pins it together with [`parent`](task_struct.parent.md) and
-[`group_leader`](task_struct.group_leader.md) from one rule. `linux.pslist.PsList` takes its PPID column from it.
+`real_parent` points at this task's parent process. That is its creator, its creator's parent for `CLONE_PARENT` and threads, or the reaper that adopted it after its parent exited. Pakunoda pins it together with [`parent`](task_struct.parent.md) and
+[`group_leader`](task_struct.group_leader.md) from one rule. On Volatility 3 2.27.1 and 2.28.2,
+`linux.pslist.PsList` takes its PPID column from it; the arm64 Volatility fork reads
+[`parent`](task_struct.parent.md) instead
+([`vol3_contract.py#L1167-L1169`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vol3_contract.py#L1167-L1169)).
 
 ## At a glance
 
@@ -120,7 +123,9 @@ only by comments. No constant is tuned.
 **What is read.** The word at the slot in `init_task`, in kthreadd's task, and in PID 1's task,
 which is the task `init_task.tasks.next` names once `tasks` is pinned
 ([`_child_tasks`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L642)).
-The two children live in slab, so these reads need [Tier B](../../reference/glossary.md#tier-a-and-tier-b-reads).
+The two children live in slab, so on x86_64 and aarch64 these reads need [Tier B](../../reference/glossary.md#tier-a-and-tier-b-reads).
+On x86_32, Tier A also reads a child that lies inside the image window
+([`kernel_image_va_range`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_32.py#L290)).
 
 **The check.** [`_triple_failures`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L654):
 the slot must be a [self-pointer](../../reference/glossary.md#self-pointer) in `init_task`, and each
@@ -151,7 +156,8 @@ by position and named in the evidence ([decoys](../leg-a-anchors.md#decoys)).
 
 **Worked example** (illustrative). The evidence for both parent claims holds one line per slot, for
 `real_parent`: `init_task+0x5a0 == &init_task, children-0x10; *kthreadd_task+0x5a0 == &init_task; pid1+0x5a0 == &init_task`.
-With only Tier A, the kthreadd read fails and the triple is refused, not counted.
+With only Tier A and a named `kthreadd_task`, the reads in kthreadd's task fail on x86_64 and
+aarch64, and the triple is refused, not counted.
 
 **Pinned by.** [`test_a_child_contradicting_the_triple_refuses_without_the_ordinal_fallback`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L520)
 and [`test_a_self_pointer_away_from_children_and_sibling_is_excluded`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L499).
@@ -161,9 +167,9 @@ and [`test_a_self_pointer_away_from_children_and_sibling_is_excluded`](https://g
 **What is read.** Every word of the `init_task` window equal to `init_task`'s own address
 ([`_self_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L358)).
 
-**The check.** It runs only when the hop did not place `children` and `sibling`: kthreadd's task
-can be neither read through `kthreadd_task` nor derived, or no single word of `init_task` reaches a
-self-list in it. Those refusals name the list members, not the triple, so the rule is still open.
+**The check.** It runs only when the hop did not place `children` and `sibling`: the address of
+kthreadd's task can be neither read from `kthreadd_task` nor derived, or not exactly one word of
+`init_task` reaches a self-list in it. Those refusals name the list members, not the triple, so the rule is still open.
 The rule is
 [`AnchorRule("task_struct", "group_leader", "init_task", "self", expect=3, ordinal=PARENT_TRIPLE)`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L187):
 exactly three self-pointers, named by ascending offset after
@@ -207,9 +213,10 @@ declaration order)"*.
 ## Why the answer is unique
 
 The slot is not chosen among candidates: declaration order fixes it next to `children`, which
-the hop pinned uniquely, and three instances have to read `&init_task` there. What the checks
-cannot prove is which of the two adjacent parent words is which. In `init_task` and in both
-witnesses `real_parent` and `parent` hold the same value, and they differ only on a traced
+the hop pinned uniquely. Two or three instances (PID 1 once `tasks` is pinned) then have to read
+`&init_task` there. What the checks
+cannot prove is which of the two adjacent parent words is which. In `init_task` and in each
+child `real_parent` and `parent` hold the same value, and they differ only on a traced
 task. The name therefore comes from declaration order, `real_parent` first, and the claim is
 `ORDINAL`. When the [order witness](../index.md#the-randstruct-check) finds the `EXACT`
 `task_struct` pins out of declaration order, as `CONFIG_RANDSTRUCT` would leave them, every
@@ -226,7 +233,13 @@ task. The name therefore comes from declaration order, `real_parent` first, and 
 - The population leg does not confirm a slot that leaves the ring on some task; it records no
   refusal, and the anchor claim stands on its own.
 
-Every refusal names the whole triple, so the three members stand or fall together. See
+Every anchor refusal names the whole triple, so leg A claims the three members together or not at
+all. The [order witness](../../reference/glossary.md#order-witness) then withholds the `ORDINAL`
+claims and skips population and leg B, but keeps every `EXACT` pin
+([`_order_witness`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L221)).
+The merge drops only a member that disagrees with another leg or does not fit the struct size
+([`_settle_member`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L144),
+[`_fits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L193)). See
 [regimes](../../how-it-works/regimes.md) for when the layout leg runs and the
 [recovered fields](index.md) for the other members.
 

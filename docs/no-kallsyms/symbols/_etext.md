@@ -89,7 +89,7 @@ flowchart TD
     B -->|end measured| C(core_kernel_text bodies)
     C -->|one or more carry _stext| D{one in window?}
     D -->|yes| R[_etext, de-shifted]
-    A -->|no reader| X[declined]
+    A -->|yes, no reader| X[declined]
     B -->|no extent| X
     C -->|none carries _stext| X
     D -->|0 or 2+| X

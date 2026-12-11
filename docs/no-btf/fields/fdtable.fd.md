@@ -76,7 +76,7 @@ The rule is `AnchorRule("fdtable", "fd", "init_files", "interior", ("init_files"
 [`files_struct.fdt`](files_struct.fdt.md); the
 [leg A page](../leg-a-anchors.md#resolving-init_files) explains it in full.
 
-1. `_scan_window` reads `init_files` up to the next kallsyms symbol, at most 16 KiB.
+1. `_scan_window` reads `init_files` up to the next symbol in the run's symbol table, at most 16 KiB.
 2. `_interior_targets` maps every word pointing strictly inside the window to its pointee offset,
    leaving out self-pointing `list_head` words.
 3. A candidate `fdt` is an interior word whose pointee `fdtab` has another interior word one
@@ -117,7 +117,7 @@ The window, the interior words and the candidate test are the steps that place
 `init_files` is named by kallsyms or derived by
 [rule E′](../../no-kallsyms/symbols/init_files.md#details).
 
-**The check.** Exactly one interior word may have an interior word one pointer past its target
+**The check.** Exactly one interior word must have an interior word one pointer past its target
 ([`_resolve_files_interiors`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L782)).
 That second word is the one this page names. Without a unique candidate the resolver refuses
 *"files_struct.{fdt,fdtab}: expected 1 interior pointer whose pointee holds an interior pointer,
@@ -184,6 +184,8 @@ lands less than 2048 bytes past `fdt`. The anchor resolver itself never reads `m
 - *"init_files: not in kallsyms"*: no address, named or derived.
 - *"init_files: not in kallsyms and expected 1 in-image pointer in init_task whose pointee holds
   the fdt -> fdtab signature (…)"*: rule E′ found no unique candidate.
+- *"fdtable.{fd}: withheld -- declaration order contradicted"*: the `task_struct` order witness
+  fired and every `ORDINAL` claim is withheld.
 
 Every refusal is recorded under `layout_types.refusals`. See
 [regimes](../../how-it-works/regimes.md) and the [field index](index.md).

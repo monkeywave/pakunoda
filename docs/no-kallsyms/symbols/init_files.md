@@ -94,14 +94,14 @@ config:
   themeVariables: {fontSize: 13px}
 ---
 flowchart TD
-    A{BTF has files?} -->|yes| B(read init_task.files)
-    B -->|kernel pointer| D[init_files, de-shifted]
+    A{BTF parsed?} -->|yes| B(read init_task.files)
+    B -->|kernel pointer| D[init_files, link frame]
     A -->|no: layout leg| E(in-image words of init_task)
     E --> F{one fdt signature?}
     F -->|yes| D
-    A -->|no: donor profile| G(fdt names own fdtab)
+    A -->|no, leg declined: donor| G(fdt names own fdtab)
     G -->|slide agrees| D
-    B -->|no pointer| X[declined]
+    B -->|no member or no pointer| X[declined]
     F -->|no| X
     G -->|no| X
 ```
@@ -114,7 +114,7 @@ layout leg reads the same `init_task` window as [rule C](init_cred.md#pinning-co
 The subsections below cover what is specific to `init_files`. The constants link to their rows
 in [Thresholds](../../reference/thresholds.md).
 
-![Three pointer words of init_task fan out into the kernel-image window: fs and nsproxy pass the residency gate, files and the second hop to init_net are published without one, and a slab fs_struct in the direct map is withheld](../../assets/diagrams/init-task-pointer-fanout.svg)
+![Three pointer words of init_task point into the kernel-image window. init_fs and init_nsproxy pass the residency gate. Pakunoda publishes init_files and init_net, the second hop, without the gate. If the fs word points at a slab fs_struct in the direct map, the gate withholds init_fs](../../assets/diagrams/init-task-pointer-fanout.svg)
 
 ### BTF route: one word, no residency gate
 
@@ -221,7 +221,7 @@ an address further into the same object. The two reaches are not derived:
   lines loses `init_files`. Too large,
   and the third test stops telling an interior pointer from any nearby one.
 
-![The first bytes of a files_struct pointee: fdt at +0x20 names the next word, max_fds at +0x28 reads 64, fd at +0x30 lands 0x80 further on fd_array; a decoy whose max_fds reads 32 is not counted](../../assets/diagrams/files-struct-fdt-signature.svg)
+![Rule E′ reads the first bytes of a files_struct pointee: fdt at +0x20 names the next word, and max_fds at +0x28 reads 64. fd at +0x30 points at fd_array, 0x80 bytes past fdt. Rule E′ does not count a decoy whose max_fds reads 32](../../assets/diagrams/files-struct-fdt-signature.svg)
 
 **What rule E′ does not check.** It reads the three words above and nothing else. It does not
 read `count`, the `close_on_exec`/`open_fds` pointers or the lock. It tests only that the pointee

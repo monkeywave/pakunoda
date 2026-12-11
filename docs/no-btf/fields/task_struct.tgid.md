@@ -51,13 +51,13 @@ PID 1 and kthreadd are described there.
    candidate for the pair: `pid` at the offset, `tgid` 4 bytes later.
 2. **Test the three known tasks.** Both words must read 0 on `init_task`, 1 on PID 1 and 2 on
    kthreadd.
-3. **Test the population.** The `pid` words must be pairwise distinct over the ring and all
-   below `PID_MAX_LIMIT` (4,194,304), and every `tgid` must be one of the ring's PIDs.
+3. **Test the population.** The `pid` words must be pairwise distinct over the sampled tasks and
+   all below `PID_MAX_LIMIT` (4,194,304), and every `tgid` must be one of the sampled PIDs.
 4. **Test the leaders.** When the anchors pinned [`group_leader`](task_struct.group_leader.md),
    `tgid == pid` must hold exactly on the tasks that lead their own group, forgiving
    `EPSILON` (1 %, at least one task).
 5. **Decide.** Exactly one surviving offset is pinned: `pid` there and `tgid` 4 bytes on, both
-   `POPULATION`, witnessed by every ring task. The bytes are then claimed, so the later
+   `POPULATION`, witnessed by every sampled task. The bytes are then claimed, so the later
    `mm` and `flags` rules never offer them.
 
 ```mermaid
@@ -106,22 +106,25 @@ supported kernel. The idle task, `kernel_init` and kthreadd each lead their own 
 `tgid` equals their `pid`.
 
 **Pinned by.** [`test_pins_every_population_member_on_each_architecture`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L284) checks
-`tgid` at `pid + 4` on four ports.
+`tgid` at `pid + 4` on four ports. No test pins the trio on `tgid`: the suite still passes when
+`_pid_trio_matches` skips that word.
 
 ### Every `tgid` names a sampled task
 
 **What is read.** The `tgid` word of every sampled task, against the set of sampled `pid` words.
 
 **The check.** In [`_pid_population_holds`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L434), `set(tgids) <= set(pids)`, with no
-tolerance. A thread whose leader's bytes did not read is therefore enough to refuse the slot.
+tolerance. One task whose `tgid` names no sampled `pid` is therefore enough to refuse the slot.
 
 **Why this value.** A thread inherits its creator's
-[`tgid`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2443), and a leader takes its own `pid` as its [`tgid`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2446), so every
-`tgid` is the PID of a live leader on the ring.
+[`tgid`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2443), and a leader takes its own `pid` as its [`tgid`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2446).
+Only a leader joins `init_task.tasks`
+([`list_add_tail_rcu`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2572)), so on a
+real ring every `tgid` is the task's own `pid`.
 
 **Discriminator and decoys.** This is what separates the true pair from a `pid` column followed
 by any other small integer: such a word reads 0, 1 and 2 on the trio only by chance, and then
-still has to name a ring PID on every task.
+still has to name a sampled PID on every task.
 
 **Pinned by.** [`test_a_tgid_that_is_no_pid_refuses`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L871) (a `tgid` of 999,999 on one
 task refuses the slot).
@@ -131,7 +134,7 @@ task refuses the slot).
 **What is read.** The pair and, when the anchors pinned [`group_leader`](task_struct.group_leader.md),
 that pointer on every sampled task.
 
-**The check.** `(pid == tgid) != (group_leader == task)` may hold on at most `ceil(n × EPSILON)`
+**The check.** `(pid == tgid) != (group_leader == task)` can hold on at most `ceil(n × EPSILON)`
 tasks ([`_pid_population_holds`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L434)). Without the anchor the test is skipped.
 
 **Why this value.** A task leads its thread group exactly when its `tgid` is its own `pid`.
@@ -141,18 +144,20 @@ tasks ([`_pid_population_holds`](https://github.com/monkeywave/pakunoda/blob/mai
 
 **Worked example.** In the synthetic kernel of the unit tests ([`test_population.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py)),
 `pid` sits at `0x4e0` and `tgid` at `0x4e4`. A thread with PID 5 reads `tgid` 4, and its
-`group_leader` points at task 4, so `pid != tgid` is expected and counts as no mismatch. The
+`group_leader` points at task 4, so `pid != tgid` is expected and counts as no mismatch. A real
+ring holds no such thread; the synthetic ring adds threads. The
 `tgid` claim carries the `pid` evidence with `tgid:` in front: *"tgid: 0/1/2 on init/pid1/kthreadd, …"*.
 
 **Pinned by.** [`test_the_healthy_ring_holds_with_and_without_group_leader`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L854) and
 [`test_evidence_names_the_trio_and_the_ring`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L292).
+Both run a healthy ring; no test makes this clause refuse a slot.
 
 ## Why the answer is unique
 
 The trio test alone is a strong filter: an unrelated pair of words rarely reads exactly 0, 1 and
 2 on the three tasks that are PIDs 0, 1 and 2. The population test then demands what only a PID
 column has: one distinct value per task, all inside the PID range, with every `tgid` naming a
-task on the ring. With `group_leader` anchored, the pair must also agree with the leaders task
+sampled task. With `group_leader` anchored, the pair must also agree with the leaders task
 by task. The rule pins only when exactly one offset passes; it never prefers one survivor over
 another.
 
@@ -164,12 +169,15 @@ another.
   over <n> tasks."*
 - A known size bound below the pair clips it out of the sampled window, and the rule finds no
   survivor.
-- The population leg did not run at all, for a ring-level reason (no Tier B walk, no `tasks`
-  or `comm` anchor, a broken or short ring, an unproven kthreadd); see
-  [its refusals](../leg-a-population.md#when-it-declines).
+- The population leg did not run: the page-table walk declined, or the
+  [order witness](../../reference/glossary.md#order-witness) fired. See
+  [why it needs Tier B](../leg-a-population.md#why-it-needs-tier-b).
+- The population leg stopped for a ring-level reason (no `tasks` or `comm` anchor, a broken or
+  short ring, an unproven kthreadd); see [its refusals](../leg-a-population.md#when-it-declines).
 
-Both refusals name `pid` only, but `tgid` is never pinned without it. Without `pid` the
-emitter declines the profile: *"load-bearing layout not pinned: …"* lists `task_struct.pid`.
+Both refusals name `pid` only, but the population leg never pins `tgid` without it. When the
+merged layout has no `pid`, the layout stage declines the profile: *"load-bearing layout not
+pinned: …"* lists `task_struct.pid`.
 See [regimes](../../how-it-works/regimes.md) for when the layout leg runs and the
 [recovered fields](index.md) for the other members.
 

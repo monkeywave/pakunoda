@@ -13,7 +13,7 @@ tests:
 
 # `cred.uid`
 
-`uid` is the real user ID of a task's credentials, the first of the eight `kuid_t`/`kgid_t` ids in `struct cred`. `linux.pslist.PsList` reads it, together with `gid`, `euid` and `egid`, for its UID and GID columns (the contract in `core/vol3_contract.py` lists those four). This page holds the shared explanation of the **id octet rule**, which pins all eight ids at once; the other seven id pages link here.
+`uid` is the real user ID of a task's credentials, the first of the eight `kuid_t`/`kgid_t` ids in `struct cred`. `linux.pslist.PsList` reads it, together with `gid`, `euid` and `egid`, for its UID, GID, EUID and EGID columns (the contract in `core/vol3_contract.py` lists those four). This page holds the shared explanation of the **id octet rule**, which pins all eight ids at once; the other seven id pages link here.
 
 ## At a glance
 
@@ -46,8 +46,8 @@ Each id is a [`kuid_t`](https://elixir.bootlin.com/linux/v6.12/source/include/li
 or [`kgid_t`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/uidgid_types.h#L13), a
 one-member wrapper around a 32-bit `uid_t` or `gid_t`. In 2.6.29, where `struct cred` first
 appears, the same eight ids are plain
-[`uid_t`](https://elixir.bootlin.com/linux/v2.6.29/source/include/linux/cred.h#L116) words in the
-same order and the same width. Version 3.5 switched them to the namespaced types
+[`uid_t`](https://elixir.bootlin.com/linux/v2.6.29/source/include/linux/cred.h#L116) and `gid_t`
+words in the same order and the same width. Version 3.5 switched them to the namespaced types
 ([`uid`](https://elixir.bootlin.com/linux/v3.5/source/include/linux/cred.h#L126) is a `kuid_t`
 there); without `CONFIG_UIDGID_STRICT_TYPE_CHECKS` that `kuid_t` was still a plain
 [`kuid_t`](https://elixir.bootlin.com/linux/v3.5/source/include/linux/uidgid.h#L46) typedef of
@@ -76,7 +76,7 @@ instead.
    Without it, it looks for the pointer slots that read `&init_cred` on `init_task`, hold a kernel
    pointer on every task and take at least two values across the ring. One or two such slots are
    accepted and the upper one is used (`cred` follows `real_cred`); any other count refuses.
-3. **Read the creds.** `_cred_objects` follows the slot on every ring task and reads the first
+3. **Read the creds.** `_cred_objects` follows the slot on every sampled task and reads the first
    `CRED_WINDOW` (`0x80`) bytes of each distinct `cred` object. `init_cred` itself must read.
 4. **Bound the window.** When the anchors pinned [`cred.user`](cred.user.md), the octet must end
    before it, because `user` is declared after the eight ids. Otherwise the bound is `0x80`.
@@ -87,7 +87,7 @@ instead.
     - the creds carry at least two distinct values at `u`;
     - an octet is *consistent* when its even words are equal, its odd words are equal and all
       eight are below 2^31; at least `CRED_CONSISTENT_FRACTION` (0.9) of all creds, and
-      separately of the non-root creds, are consistent. `_consistency_floor` forgives one
+      separately of the non-root creds, are consistent. `_consistency_floor` forgives at least one
       inconsistent cred whenever there are at least two, so a single `sudo` or `passwd` process does not break the rule.
 6. **Decide.** Exactly one surviving `u` pins `uid` at `u` and `gid` at `u + 4`, both
    `POPULATION`. `_cred_octet_claims` then names the six slots after them, `suid` to `fsgid` at
@@ -123,9 +123,13 @@ drops the member if they disagree.
 
 **What reaches the ISF.** `_cred_type` in `generators/vmcoreinfo_types.py` writes `cred` as a real struct only when `uid`
 is pinned. It then adds every other pinned id from `CRED_ID_MEMBERS`, each an `unsigned int` at
-its offset, and sizes the struct from `SIZE(cred)` when the VMCOREINFO note gives one, else to the
-end of the last id. Without `uid`, `cred` stays a name-only stub rather than carry a guessed
-offset.
+its offset. The struct size comes from
+[`BoundedSizeOracle`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L249).
+On this leg it is the `BOUND` from `init_cred` to the next symbol in the run's symbol table, when
+that is at most 16 KiB
+([`size_bound_claim`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/sizes.py#L82)).
+Without that bound, the size ends at the last id. Without `uid`, `cred` stays a name-only stub
+rather than carry a guessed offset.
 
 ## Details
 
@@ -182,8 +186,9 @@ and [`test_missing_init_cred_withholds_only_cred_uid`](https://github.com/monkey
 **What is read.** For every sampled task, the `cred` pointer, then the first
 [`CRED_WINDOW`](../../reference/thresholds.md#population-cred-window) (`0x80`) bytes of the
 [`struct cred`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L111) it names.
-Each distinct cred is read once, so a thousand tasks that share one cred count once
+Each distinct cred that reads in full counts once, so a thousand tasks that share one cred count once
 ([`_cred_objects`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L757)).
+The leg tries a cred that does not read again for each task that points at it.
 
 **The check.** A cred whose 128 bytes do not all read is left out. `init_cred` itself must be
 among those read; otherwise the pin refuses with *"'cred.uid' was not recovered: init_cred's
@@ -245,10 +250,12 @@ processes, lower lets a wrong base pass. The forgiven cred exists because with f
 `ceil(n × 0.9)` equals `n` (`ceil(9 × 0.9) = 9`) and one `sudo` would sink the pin. The code
 gives no derivation for 2^31; it rejects a word that reads negative as a 32-bit value, such as
 [`INVALID_UID`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/uidgid.h#L50) (`-1`) or
-the upper half of a kernel pointer. The non-root clause is the discriminator against the base
-four bytes on: on a root cred the shifted octet `(gid, suid, …, fsgid, securebits)` is all zeros
-and consistent, so on a host where most tasks run as root it would survive on the all-creds count
-alone; on a non-root cred it pairs uids with gids and fails. The `cred.user` bound removes
+the upper half of a kernel pointer.
+
+The non-root clause is the discriminator against the base four bytes on. There a root cred reads
+the shifted octet `(gid, suid, …, fsgid, securebits)` as all zeros, which is consistent. On a host
+where most tasks run as root, that base would pass the all-creds count alone. On a non-root cred
+its odd words pair `suid`, `euid` and `fsuid` with `securebits` and fail. The `cred.user` bound removes
 consistent-looking runs past the ids, since
 [`user`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L138) is declared after
 them.
@@ -271,6 +278,8 @@ hold.
 [`test_consistency_floor_forgives_one_and_never_all`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L728),
 [`test_one_setuid_root_cred_among_few_non_root_creds_is_tolerated`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L713),
 [`test_mostly_root_creds_do_not_let_the_shifted_octet_survive`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L703)
+(a mostly-root ring; its root cred has gid 1, so `init_cred` already fails clause 1 at the
+shifted base)
 and [`test_the_anchored_cred_user_bounds_the_octet_from_the_right`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L738).
 
 ### One base, eight names {#octet-claims}
@@ -304,7 +313,7 @@ which is `suid`; the names come from the declaration order in
 That makes them an [ordinal set](../leg-a-anchors.md#ordinal-sets). `struct cred` is declared
 [`__randomize_layout`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L147)
 (since [`__randomize_layout`](https://elixir.bootlin.com/linux/v4.13/source/include/linux/cred.h#L148)
-in 4.13): on a [RANDSTRUCT](../../reference/glossary.md#randstruct) build the compiler may reorder
+in 4.13): on a [RANDSTRUCT](../../reference/glossary.md#randstruct) build the compiler can reorder
 its members, and declaration order then says nothing about memory order. A shuffle that breaks
 the uid/gid alternation leaves no base and the pin refuses; a shuffle that keeps it but swaps,
 say, `euid` and `suid` would pass the test and the `ORDINAL` names would be wrong. The code makes
@@ -329,9 +338,9 @@ and [`test_the_octet_is_withheld_with_uid`](https://github.com/monkeywave/pakuno
 ## Why the answer is unique
 
 The ring holds many creds, root and non-root. Only the true octet base makes the even words and
-the odd words of each cred agree with each other on almost every cred. The non-root clause is what
-rules out the neighbour four bytes on: for a root cred the shifted octet `(gid, suid, …, securebits)`
-is all zeros and passes, but on a non-root cred it mixes uids with gids and fails. The window
+the odd words of each cred agree with each other on almost every cred. The non-root clause rules
+out the neighbour four bytes on, where a root cred reads all zeros and passes. On a non-root cred
+the odd words there pair `suid`, `euid` and `fsuid` with `securebits` and fail. The window
 bound at `cred.user` rules out a consistent-looking run deeper in the struct. If two candidates
 still survive, the leg refuses and names both; there is no tie-break.
 
@@ -352,7 +361,10 @@ when the [order witness](../index.md#the-randstruct-check) found `task_struct` o
 - Any ring-level refusal of the [population leg](../leg-a-population.md#when-it-declines) (too
   few tasks, broken ring, no Tier B walk) stops this pin too.
 
-A refusal for `cred.uid` also withholds the other seven ids: they are only claimed with it.
+A refusal for `cred.uid` also withholds the population leg's other seven ids, which it claims only
+with `uid`. [Leg B](../leg-b-code-offsets.md) votes on ids independently, but the emitter writes no
+id without `uid`
+([`_cred_type`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/generators/vmcoreinfo_types.py#L227)).
 See [regimes](../../how-it-works/regimes.md), the [`init_cred`](../../no-kallsyms/symbols/init_cred.md)
 page and the [recovered fields](index.md).
 

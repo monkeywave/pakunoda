@@ -24,7 +24,7 @@ Pakunoda's Volatility contract lists it among the filesystem symbols a profile c
 | | |
 |---|---|
 | Kernel object | `static struct ctl_table_root sysctl_table_root` defined in [`sysctl_table_root`](https://elixir.bootlin.com/linux/v6.12/source/fs/proc/proc_sysctl.c#L76) |
-| Used when | The symbol table does not name it. The object is `static`, so `KALLSYMS_ALL=n` hides it and nothing exports it. Runs the same way under `KALLSYMS=n`, with BTF. |
+| Used when | The symbol table does not name it. The object is `static`, so `KALLSYMS_ALL=n` hides it and nothing exports it. Runs the same way under `KALLSYMS=n`, with BTF. The scan runs whenever the synthesis does, but its answer only fills a gap in the table. |
 | Architectures | x86_64 and aarch64. The scan has no architecture-specific step; it needs BTF and a linearly mapped data window. |
 | Kernel versions | Every BTF kernel whose BTF describes `ctl_table_root` down to `default_set.dir.header`'s `root`, `set`, `ctl_table` and `ctl_table_arg`. |
 | Pakunoda function | `recovery.sysctl_root.recover_sysctl_table_root`, run by `symbol_synthesis.sysctl_root.SysctlRootStep` |
@@ -45,8 +45,8 @@ The static initialiser makes the object describe itself:
   `&sysctl_table_root`, its own address;
 - [`set`](https://elixir.bootlin.com/linux/v6.12/source/fs/proc/proc_sysctl.c#L83) is set to
   `&sysctl_table_root.default_set`, an address inside itself;
-- [`ctl_table`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sysctl.h#L165) and
-  [`ctl_table_arg`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sysctl.h#L174) both
+- [`ctl_table`](https://elixir.bootlin.com/linux/v6.12/source/fs/proc/proc_sysctl.c#L80) and
+  [`ctl_table_arg`](https://elixir.bootlin.com/linux/v6.12/source/fs/proc/proc_sysctl.c#L81) both
   name the separate static array
   [`root_table`](https://elixir.bootlin.com/linux/v6.12/source/fs/proc/proc_sysctl.c#L70).
 
@@ -59,12 +59,13 @@ the fields the scan reads.
 The object is found by its own shape: a [data-window](../../reference/glossary.md#data-window)
 scan for the one address that the initialiser's self-pointers name.
 
-1. Resolve the size of `struct ctl_table_root` and the offsets of `default_set`,
-   `default_set.dir.header.root`, `.set`, `.ctl_table` and `.ctl_table_arg` from BTF. Nothing
-   assumes a layout.
-2. Take the shared data window: `[_etext, _etext + 32 MiB)`, cut at `_end`, when `_etext` is
-   known and that span translates as one block; otherwise `[init_task - 8 MiB, init_task + 20 MiB)`.
-   Without a window the scan is not run.
+1. Take the shared data window. With `_etext` known, it is `[_etext, _etext + 32 MiB)`, cut at a
+   known `_end`, if that span translates as one block. Otherwise it is
+   `[init_task - 8 MiB, init_task + 20 MiB)`, under the same test. Without a window the scan is
+   not run.
+2. Resolve the size of `struct ctl_table_root` and the offsets of `default_set`,
+   `default_set.dir.header.root`, `.set`, `.ctl_table` and `.ctl_table_arg` from BTF. Only the
+   self-ring test in step 4 reads fixed positions: words 0 and 1.
 3. Read the window in overlapping chunks. A fast pass keeps every pointer-aligned address `A`
    whose `header.root` word equals `A`.
 4. For each survivor, check that `header.set` equals `A + offsetof(default_set)`, that
@@ -79,24 +80,72 @@ config:
   themeVariables: {fontSize: 13px}
 ---
 flowchart TD
-    A(BTF offsets of ctl_table_root) --> B(data window)
+    A(data window) --> B(BTF offsets of ctl_table_root)
     B --> C(fast pass: header.root == A)
     C --> D(header.set and root_table checks)
     D --> E(no self-ring in words 0 and 1)
     E --> F{one survivor?}
     F -->|yes| P[sysctl_table_root published]
-    A -->|member missing| X[declined]
-    B -->|no linear window| X
+    A -->|no linear window| X[declined]
+    B -->|member missing| X
     F -->|0 or 2+| X
 ```
 
 ## Details
 
-The five subsections follow the chart. Every offset comes from BTF; without BTF the symbol
-synthesis does not run, and the name can come only from kallsyms. Constants link to their rows in
+The five subsections follow the chart. Every member offset comes from BTF. Without BTF the symbol
+synthesis does not run. A no-BTF image then gets the name from another source, such as kallsyms or
+a [donor](../../reference/glossary.md#donor). Constants link to their rows in
 [Thresholds](../../reference/thresholds.md).
 
 ![struct ctl_table_root at its own address A: header.root holds A, header.set holds A plus the offset of default_set, ctl_table and ctl_table_arg both name the separate root_table; a decoy whose first two words point into itself is rejected](../../assets/diagrams/sysctl-table-root-self-pointers.svg)
+
+### The data window
+
+**What is read.** The run's symbol table (for `_etext` and `_end`), the recovered `init_task`, and
+the address translation of the window's two ends.
+
+**The check** ([`_data_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/windows.py#L37)).
+When the table names `_etext`, the window is `[_etext, _etext + span)` in runtime addresses, with
+span = [`TABLE_SEARCH_SPAN`](../../reference/thresholds.md#table-search-span) (32 MiB) cut at
+`_end` when that is known and lies above `_etext`
+([`_image_data_span`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L1112)).
+That window is used only when it is a [linear window](../../reference/glossary.md#linear-window):
+the first and last byte translate exactly `span - 1` bytes apart physically
+([`_search_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L1086)).
+Otherwise, and always under `CONFIG_KALLSYMS=n`, the window is
+`[init_task - 8 MiB, init_task + 20 MiB)`
+([`_INIT_MM_SCAN_RADIUS`](../../reference/thresholds.md#init-mm-scan-radius),
+[`_SCAN_SPAN`](../../reference/thresholds.md#kobject-scan-span)), again only when it is linear
+([`linear_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/_reads.py#L143)).
+When neither is,
+[`_recover_sysctl_root_step`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/sysctl_root.py#L22)
+does not scan and files *"'sysctl_table_root' was not recovered: "* followed by
+`DATA_WINDOW_UNAVAILABLE_WARNING`
+([`windows.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/windows.py#L25)).
+The step checks the window before it reads BTF, so this refusal wins when both are missing.
+
+**Why these values.** `sysctl_table_root` is a writable static, so it lies in `.data`, after
+`.text` and `.rodata` and before `_end`. The 32 MiB span is shared with the function-pointer
+table search. Its measured basis is a `.rodata` distance: the largest `_etext`-to-`socket_file_ops`
+distance is 3.3 MiB across 32 kernels (`etext_to_socket_file_ops` in
+`docs/_tools/measurements.json`). No `_etext`-to-`sysctl_table_root` distance is measured, so for
+this symbol the span is a heuristic bound, not calibrated. Too small, and `.data` falls outside
+it and the scan reports `SYSCTL_TABLE_ROOT_NOT_FOUND_WARNING`. Too large, and the cut at `_end`
+already stops it at the image's end; without `_end`, a span past the image either fails the
+linearity test or reads more bytes. The fallback's two halves are the `init_mm` radius below
+`init_task` and the `module_kset` span above it, both of which reach into `.data`. The linearity
+test comes with the shared window. The function-pointer table search converts physical offsets
+to addresses by arithmetic
+([`_Window.va_of`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L256)),
+which is only sound for one contiguous piece of the image. This scan reads by virtual address,
+one page at a time, so its reads do not depend on the test. The test still decides whether a
+window exists.
+
+**Pinned by.** [`TestDataWindowScansAreWired`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_static_recoveries.py#L345)
+(the refusal names the missing window) and
+[`test_fingerprints_window_clamp.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_fingerprints_window_clamp.py)
+(the cut at `_end`).
 
 ### BTF offsets of `ctl_table_root`
 
@@ -119,13 +168,17 @@ resolves the struct's size and the five member paths through `btf_member_path_of
 size is 0 or any path is missing, the step refuses with `SYSCTL_TABLE_ROOT_NO_BTF_WARNING`.
 
 **Why.** The header layout changes between releases. `ctl_table` shares an anonymous union with
-an `rcu_head`, and v6.12 adds a `ctl_table_size` beside it. Reading every offset from BTF makes the
-scan independent of those changes. The `struct ctl_dir` comment
+an `rcu_head`. v6.6 adds a
+[`ctl_table_size`](https://elixir.bootlin.com/linux/v6.6/source/include/linux/sysctl.h#L177)
+beside it. v6.10 moves a [`type`](https://elixir.bootlin.com/linux/v6.10/source/include/linux/sysctl.h#L190)
+enum into the header, so `struct ctl_table_root` grows from 0x78 to 0x80 bytes on x86_64. Reading
+every member offset and the size from BTF makes the scan independent of those changes. The `struct ctl_dir` comment
 ([`header`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sysctl.h#L195)) requires the
 header at its start, but the code does not rely on that either.
 
 The struct also carries the
-[`lookup`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sysctl.h#L206) and
+[`lookup`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sysctl.h#L206),
+[`set_ownership`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sysctl.h#L207) and
 [`permissions`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sysctl.h#L209)
 function pointers and the directory's `rb_root`. The scan reads none of them. The static
 initialiser leaves them unset, so they hold no evidence here.
@@ -133,54 +186,14 @@ initialiser leaves them unset, so they hold no evidence here.
 **Pinned by.** `test_missing_btf_member_declines` and `test_missing_btf_struct_declines` in
 [`TestRecovery`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_sysctl_root.py#L151).
 
-### The data window
-
-**What is read.** The run's symbol table (for `_etext` and `_end`), the recovered `init_task`, and
-the address translation of the window's two ends.
-
-**The check** ([`_data_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/windows.py#L37)).
-When the table names `_etext`, the window is `[_etext, _etext + span)` in runtime addresses, with
-span = [`TABLE_SEARCH_SPAN`](../../reference/thresholds.md#table-search-span) (32 MiB) cut at
-`_end` when that is known
-([`_image_data_span`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L1112)).
-That window is used only when it is a [linear window](../../reference/glossary.md#linear-window):
-the first and last byte translate exactly `span - 1` bytes apart physically
-([`_search_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L1086)).
-Otherwise, and always under `CONFIG_KALLSYMS=n`, the window is
-`[init_task - 8 MiB, init_task + 20 MiB)`
-([`_INIT_MM_SCAN_RADIUS`](../../reference/thresholds.md#init-mm-scan-radius),
-[`_SCAN_SPAN`](../../reference/thresholds.md#kobject-scan-span)), again only when it is linear
-([`linear_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/_reads.py#L143)).
-When neither is,
-[`_recover_sysctl_root_step`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/sysctl_root.py#L22)
-does not scan and files *"'sysctl_table_root' was not recovered: "* followed by
-`DATA_WINDOW_UNAVAILABLE_WARNING`
-([`windows.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/windows.py#L25)).
-
-**Why these values.** `sysctl_table_root` is a writable static, so it lies in `.data`, after
-`.text` and `.rodata` and before `_end`. The 32 MiB span is shared with the function-pointer
-table search. Its measured basis is a `.rodata` distance: the largest `_etext`-to-`socket_file_ops`
-distance is 3.3 MiB across 32 kernels (`etext_to_socket_file_ops` in
-`docs/_tools/measurements.json`). No `_etext`-to-`sysctl_table_root` distance is measured, so for
-this symbol the span is a heuristic bound, not calibrated. Too small, and `.data` falls outside
-it and the scan reports `SYSCTL_TABLE_ROOT_NOT_FOUND_WARNING`. Too large, and the cut at `_end`
-already stops it at the image's end; without `_end`, a span past the image either fails the
-linearity test or reads more bytes. The fallback's two halves are the `init_mm` radius below
-`init_task` and the `module_kset` span above it, both of which reach into `.data`. The linearity
-test matters because the scan converts window offsets to addresses by arithmetic, which is only
-sound for one contiguous piece of the image.
-
-**Pinned by.** [`TestDataWindowScansAreWired`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_static_recoveries.py#L345)
-(the refusal names the missing window) and
-[`test_fingerprints_window_clamp.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_fingerprints_window_clamp.py)
-(the cut at `_end`).
-
 ### Fast pass: `header.root` names its own address
 
 **What is read.** The window in chunks of [`WINDOW_CHUNK`](../../reference/thresholds.md#window-chunk)
 (1 MiB), each read one `sizeof(struct ctl_table_root)` further than the step
 ([`iter_window_chunks`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/_scan.py#L81)).
-Unreadable chunks are skipped.
+Unreadable chunks are skipped. A chunk is read up to its first unreadable page
+([`_VaReader.raw`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/readers.py#L130)),
+and the rest of that chunk is not scanned.
 
 **The check** ([`_self_root_candidates`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sysctl_root.py#L194)).
 One `struct.iter_unpack` pass over each chunk, in the architecture's byte order and pointer width,
@@ -193,8 +206,9 @@ from `A` fits in the chunk.
 `&sysctl_table_root`, the object's own address. A word that equals the address a fixed distance
 below it is rare in ordinary data, so this one comparison removes almost every slot before any
 other word is decoded. The chunk overlap makes a candidate that straddles a chunk boundary whole
-in the earlier chunk; duplicates are removed before counting. The chunk size changes only the
-read size, never the result.
+in the earlier chunk; duplicates are removed before counting. Where every page reads, the chunk
+size changes only the read size, never the result. Past an unreadable page, the rest of its chunk
+goes unscanned, so there the result can depend on the chunk size.
 
 **Pinned by.** `test_finds_the_planted_root`, `test_root_straddling_a_chunk_boundary` and
 `test_unmapped_chunks_are_skipped` in
@@ -241,7 +255,7 @@ tests carry the weight.
 **What is read.** The candidate's first two pointer-sized words.
 
 **The check.** Neither word may point into `[A, A + sizeof(struct ctl_table_root))`
-([`_is_sysctl_root`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sysctl_root.py#L227)).
+([`_is_sysctl_root`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sysctl_root.py#L229)).
 After the scan, the surviving addresses are de-duplicated and sorted
 ([`recover_sysctl_table_root`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sysctl_root.py#L107)).
 None files `SYSCTL_TABLE_ROOT_NOT_FOUND_WARNING`. Two or more file
@@ -249,9 +263,9 @@ None files `SYSCTL_TABLE_ROOT_NOT_FOUND_WARNING`. Two or more file
 is [withheld](../../reference/glossary.md#withheld). The single survivor is
 [de-shifted](../../reference/glossary.md#de-shift) and published.
 
-**Why.** The module docstring records a real decoy: a [`list_head`](../../reference/glossary.md#list-head)
-ring around `cgroup_roots` whose `next` and `prev` happen to sit where `root` and `set` would and
-to name the right address. That object's own first two words are a `list_head` that points back
+**Why.** The module docstring names a decoy shape: a [`list_head`](../../reference/glossary.md#list-head)
+ring around `cgroup_roots`. Its `next` and `prev` can sit where `root` and `set` would and name
+the right address. That object's own first two words are a `list_head` that points back
 into it, a shape the real root never has: word 0 is `default_set.is_seen`, which the initialiser
 leaves NULL, and word 1 is `header.ctl_table`, which names the external `root_table`. "Two
 words" is the size of a `list_head`. There is only one static `ctl_table_root` of this shape, so
@@ -271,10 +285,12 @@ the table address. No other address in the window survives, so `sysctl_table_roo
 
 ## Why the answer is unique
 
-Only one static `ctl_table_root` exists, and its initialiser plants two self-pointers that no
-ordinary data holds. The two self-pointers alone are not enough. The module docstring records a
-second hit, `cgroup_roots`: a two-node `list_head` ring whose `next` and `prev` both point a fixed
-distance into the object itself, which happens to line up with `root` and `set`. The external-table
+Other static `ctl_table_root` objects exist, such as
+[`net_sysctl_root`](https://elixir.bootlin.com/linux/v6.12/source/net/sysctl_net.c#L72), but only
+this one's initialiser plants two self-pointers that ordinary data does not hold. The two
+self-pointers alone are not enough. The module docstring names a decoy shape, `cgroup_roots`. It
+is a two-node `list_head` ring whose `next` and `prev` point a fixed distance into the object and
+can line up with `root` and `set`. The external-table
 test rejects it, because `root_table` is a separate array and the shared `ctl_table` and
 `ctl_table_arg` value must lie outside the candidate. The self-ring test rejects it too: a
 `list_head` that is its own ring points back into the candidate from its first two words. A

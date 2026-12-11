@@ -1,19 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 360" width="780" height="360" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 378" width="780" height="378" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">The task ring through task_struct.tasks</title>
-  <desc id="d">Every task_struct embeds a list_head called tasks. The next and prev pointers point at the embedded list_head of the neighbouring task, not at its start, so the task base is the node address minus the offset of tasks (container_of). The ring starts at init_task, runs through PID 1 and kthreadd, and closes back at init_task. kthreadd's prev equals init_task's next: kthreadd is two hops along.</desc>
+  <desc id="d">Every task_struct embeds a list_head called tasks. The next and prev pointers point at the embedded list_head of the neighbouring task, not at its start, so the task base is the node address minus the offset of tasks (container_of). The ring starts at init_task, runs through PID 1 and kthreadd, and closes back at init_task. kthreadd's prev equals init_task's next: kthreadd is two hops along. Only thread-group leaders join the ring; the other threads of a process are linked through thread_node on their signal_struct's thread_head instead.</desc>
   <style>
     svg { color: #1f2328; }
-    .task { fill: currentColor; fill-opacity: 0.05; stroke: currentColor; stroke-width: 1.2; }
-    .anchor { fill: currentColor; fill-opacity: 0.12; stroke: currentColor; stroke-width: 2; }
-    .node { fill: currentColor; fill-opacity: 0.22; stroke: currentColor; stroke-width: 1.2; }
-    .ln { stroke: currentColor; stroke-width: 1.3; fill: none; }
+    .task { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .anchor { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 2; }
+    .node { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
     .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
     text { fill: currentColor; }
     .small { font-size: 10.5px; }
     .lbl { font-weight: 600; }
   </style>
   <defs>
-    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
     </marker>
   </defs>
@@ -70,7 +70,7 @@
   <path class="ln" d="M625,142 L542,142" marker-end="url(#a)"/>
 
   <!-- wrap-around: last.next -> init_task.tasks, init_task.prev -> last -->
-  <path class="ln" d="M735,124 C770,124 770,280 680,280 L95,280 C60,280 60,170 60,156" marker-end="url(#a)"/>
+  <path class="ln" d="M735,124 C770,124 770,280 680,280 L60,280 C30,280 30,256 30,232 L30,148 C30,138 32,132 38,132" marker-end="url(#a)"/>
   <text x="400" y="296" text-anchor="middle" class="small">last.tasks.next = &amp;init_task.tasks (ring closes)</text>
 
   <!-- kthreadd witness -->
@@ -79,4 +79,5 @@
 
   <text x="20" y="324" class="small">Each pointer names the neighbour's list_head, not its base. container_of: task = node − offsetof(task_struct, tasks).</text>
   <text x="20" y="342" class="small">The walk starts at init_task, follows tasks.next, and stops when it is back at &amp;init_task.tasks.</text>
+  <text x="20" y="360" class="small">Only thread-group leaders join the ring (copy_process); a process's other threads are not on it.</text>
 </svg>

@@ -113,12 +113,12 @@ config:
 ---
 flowchart TD
     A(find OSRELEASE= text) --> B{release = banner?}
-    B -->|yes| C(range-check SYMBOL)
+    B -->|yes, or no banner| C(range-check SYMBOL)
     C --> D{one displacement?}
-    D -->|yes, or no overlap<br/>but KERNELOFFSET| E[accepted, gap-filling]
+    D -->|yes, and KERNELOFFSET<br/>agrees or is absent;<br/>or no overlap and<br/>KERNELOFFSET stated| E[accepted, gap-filling]
     E --> F(gates per consumer)
     B -->|no| X[rejected, with reason]
-    D -->|no| X
+    D -->|otherwise| X
 ```
 
 Each rejection is reported as a `Vmcoreinfo rejected: …` warning that names the reason. A
@@ -213,7 +213,7 @@ notes, and too large a cap only costs parse time. Keeping three is also a heuris
 selection below only needs the running kernel's note to be among them, and byte-identical
 copies are expected.
 
-![The VMCOREINFO ELF note: three header words, the padded name, the text and a final header, with the 16 KiB read that starts 64 bytes before the OSRELEASE= hit and the NUL-bounded run that is kept](../assets/diagrams/vmcoreinfo-note.svg)
+![The VMCOREINFO note text in the ELF note and in vmcoreinfo_data, bytes increasing to the right. Top: the ELF note, with three header words, the padded name, the text and a final header. The 16 KiB read starts 64 bytes before the OSRELEASE= hit, which is 40 bytes before the header. The kept NUL-bounded run is exactly the text. Bottom: vmcoreinfo_data, where the text starts a zeroed page, so the kept run can also take up to 64 bytes of the previous page](../assets/diagrams/vmcoreinfo-note.svg)
 
 **Worked example** (illustrative). A hit at physical `0x7f3c2010` reads `0x7f3c1fd0` to
 `0x7f3c5fd0`. In the ELF-note copy the byte before the hit is the last NUL of
@@ -344,7 +344,7 @@ a mismatch is warned about as a *"Symbol alias disagreement"*
 running kernel shows the same displacement. Two displacements mean two kernels. No tolerance
 is allowed, because the displacement is exact by construction.
 
-![KASLR on x86_64: one constant slide separates link-time and runtime addresses of every image symbol](../assets/diagrams/kaslr-slide.svg)
+![KASLR on x86_64: the kernel image at its link-time, runtime and physical addresses. One constant slide separates the link-time and runtime addresses of every image symbol, and the image delta leads to physical memory](../assets/diagrams/kaslr-slide.svg)
 
 **Worked example** (illustrative). The note says `SYMBOL(init_uts_ns)=ffffffff9a8165e0` and
 `SYMBOL(_stext)=ffffffff99200000`. kallsyms says `init_uts_ns` is at `0xffffffff826165e0`

@@ -98,7 +98,7 @@ without a parsed BTF type table the symbol synthesis does not run at all, so a n
 [donor](../../reference/glossary.md#donor). Constants link to
 [Thresholds](../../reference/thresholds.md); this recovery has none of its own.
 
-![Three words of init_task lead to init_struct_pid, init_cred and init_nsproxy; routes 1 to 3 meet at init_pid_ns and routes A, B and the symbol table meet at init_user_ns](../../assets/diagrams/namespace-pid-user-routes.svg)
+![Three words of init_task lead to init_struct_pid, init_cred and init_nsproxy. Routes 1 to 3 meet at init_pid_ns, and routes A, B and the symbol table meet at init_user_ns. At least two routes must answer, and all answers must agree](../../assets/diagrams/namespace-pid-user-routes.svg)
 
 ### Three readings, offsets from BTF
 

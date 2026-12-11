@@ -124,7 +124,7 @@ so one readable wrapper is enough. When both are readable they must name the sam
 `KEYBOARD_NOTIFIER_LIST_NO_BODY_WARNING`.
 
 **Why exactly one.** The C body is a single call whose first argument is the head, so a correct
-decode builds one address into argument 0. On aarch64 the compiler may first build a section
+decode builds one address into argument 0. On aarch64 the compiler can first build a section
 anchor shared with other statics (`adrp x2; add x2, x2, #lo`) and only then the head
 (`add x0, x2, #8`). The anchor sits in `x2`, never in `x0`, so it is never chosen. Two
 independent bodies that agree are the [corroboration](../../reference/glossary.md#corroboration)
@@ -148,10 +148,10 @@ the same `0xffff800082a4f3c8` into `x0`. The candidate is `0xffff800082a4f3c8`.
 [`struct atomic_notifier_head`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/notifier.h#L60):
 its [`lock`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/notifier.h#L61), a
 `spinlock_t`. BTF gives the offset and size of `lock.rlock.raw_lock`, the architecture's lock
-word, and falls back to the whole `lock` when the nesting is absent
+word. When that path is absent or its type has size 0, the route uses the whole `lock` instead
 ([`_LOCK_WORD_PATHS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/notifier_heads.py#L55),
 [`_head_layout`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/notifier_heads.py#L153)).
-Without `atomic_notifier_head.lock`, `atomic_notifier_head.head` and
+Without a lock word of non-zero size, `atomic_notifier_head.head` and
 `notifier_block.notifier_call` in BTF the route refuses with
 `KEYBOARD_NOTIFIER_LIST_NO_BTF_WARNING`.
 
@@ -167,6 +167,8 @@ involved.
 
 **Pinned by.** [`test_notifier_heads.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_notifier_heads.py#L182):
 `test_locked_lock_is_refused`, `test_unreadable_lock_is_refused`, `test_missing_btf_is_refused`.
+The BTF fixture puts a debug `magic` beside the zero lock word, so every accepting test also pins
+the inner-word choice.
 
 ### `head` is NULL or names a callback in text
 

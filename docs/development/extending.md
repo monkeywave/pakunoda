@@ -389,7 +389,7 @@ both, and the pipeline stage that reads each part. The steps below fill them in 
 subsections after **What enforces it** list the optional hooks, the encodings, the decoder and
 the per-architecture code outside `arch/`.
 
-![What a port consists of. Left: the ArchDefinition subclass, with the seven required members, the identity data and six optional hook groups with their defaults. Right: the tables outside the subclass, from _PORTS to _STRATEGIES. Middle: the pipeline stage each part feeds. A dashed band lists what is generic and needs no port work: the absolute and base-relative kallsyms forms, the three __ksymtab layouts, the tracepoint layouts and BTF parsing.](../assets/diagrams/extending-arch-port.svg)
+![What a port consists of. Left: the ArchDefinition subclass, with the seven required members, the identity data and eight optional hook groups with their defaults. Right: the tables outside the subclass, from _PORTS to _STRATEGIES. Middle: the pipeline stage each part feeds. A dashed band lists what is generic and needs no port work: the absolute and base-relative kallsyms forms, the three __ksymtab layouts, the tracepoint layouts and BTF parsing.](../assets/diagrams/extending-arch-port.svg)
 
 1. Subclass `ArchDefinition` from
    [`arch/base.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py)

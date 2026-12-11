@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 440" width="780" height="440" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">Pointer chains out of init_task: fs, files and nsproxy into the kernel image, and nsproxy.net_ns to init_net</title>
-  <desc id="d">Left, three pointer words of init_task at BTF-stated offsets: fs, files and nsproxy. Right, the kernel-image window, where the statically linked globals live: init_fs, init_files, init_nsproxy and init_net. The fs word and the nsproxy word pass the residency gate before init_fs and init_nsproxy are published. The files word is published as init_files on the BTF route without a residency gate. The net_ns word inside init_nsproxy points at init_net, which is published without a residency gate. Below, the direct map: a fs_struct copied from the slab, which another CPU's idle task would hold, lies outside the window and is withheld. Offsets and addresses are illustrative.</desc>
+  <desc id="d">Left, init_task: comm, which reads swapper/0 on an SMP kernel, and three pointer words at BTF-stated offsets: fs, files and nsproxy. Right, the kernel-image window, where the statically linked globals live: init_fs, init_files, init_nsproxy and init_net. The fs word and the nsproxy word pass the residency gate before init_fs and init_nsproxy are published. The files word is published as init_files on the BTF route without a residency gate. The net_ns word inside init_nsproxy points at init_net, which is published without a residency gate. Below, the direct map: a slab fs_struct, a copy such as another CPU's idle task holds, lies outside the window and is withheld. Offsets and addresses are illustrative.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -24,7 +24,8 @@
   <text x="24" y="70" class="small">⋮</text>
   <rect class="word" x="20" y="78" width="270" height="22"/>
   <text x="28" y="93">+0x7e8 comm</text>
-  <text x="150" y="93">"swapper/0\0"</text>
+  <text x="140" y="93">"swapper/0\0"</text>
+  <text x="240" y="93" class="small">(SMP)</text>
   <rect class="hit" x="20" y="110" width="270" height="22"/>
   <text x="28" y="125">+0x828 fs</text>
   <text x="140" y="125">ffffffff82b3e0c0</text>
@@ -32,7 +33,7 @@
   <text x="28" y="157">+0x830 files</text>
   <text x="140" y="157">ffffffff82b3e180</text>
   <rect class="hit" x="20" y="174" width="270" height="22"/>
-  <text x="28" y="189">+0x848 nsproxy</text>
+  <text x="28" y="189">+0x840 nsproxy</text>
   <text x="140" y="189">ffffffff82a1f9a0</text>
   <text x="24" y="214" class="small">⋮</text>
 

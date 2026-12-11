@@ -50,7 +50,7 @@ rather than the image.
 capture that is not atomic, both neighbours can still point at a node whose `prev` is already
 poisoned.
 
-![The circular list the namespaces form](../../assets/diagrams/task-ring.svg)
+![The task ring: init_task, PID 1, kthreadd and the last task linked through the tasks list_head, with next and prev pointing at embedded nodes](../../assets/diagrams/task-ring.svg)
 
 The diagram shows the same `list_head` ring shape for tasks. Here the nodes are `struct net.list`
 members and the head is `net_namespace_list`.
@@ -215,8 +215,8 @@ image-placed node besides the start is the list head. A ring of `init_net.list` 
 self-pointing node) has zero and is withheld.
 
 **Worked example** (illustrative values). `init_net` is `0xffffffff83c4a2c0` and BTF puts
-`net.list` at `+0x10`, so the walk starts at `0xffffffff83c4a2d0`. It passes
-`0xffff88810a3c0090` and `0xffff88811b5e0090` (slab, outside the window), then
+`net.list` at `+0x18`, so the walk starts at `0xffffffff83c4a2d8`. It passes
+`0xffff88810a3c0098` and `0xffff88811b5e0098` (slab, outside the window), then
 `0xffffffff83c51a40`, whose `next` is the start. Four nodes, one image-placed besides the start:
 `net_namespace_list` is `0xffffffff83c51a40` minus the slide.
 

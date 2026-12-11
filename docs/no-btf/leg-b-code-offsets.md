@@ -26,36 +26,37 @@ For each architecture it lists a fixed set of kernel functions. For each functio
 more *variants*: an ordered sequence of *labels*, each saying "this function made an access of
 this kind (load, store or address-of), at this width, through this base, and BTF named the member
 `struct.member`, `sub` bytes into it". Every variant lists the kernel releases that produced it.
-A function that a release inlined away is recorded as *absent* for that release, so its silence
-on a matching image is not read as a gap in the model.
+The format can also mark a function *absent* for a release that inlined it away. Then its silence
+on a matching image is not read as a gap in the model. The bundled model marks no release absent.
 
-The model is mined offline by
-[`experiments/mine_accessor_model.py`](https://github.com/monkeywave/pakunoda/blob/main/experiments/mine_accessor_model.py).
-For every BTF-carrying kernel in the corpus, the miner decodes the same functions out of the
-dump's own text, with the same reader the solver uses, and names each access with that dump's
-BTF: the base's struct (from the function prototype), the member covering the displacement, and
-the sub-offset into it. The generated [accessor members](reference/accessor-members.md) table lists
+The model is mined offline by `experiments/mine_accessor_model.py`, a script that is not part of
+the repository (`experiments/` is untracked). For each BTF-carrying kernel it mines, the miner
+decodes the same functions out of the dump's own text, with the same reader the solver uses. It
+names each access with that dump's BTF: the base's struct, the member covering the displacement,
+and the sub-offset into it. The generated [accessor members](reference/accessor-members.md) table lists
 every `struct.member` the model can name and how many functions per architecture carry it.
 
 The model holds no offset as truth. A label records the displacement it was seen at on the mined
 kernel, which is evidence about that build only. The vote on an image is always computed from that
 image's own instructions. The model carries no addresses, no struct sizes and no types beyond the
-member path. A missing or damaged model file costs the run its code leg, with one warning, not the
-run.
+member path. A missing or unreadable model file costs the run its code leg, with one warning, not
+the run.
 
 ## How a body is read
 
 [`recovery/layout/bodies.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/bodies.py)
 serves the function bodies. For each name the model lists:
 
-1. Look the name up in kallsyms. The body is read through Tier A (the kernel-image delta, no page
-   tables; see [Layouts without BTF](index.md#two-tiers-of-reads)).
-2. Stop the read at the next kallsyms symbol, because that is where the function ends, and never
-   read more than 4,096 bytes (`BODY_CAP`, the decoders' own sweep limit).
-3. Refuse a name kallsyms does not carry (*"{name} is not in kallsyms (inlined or absent)"*), an
-   address outside `[_stext|_text, _etext)` (*"{name} lies outside [_stext,_etext)"*), an
-   address inside `[__init_begin, __init_end)` (*"{name} lies inside __init text (freed after
-   boot)"*), and a read that came back short.
+1. Look the name up in the run's symbol table: kallsyms plus the names that earlier steps and the
+   leg's own derivations added. Refuse a name the table does not carry (*"{name} is not in
+   kallsyms (inlined or absent)"*). Refuse an address outside `[_stext|_text, _etext)` (*"{name}
+   lies outside [_stext,_etext)"*). Refuse an address inside `[__init_begin, __init_end)`
+   (*"{name} lies inside __init text (freed after boot)"*).
+2. Read the body through Tier A (the kernel-image delta, no page tables; see
+   [Layouts without BTF](index.md#two-tiers-of-reads)).
+3. Stop the read at the next symbol in the table, where the function ends. Never read more than
+   4,096 bytes (`BODY_CAP`, the decoders' own sweep limit). Refuse a read that returns nothing or
+   fewer than 4 bytes (*"{name}: the image read came back short"*).
 4. Decode the bytes once with the architecture's `decode_field_accesses`.
 
 The decoder tracks registers symbolically. The *n*-th argument register starts as `arg<n>`. On
@@ -69,8 +70,8 @@ within 16 KiB of that symbol.
 Text bounds are a hard requirement. Without `_stext` or `_text` and `_etext` in kallsyms, the
 leg declines with *"code leg: kallsyms names no _stext/_text or no _etext, so text has no
 bounds"*. A text-only table (`CONFIG_KALLSYMS_ALL=n`) still names every function, so the leg runs
-there. It names no `current_task` or `pcpu_hot`, though, so on x86_64 a `gs:` load is then not
-recognised as `current`.
+there. It names no `current_task` or `pcpu_hot`, though. Unless an earlier step added one of them
+to the run's symbol table, a `gs:` load on x86_64 is then not recognised as `current`.
 
 ## Alignment
 
@@ -96,7 +97,8 @@ as the mined function, not only whether the displacements line up.
 Variants are tried nearest kernel release first, by per-component distance of
 `major.minor.patch`. The first accepted variant wins. Release distance selects the variant; it
 never breaks a tie between scores. When no variant is accepted, the function is recorded as
-`below_threshold` with its best score and tau.
+`below_threshold`, with the best score and tau among its variants. The highest score wins, and tau
+breaks a tie.
 
 An accepted alignment votes `observed.disp - label.sub` for each member it touched. If one
 alignment places a member at two different offsets, that is internal dissent and the function
@@ -110,17 +112,17 @@ member:
 
 | Outcome | Result |
 |---|---|
-| two or more functions vote the same offset, none votes another | a `CODE` claim, with one evidence line per matched access and the function count as witnesses |
+| two or more functions vote the same non-negative offset, none votes another | a `CODE` claim, with one evidence line per matched access and the function count as witnesses |
 | functions vote different offsets | *"{member}: functions disagree ({where})"*, naming each function and offset |
 | only one function votes | *"{member}: one function ({name}) -- two independent functions are required (...)"* |
 | the offset is negative | *"{member}: {name} votes a negative offset ({offset})"* |
 | every vote was withdrawn for internal dissent | *"{member}: every vote withdrawn for internal dissent ({names})"* |
 
-A lone function never claims. The module docstring records why: a leave-one-kernel-out run found
-lone-function claims off by one neighbouring slot, while every two-function claim was exact. When
-a lone function's alignment also places at least two other members exactly where leg A pinned
-them, the refusal says *"anchors corroborate N other members"*. That is information only, never a
-claim.
+A lone function never claims. The module docstring records why: in leave-one-kernel-out
+evaluation, lone-function claims could land one neighbouring slot off, while two-function claims
+were exact. Sometimes a lone function's alignment also places at least two other members exactly
+where the static anchors pinned them. Then the refusal says *"anchors corroborate N other
+members"*. That is information only, never a claim.
 
 Each evidence line is replayable. It names the function, the instruction offset from the
 function's kallsyms address, the access, and the model label it was paired with. For the
@@ -155,14 +157,14 @@ mov    byte ptr [rbx+0xbb0], 0   ; store, width 1, [arg0+0xbb0]
 Sorted by `(base, disp)`, the three accesses pair one-to-one with the three labels: score 3/3 =
 1.0. The instruction order matches the label order exactly: tau 1.0. The alignment votes
 `task_struct.comm` = `0xac0 - 0` and `task_struct.alloc_lock` = `0xbb0`. Every offset moved by
-the same `0x10` against the mined build; the alignment does not care, because only order and
-kind must match.
+the same `0x10` against the mined build. The alignment still pairs them, because a pair needs only
+the same base, width and kind, in the same order.
 
 That vote alone claims nothing. A second function must agree.
 [`__get_task_comm`](https://elixir.bootlin.com/linux/v6.12/source/fs/exec.c#L1192) takes the
 task as its third argument and also locks it and reads `comm`, so its accesses run through
-`arg2`. If its accepted alignment also votes `0xac0` for `comm`, and no other function votes
-otherwise, the member is claimed at tier `CODE` with two witnesses.
+`arg2`. If its accepted alignment also votes `0xac0` for `comm`, and no other function votes for
+`comm`, then `comm` gets a `CODE` claim with two witnesses.
 
 ```mermaid
 ---
@@ -173,11 +175,11 @@ config:
 flowchart TD
     B("read each model function's body, Tier A") --> D("decode the [base + disp] accesses")
     D --> A{"a variant aligns?"}
-    A -->|no| X[refused]
+    A -->|"no (below_threshold)"| X[no claim]
     A -->|yes| V("vote disp - sub per member")
     V --> T{"two or more agree?"}
-    T -->|no| X
-    T -->|yes| C("CODE claim, then the merge")
+    T -->|"no, or negative"| X
+    T -->|"yes, offset ≥ 0"| C("CODE claim, then the merge")
 ```
 
 ## Merge with leg A {#merge-overview}
@@ -192,8 +194,8 @@ Its claims then join the merge described in
 [Layouts without BTF](index.md#the-merge-rule). A `CODE` claim that agrees with an anchor or
 population claim adds its evidence and witnesses but never promotes their tier. A member only leg
 B claimed stays `CODE`. A `CODE` claim that disagrees with another leg drops every claim for that
-member. Leg B therefore mostly adds members the static instances leave zero or indistinct, and
-acts as an independent check on the rest. Which members it actually reaches into the ISF is listed
+member. Leg B therefore adds members that leg A left unpinned, and acts as an independent check
+on the members leg A pinned. Which members it actually reaches into the ISF is listed
 on [Recovered fields](fields/index.md).
 
 ## Details
@@ -208,12 +210,13 @@ Constants link to their rows in [Thresholds](../reference/thresholds.md). The mo
 
 **What is read.** For each function the model lists for the architecture, its machine code from
 the kernel image, read through Tier A ([Tier A and Tier B reads](../reference/glossary.md#tier-a-and-tier-b-reads)).
-The read stops at the next kallsyms symbol and never exceeds
+The read stops at the next symbol in the run's table and never exceeds
 [`BODY_CAP`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/bodies.py#L40),
-which is the decoders' own sweep limit,
-[`MAX_SWEEP_BYTES`](../reference/thresholds.md#data-ref-sweep-bytes) (4 KiB). Kallsyms also
-supplies the addresses of the named static instances (`init_task`, `init_mm`, `init_nsproxy`,
-`init_cred`, `init_struct_pid`, `init_files`), when it names them.
+the decoders' own sweep limit
+[`MAX_SWEEP_BYTES`](../reference/thresholds.md#data-ref-sweep-bytes) (4 KiB). The same table also
+holds the leg's own derived names. It supplies the addresses of the named static instances
+(`init_task`, `init_mm`, `init_nsproxy`, `init_cred`, `init_struct_pid`, `init_files`), when it
+names them.
 
 **The check.**
 [`observed_from`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L122)
@@ -269,7 +272,7 @@ does the alignment in three steps:
 1. **Bound.** [`_match_bound`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L200)
    counts the most pairs any matching could have: per `(base, width, kind)`, the smaller side's
    count. If that bound divided by the label count is below `MIN_SCORE`, the alignment stops
-   there with no pairs and tau 0. The reported score is then the bound, an upper limit, not a
+   there with no pairs and tau 0. The reported score is then that quotient, an upper limit, not a
    coverage achieved.
 2. **Pair.** [`_lcs_table`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L220)
    and [`_backtrack`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L236)
@@ -297,8 +300,9 @@ calibrated. The code calls them provisional, not yet re-pinned from a leave-one-
 evaluation. Set higher, they refuse functions whose code changed shape between releases, and
 members go unplaced. Set lower, they let a wrong alignment name offsets. Two safeguards limit the
 damage of a wrong alignment: one function never claims a member on its own, and the merge drops
-a member when the legs disagree. The pairing ignores how far offsets moved, because member order
-survives kernel versions even where offsets move. That is also why the leg is skipped under
+a member when the legs disagree. The pairing does not require the offsets of the mined build,
+because member order survives kernel versions even where offsets move. The shift only chooses
+between equally long matchings. This reliance on member order is also why the leg is skipped under
 [RANDSTRUCT](../reference/glossary.md#randstruct).
 
 ![Three accesses decoded from an illustrative __set_task_comm body paired one to one with the three labels of the model's 5.10.0-39-cloud-amd64 variant; score 1.00, tau 1.00, three pairs; votes comm at 0xac0 and alloc_lock at 0xbb0](../assets/diagrams/accessor-alignment.svg)
@@ -317,7 +321,11 @@ pairs are concordant, so tau is 1.00. The votes are `comm = 0xac0 − 0 = 0xac0`
 [`TestKendallTau`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_accessor_align.py#L183),
 [`TestVotes`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_accessor_align.py#L199),
 and the release order in
-[`test_older_variant_is_used_only_when_the_nearest_fails`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_accessors.py#L252).
+[`test_variants_for_nearest_first`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_accessor_model.py#L100)
+and [`test_variants_for_exact_release_first_and_none_keeps_file_order`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_accessor_model.py#L108).
+[`test_older_variant_is_used_only_when_the_nearest_fails`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_accessors.py#L252)
+pins the fallback to a variant that aligns. No test pins that the first accepted variant wins
+over a farther one that scores higher.
 
 ### Two functions must agree {#code-vote}
 
@@ -335,7 +343,8 @@ access, written by
 [`_evidence`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessors.py#L362).
 For a lone function,
 [`_corroboration`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessors.py#L334)
-counts the other members the same alignment places exactly where leg A pinned them. The refusal
+counts the other members the same alignment places exactly where the static anchors pinned them.
+Population claims do not count. The refusal
 reports that count only when it reaches `MIN_CORROBORATING_ANCHORS`; it never turns into a claim.
 
 **Why these values.** Two functions, because the module docstring records that in
@@ -345,7 +354,7 @@ two-function claims were exact. The repository does not track that evaluation's 
 only decides whether the refusal mentions the anchors.
 
 **Worked example** (illustrative). `__set_task_comm` votes `comm = 0xac0`. `__get_task_comm`
-reaches `comm` through `arg2` and votes `0xac0` as well. No function votes another offset, so
+reaches `comm` through `arg2` and votes `0xac0` as well. No other function votes for `comm`, so
 `task_struct.comm` is claimed at `0xac0`, tier `CODE`, two witnesses. Had only `__set_task_comm`
 voted, the refusal would read *"task_struct.comm: one function (__set_task_comm) -- two
 independent functions are required (no anchor corroboration)"*.
@@ -361,8 +370,8 @@ independent functions are required (no anchor corroboration)"*.
 [`merge_layout_claims`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L207)
 groups the claims by `struct.member`.
 [`_settle_member`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L144)
-drops the whole group, with a refusal that names every offset and source, when the claims differ
-in offset or in width. A group with one claim is kept as it is, so a member only leg B claimed
+drops the whole group when the claims differ in offset or in width. The refusal names every
+offset, or every width, with its source. A group with one claim is kept as it is, so a member only leg B claimed
 stays `CODE`. Agreeing claims are combined by
 [`_combine`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L115):
 the sources are joined in sorted order (`anchor+code`, `code+population`), the evidence lines are
@@ -399,9 +408,12 @@ in `test_merge.py` and
 | kallsyms names no `_stext`/`_text` or no `_etext` | *"code leg: kallsyms names no _stext/_text or no _etext, so text has no bounds"* |
 | the order witness fired | *"code leg skipped: declaration order contradicted, so the model's member order is unsafe"* |
 | the model has no variant for one function | function status `no_model` |
-| the function is mined absent on this exact release and kallsyms lacks it | function status `absent` |
+| the function is mined absent on this exact release and kallsyms lacks it (the bundled model marks no release absent) | function status `absent` |
 | the body could not be read | function status `unreadable`, with the body refusal |
-| no variant aligned | function status `below_threshold`, with the best score and tau |
+| no variant aligned | function status `below_threshold`, with the best score and tau among its variants |
+
+The first three rows decline the whole leg. `_code` checks the order witness first, then the model
+section, then the text bounds, and records only the first refusal that applies.
 
 Every function's record, aligned or not, lands in the run metadata under
 `layout_types.code_functions`. The per-member refusals sit with the rest of the leg's refusals.

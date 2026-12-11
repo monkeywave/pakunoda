@@ -14,10 +14,11 @@ tests:
 
 # `ftrace_mod_maps`
 
-`ftrace_mod_maps` is the list of per-module ftrace maps that the kernel keeps
-to name module text. Volatility's `linux.kallsyms` reads it, unguarded except
-by a type check, when the profile carries `struct ftrace_mod_map`; the ftrace
-check lists it as optional (`core/vol3_contract.py`).
+`ftrace_mod_maps` is the list of per-module ftrace maps. The kernel keeps them
+so that it can name a module's init functions after it frees their text.
+Volatility's `linux.kallsyms` reads it, unguarded except by a type check, when
+the profile carries `struct ftrace_mod_map` and `struct ftrace_mod_func`; the
+ftrace check lists it as optional (`core/vol3_contract.py`).
 
 ## At a glance
 
@@ -32,10 +33,12 @@ check lists it as optional (`core/vol3_contract.py`).
 ## What it is in the kernel
 
 [`ftrace_mod_maps`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7189)
-is a static list head in `kernel/trace/ftrace.c`. For each loaded module that
-has ftrace records,
-[`allocate_ftrace_mod_map`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7466)
-allocates a
+is a static list head in `kernel/trace/ftrace.c`. When a module frees its init
+text while a tracer is active,
+[`ftrace_free_mem`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7651)
+calls
+[`allocate_ftrace_mod_map`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7466).
+That function allocates a
 [`struct ftrace_mod_map`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7122),
 sets its [`mod`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7125)
 and links its [`list`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7124)
@@ -73,7 +76,7 @@ flowchart TD
     B --> C{exactly one?}
     C -->|yes| D{ring of mod maps?}
     D -->|yes| P[ftrace_mod_maps named]
-    A -->|one unreadable| X[withheld or not recovered]
+    A -->|a walker or BTF member missing| X[withheld or not recovered]
     C -->|0 or 2+| X
     D -->|no| X
 ```
@@ -84,7 +87,7 @@ The [config witness](tty_drivers.md#config-witness) runs first: a kernel whose B
 [`struct ftrace_mod_map`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7122)
 lacks the module-map code, and the name is not applicable. The list head and its users sit in the
 [`CONFIG_MODULES`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7185)
-block of the [`CONFIG_DYNAMIC_FTRACE`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7835)
+block of the [`CONFIG_DYNAMIC_FTRACE`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L1034)
 part of `ftrace.c`. How a body is read and decoded is explained once under
 [Decoding the function that names the object](tty_drivers.md#code-anchored-step).
 
@@ -113,8 +116,9 @@ and keeps the targets both bodies have. Exactly one must remain, or
 `FTRACE_MOD_MAPS_AMBIGUOUS_WARNING` refuses and lists them.
 
 **Why two bodies and pointer width.** One body is not enough. The module docstring records that
-`ftrace_mod_get_kallsym` also walks `ftrace_ops_trampoline_list` (6.8 x86_64) or reads
-per-symbol words (6.1 arm64). The intersection removes what only one body loads, and a load
+`ftrace_mod_get_kallsym` also walks other lists or reads per-symbol words, depending on build and
+architecture. The unit tests model the measured 6.8 x86_64 shape, in which it also loads
+`ftrace_ops_trampoline_list`. The intersection removes what only one body loads, and a load
 narrower than a pointer cannot be `head->next`. The width comes from BTF, so it is never assumed.
 No numeric threshold is involved.
 
@@ -124,10 +128,12 @@ No numeric threshold is involved.
 `0xffffffff83649a10`. `ftrace_mod_get_kallsym` loads 8 bytes from `0xffffffff83649a10` and from
 `0xffffffff83649a40` (the trampoline list). The shared target is `0xffffffff83649a10`.
 
-**Pinned by.** [`test_ftrace_mod_maps.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_ftrace_mod_maps.py#L128):
+**Pinned by.** [`test_ftrace_mod_maps.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_ftrace_mod_maps.py#L119):
+`test_shared_pointer_load_heading_a_ring_is_recovered`,
 `test_trampoline_list_loaded_by_one_walker_only_is_not_a_candidate`,
 `test_a_shared_narrow_load_is_ignored`, `test_two_shared_pointer_loads_are_refused`,
-`test_no_shared_load_is_refused`, `test_either_missing_body_is_refused`.
+`test_no_shared_load_is_refused`, `test_either_missing_body_is_refused`,
+`test_missing_element_btf_is_refused`.
 
 ### The ring of module maps
 
@@ -141,21 +147,24 @@ always sets its [`mod`](https://elixir.bootlin.com/linux/v6.12/source/kernel/tra
 
 **The check** ([`_heads_mod_map_ring`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/ftrace_mod_maps.py#L136)).
 `next` and `prev` read and are non-zero, and `next->prev` is the candidate. `walk_ring_tolerant`
-must close the ring within `_MAX_MOD_MAPS` = 8192 nodes, tolerating at most
-[2](../../reference/thresholds.md#smeared-links-floor) or
-[5 %](../../reference/thresholds.md#smeared-links-fraction) back-pointer mismatches from a live
-capture. Every node except the head must have a non-NULL `mod`. Otherwise
-`FTRACE_MOD_MAPS_NOT_A_RING_WARNING` refuses. An empty list passes: a kernel with no traced
-module holds one.
+must close the ring within [`_MAX_MOD_MAPS`](../../reference/thresholds.md#ftrace-mod-maps-max-ring)
+= 8192 nodes. It tolerates back-pointer mismatches from a live capture: at most the larger of
+[2](../../reference/thresholds.md#smeared-links-floor) and
+[5 %](../../reference/thresholds.md#smeared-links-fraction) of the ring's nodes, and each stray
+`prev` must name a ring member or a detached list head. The `mod` of every node except the head
+must read as a non-NULL kernel pointer. Otherwise `FTRACE_MOD_MAPS_NOT_A_RING_WARNING` refuses.
+An empty list passes: the kernel adds an entry only for a module that frees its init text while
+a tracer is active.
 
-**Why 8192.** A heuristic bound, not calibrated: one entry per loaded module, and the module says
-a machine loads hundreds at most. Too small would refuse a genuine ring on a host with many
+**Why 8192.** A heuristic bound, not calibrated: the list holds at most one entry per loaded
+module, and the module says a machine loads hundreds at most. Too small would refuse a genuine ring on a host with many
 modules; too large only costs reads before an open chain is refused. The `mod` test needs no
 number: an entry exists only for a module.
 
-**Worked example** (illustrative). `0xffffffff83649a10` reads `next = 0xffff888104c2b018`; that
-node's `prev` is the head, its `mod` reads `0xffffffffc0a01000`, and the second node's `next`
-returns to the head. `ftrace_mod_maps` is published under the route `recovery.ftrace_mod_maps`.
+**Worked example** (illustrative). `0xffffffff83649a10` reads `next = 0xffff888104c2b010`, the
+`list` member 16 bytes into a slab object, after the `rcu_head`. That node's `prev` is the head
+and its `mod` reads `0xffffffffc0a01000`. The second node's `mod` reads `0xffffffffc0b3c000`,
+and its `next` returns to the head. `ftrace_mod_maps` is published under the route `recovery.ftrace_mod_maps`.
 
 **Pinned by.** [`test_ftrace_mod_maps.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_ftrace_mod_maps.py#L119):
 the ring and empty-ring cases, `test_broken_back_pointer_is_refused`,
@@ -166,8 +175,9 @@ the ring and empty-ring cases, `test_broken_back_pointer_is_refused`,
 
 Each walk begins by loading `head->next`, so the head is a pointer-width load
 in both bodies. Neither body alone is enough. The module docstring records
-that `ftrace_mod_get_kallsym` also walks `ftrace_ops_trampoline_list` on 6.8
-x86_64, or reads per-symbol words on 6.1 arm64. The intersection removes what
+that `ftrace_mod_get_kallsym` also walks other lists or reads per-symbol words,
+depending on build and architecture. On the measured 6.8 x86_64 shape that the
+tests model, it also loads `ftrace_ops_trampoline_list`. The intersection removes what
 only one body loads, and loads narrower than a pointer are not counted. The
 ring check only corroborates the address the code singled out: an entry
 exists only for a module, so a node with a NULL `mod` is not one.
@@ -177,8 +187,9 @@ exists only for a module, so a node with a NULL `mod` is not one.
 The step runs only when BTF defines `struct ftrace_mod_map`. Without it the
 name is not applicable and nothing is recorded (`config_gate.py`).
 
-- `FTRACE_MOD_MAPS_NO_BODY_WARNING`: one of the two walkers could not be read.
-  This is the outcome under `KALLSYMS=n`, where neither name survives.
+- `FTRACE_MOD_MAPS_NO_BODY_WARNING`: one walker or both could not be read, or
+  the run swept no bodies. This is the outcome under `KALLSYMS=n`, where neither
+  name survives.
 - `FTRACE_MOD_MAPS_NO_BTF_WARNING`: BTF lacks `list_head.prev`,
   `ftrace_mod_map.list` or `ftrace_mod_map.mod`.
 - `FTRACE_MOD_MAPS_AMBIGUOUS_WARNING`: the walkers share zero or several

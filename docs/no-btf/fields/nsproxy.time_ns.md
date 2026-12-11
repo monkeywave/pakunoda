@@ -26,7 +26,7 @@ A pointer to the time namespace the task itself runs in, which shifts what `CLOC
 | Architectures | x86_64, aarch64 and x86_32; the claim is one pointer: 8 bytes on x86_64 and aarch64, 4 on x86_32 |
 | Kernel versions | from 5.6 (rule `since=(5, 6)`); the kernel fills the member only with `CONFIG_TIME_NS` |
 | Tier | ORDINAL, shared with [`nsproxy.time_ns_for_children`](nsproxy.time_ns_for_children.md) |
-| Emitted to the ISF | run metadata only: the claim is recorded under `layout_types.claims`, but no `nsproxy` type is written into the ISF |
+| Emitted to the ISF | run metadata only: the claim is recorded under `layout_types.claims`. The ISF gets at most a name-only, size-0 `nsproxy` stub with no members, written when `task_struct.nsproxy` is emitted ([what reaches the ISF](../index.md#what-reaches-the-isf)) |
 | Pakunoda function | `recovery.layout.anchors.recover_static_anchors` |
 
 ## What it is in the kernel
@@ -59,7 +59,7 @@ One rule covers both members: `AnchorRule("nsproxy", "time_ns", "init_nsproxy", 
 `nsproxy.{time_ns,time_ns_for_children}`.
 
 1. **Check the version.** The rule applies at release 5.6 or later and is skipped on older ones.
-2. **Read the window.** `init_nsproxy` up to the next kallsyms symbol (at most 16 KiB), as masked
+2. **Read the window.** `init_nsproxy` up to the next symbol in the run's symbol table (at most 16 KiB), as masked
    pointer-sized words.
 3. **Count hits.** Words equal to `&init_time_ns`; exactly two are required.
 4. **Assign by declaration order.** `_resolve_counted` sorts the two hits by offset and gives the
@@ -164,9 +164,10 @@ unchanged since 5.6. The initialiser lists `cgroup_ns` before the pair, but offs
 declaration, where `cgroup_ns` comes after it.
 
 **The discriminator, and its limit.** The count separates the pair from every other word of
-`init_nsproxy`. Nothing separates the two members: the init task never unshares its time
-namespace, so both words always hold the same pointer, and only declaration order names them. That
-is what makes this an [ordinal set](../../reference/glossary.md#ordinal-set).
+`init_nsproxy`. Nothing separates the two members. A namespace change builds a new `nsproxy`
+([`create_new_namespaces`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L67))
+and leaves the time words of `init_nsproxy` alone, so both keep the same pointer. Only declaration order
+names them. That is what makes this an [ordinal set](../../reference/glossary.md#ordinal-set).
 
 **Decoys.** No other `nsproxy` member points at `init_time_ns`. A third hit can only come from a
 following object inside an over-long window, and it refuses the pair
@@ -191,6 +192,8 @@ on those pins. On a contradiction it withholds every `ORDINAL` claim of the run,
 `task_struct`, and names each struct once:
 *"nsproxy.{time_ns,time_ns_for_children}: withheld -- declaration order contradicted"*
 ([`ORDINAL_WITHHELD_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L86)).
+The leg then also skips population and leg B, but keeps every `EXACT` pin
+([`leg.py#L387-L389`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L387-L389)).
 See the [order witness](../../reference/glossary.md#order-witness) and
 [the RANDSTRUCT check](../index.md#the-randstruct-check).
 
@@ -207,6 +210,9 @@ give two lines after the witness sentence: one for `task_struct` and
 *"nsproxy.{time_ns,time_ns_for_children}: withheld -- declaration order contradicted"*.
 
 **Pinned by.** [`test_withheld_rules_are_named_per_struct_in_claim_order`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L490).
+The skips: [`test_a_violation_refuses_population_and_withholds_ordinal_claims`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L440)
+and [`test_an_order_violation_skips_the_code_stage`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L692)
+(both shown on `task_struct` pins).
 
 ## Why the answer is unique
 

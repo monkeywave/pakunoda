@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 544" width="800" height="544" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 742" width="800" height="742" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">What an architecture port consists of, and which pipeline stage reads each part</title>
-  <desc id="d">Three columns. Left: the ArchDefinition subclass in arch/&lt;name&gt;.py, holding the seven required abstract members (name, pointer_size, endianness, page_size, the two scan-region lists and kernel_text_vaddr_range), the identity data (elf_machines, uname_machines, kconfig_family, release_flavours) and six optional hook groups, each with its default: address space (mostly declines), image delta and paging (declines), KASLR and link bases (generic resolution, no link bases; the link bases also feed the self-relative kallsyms form), kallsyms, per-CPU and CRC encoding (off), required-symbol aliases (empty) and the instruction decoder (declines). Right: the tables outside the subclass: _PORTS in arch/registry.py, _BANNER_RULES in arch/detection.py, _FAMILIES and _UNMODELLED in arch/kernel_config.py, KNOWN_UNMODELLED_MACHINES in arch/machine.py, the ARCH_ scopes in core/vol3_contract.py, a decode module in arch/, and _STRATEGIES in recovery/hardware_anchors.py. Middle: the pipeline stages each part feeds: the BTF and kallsyms scans, architecture binding, address translation, kallsyms decoding with the per-CPU and kcrctab rules, required symbols and ISF typing, code-anchored recoveries, and the hardware anchor. A dashed band at the bottom lists what is generic and needs no port work: the absolute and base-relative kallsyms address forms, detected from the table itself, the three __ksymtab layouts, the tracepoint layouts (PREL32 first, then absolute) and BTF parsing in the port's byte order.</desc>
+  <desc id="d">Three columns. Left: the ArchDefinition subclass in arch/&lt;name&gt;.py. It holds the seven required abstract members (name, pointer_size, endianness, page_size, btf_scan_regions, kallsyms_scan_regions and kernel_text_vaddr_range), the identity data (elf_machines, image_header_magics, uname_machines, uname_machine_pattern, uname_family, name_aliases, kconfig_family and release_flavours) and the eight optional hook groups, each with its default: formats and gaps (generic), address space (five hooks answer generically and four decline), image delta and paging (declines), KASLR and link bases (generic resolution, no link bases), symbol encodings (off), required symbols (nothing excused), donor selection (no build split) and the instruction decoder (declines). Right: the tables and modules outside the subclass that are keyed by the port: _PORTS in arch/registry.py, _BANNER_RULES in arch/detection.py, _FAMILIES and _UNMODELLED in arch/kernel_config.py, KNOWN_UNMODELLED_MACHINES in arch/machine.py, the optional _ARCH_NAME_RULES in arch/btf_names.py, the ARCH_ scopes in core/vol3_contract.py, _calibrate_direct_map in profile_probe.py, a decode module in arch/, the port's section of the accessor model in vendor/accessor_model.json.gz, and _STRATEGIES in recovery/hardware_anchors.py. Middle: the pipeline stage each part feeds. The required members feed the BTF and kallsyms scans; the identity data, the arch tables and the capability gaps feed architecture binding; the address-space, image-delta and KASLR hooks feed translation; the KASLR link bases and the symbol encodings feed kallsyms decoding with the per-CPU and kcrctab rules; the required-symbol hooks and the contract scopes feed required symbols and ISF typing; the build-flavour hook and the direct-map calibration feed donor-profile selection and its cycle check; the decoder, its module and the accessor model feed the code-anchored recoveries and leg B; and the strategies table feeds the hardware anchor. A dashed band at the bottom lists what is generic and needs no port work: the absolute and base-relative kallsyms address forms, detected from the table itself; the three __ksymtab layouts, of which the longest run of valid entries wins; the tracepoint layouts, PREL32 first and the absolute layout only with an image delta; and BTF parsing in the port's byte order.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -23,124 +23,149 @@
   <!-- column headings -->
   <text x="20" y="24" class="lbl">arch/&lt;name&gt;.py</text>
   <text x="20" y="40" class="small">the ArchDefinition subclass</text>
-  <text x="330" y="24" class="lbl">read by</text>
-  <text x="330" y="40" class="small">pipeline stage</text>
-  <text x="540" y="24" class="lbl">outside the subclass</text>
-  <text x="540" y="40" class="small">tables keyed by the port</text>
+  <text x="350" y="24" class="lbl">read by</text>
+  <text x="350" y="40" class="small">pipeline stage</text>
+  <text x="550" y="24" class="lbl">outside the subclass</text>
+  <text x="550" y="40" class="small">tables keyed by the port</text>
 
   <!-- left: the subclass -->
-  <rect class="frame" x="20" y="52" width="270" height="362"/>
-  <rect class="hit" x="30" y="60" width="250" height="86"/>
+  <rect class="frame" x="20" y="52" width="280" height="436"/>
+  <rect class="hit" x="30" y="60" width="260" height="86"/>
   <text x="38" y="76" class="lbl">required (abstract)</text>
   <text x="38" y="92" class="small">name, pointer_size, endianness,</text>
   <text x="38" y="106" class="small">page_size, btf_scan_regions,</text>
   <text x="38" y="120" class="small">kallsyms_scan_regions,</text>
   <text x="38" y="134" class="small">kernel_text_vaddr_range</text>
 
-  <rect class="sym" x="30" y="154" width="250" height="56"/>
+  <rect class="sym" x="30" y="154" width="260" height="84"/>
   <text x="38" y="170" class="lbl">identity data</text>
-  <text x="38" y="186" class="small">elf_machines, uname_machines,</text>
-  <text x="38" y="200" class="small">kconfig_family, release_flavours</text>
+  <text x="38" y="186" class="small">elf_machines, image_header_magics,</text>
+  <text x="38" y="200" class="small">uname_machines, uname_machine_pattern,</text>
+  <text x="38" y="214" class="small">uname_family, name_aliases,</text>
+  <text x="38" y="228" class="small">kconfig_family, release_flavours</text>
 
-  <rect class="word" x="30" y="220" width="250" height="26"/>
-  <text x="38" y="237">address space</text>
-  <text x="272" y="237" class="small" text-anchor="end">mostly declines</text>
-  <rect class="word" x="30" y="252" width="250" height="26"/>
-  <text x="38" y="269">image delta, paging</text>
-  <text x="272" y="269" class="small" text-anchor="end">declines</text>
-  <rect class="word" x="30" y="284" width="250" height="26"/>
-  <text x="38" y="301">KASLR, link bases</text>
-  <text x="272" y="301" class="small" text-anchor="end">generic; ()</text>
-  <rect class="word" x="30" y="316" width="250" height="26"/>
-  <text x="38" y="333">per-CPU, CRC encoding</text>
-  <text x="272" y="333" class="small" text-anchor="end">off</text>
-  <rect class="word" x="30" y="348" width="250" height="26"/>
-  <text x="38" y="365">required-symbol aliases</text>
-  <text x="272" y="365" class="small" text-anchor="end">empty</text>
-  <rect class="word" x="30" y="380" width="250" height="26"/>
-  <text x="38" y="397">instruction decoder</text>
-  <text x="272" y="397" class="small" text-anchor="end">declines</text>
+  <rect class="word" x="30" y="246" width="260" height="24"/>
+  <text x="38" y="262">formats and gaps</text>
+  <text x="282" y="262" class="small" text-anchor="end">generic</text>
+  <rect class="word" x="30" y="276" width="260" height="24"/>
+  <text x="38" y="292">address space</text>
+  <text x="282" y="292" class="small" text-anchor="end">5 generic, 4 decline</text>
+  <rect class="word" x="30" y="306" width="260" height="24"/>
+  <text x="38" y="322">image delta, paging</text>
+  <text x="282" y="322" class="small" text-anchor="end">declines</text>
+  <rect class="word" x="30" y="336" width="260" height="24"/>
+  <text x="38" y="352">KASLR, link bases</text>
+  <text x="282" y="352" class="small" text-anchor="end">generic; no bases</text>
+  <rect class="word" x="30" y="366" width="260" height="24"/>
+  <text x="38" y="382">symbol encodings</text>
+  <text x="282" y="382" class="small" text-anchor="end">off</text>
+  <rect class="word" x="30" y="396" width="260" height="24"/>
+  <text x="38" y="412">required symbols</text>
+  <text x="282" y="412" class="small" text-anchor="end">nothing excused</text>
+  <rect class="word" x="30" y="426" width="260" height="24"/>
+  <text x="38" y="442">donor selection</text>
+  <text x="282" y="442" class="small" text-anchor="end">no build split</text>
+  <rect class="word" x="30" y="456" width="260" height="24"/>
+  <text x="38" y="472">instruction decoder</text>
+  <text x="282" y="472" class="small" text-anchor="end">declines</text>
 
   <!-- middle: consumers -->
-  <rect class="stage" x="330" y="60" width="160" height="36"/>
-  <text x="338" y="75">BTF, kallsyms</text>
-  <text x="338" y="89" class="small">scans, byte order</text>
-  <rect class="stage" x="330" y="110" width="160" height="36"/>
-  <text x="338" y="125">arch binding</text>
-  <text x="338" y="139" class="small">discovery wave</text>
-  <rect class="stage" x="330" y="160" width="160" height="36"/>
-  <text x="338" y="175">translation</text>
-  <text x="338" y="189" class="small">page walk, de-shift</text>
-  <rect class="stage" x="330" y="210" width="160" height="36"/>
-  <text x="338" y="225">kallsyms decode</text>
-  <text x="338" y="239" class="small">per-CPU, kcrctab</text>
-  <rect class="stage" x="330" y="260" width="160" height="36"/>
-  <text x="338" y="275">required symbols</text>
-  <text x="338" y="289" class="small">ISF typing</text>
-  <rect class="stage" x="330" y="310" width="160" height="36"/>
-  <text x="338" y="325">code-anchored</text>
-  <text x="338" y="339" class="small">recoveries, leg B</text>
-  <rect class="stage" x="330" y="360" width="160" height="36"/>
-  <text x="338" y="375">hardware anchor</text>
-  <text x="338" y="389" class="small">IDT / vector carve</text>
+  <rect class="stage" x="350" y="60" width="150" height="36"/>
+  <text x="358" y="75">BTF, kallsyms</text>
+  <text x="358" y="89" class="small">scans, byte order</text>
+  <rect class="stage" x="350" y="180" width="150" height="36"/>
+  <text x="358" y="195">arch binding</text>
+  <text x="358" y="209" class="small">discovery wave</text>
+  <rect class="stage" x="350" y="276" width="150" height="36"/>
+  <text x="358" y="291">translation</text>
+  <text x="358" y="305" class="small">page walk, de-shift</text>
+  <rect class="stage" x="350" y="330" width="150" height="36"/>
+  <text x="358" y="345">kallsyms decode</text>
+  <text x="358" y="359" class="small">per-CPU, kcrctab</text>
+  <rect class="stage" x="350" y="384" width="150" height="36"/>
+  <text x="358" y="399">required symbols</text>
+  <text x="358" y="413" class="small">ISF typing</text>
+  <rect class="stage" x="350" y="434" width="150" height="36"/>
+  <text x="358" y="449">donor profiles</text>
+  <text x="358" y="463" class="small">choice, cycle check</text>
+  <rect class="stage" x="350" y="484" width="150" height="36"/>
+  <text x="358" y="499">code-anchored</text>
+  <text x="358" y="513" class="small">recoveries, leg B</text>
+  <rect class="stage" x="350" y="534" width="150" height="36"/>
+  <text x="358" y="549">hardware anchor</text>
+  <text x="358" y="563" class="small">IDT / vector carve</text>
 
   <!-- right: tables outside the subclass -->
-  <rect class="sym" x="540" y="60" width="240" height="36"/>
-  <text x="548" y="75">_PORTS</text>
-  <text x="548" y="89" class="small">arch/registry.py</text>
-  <rect class="sym" x="540" y="104" width="240" height="36"/>
-  <text x="548" y="119">_BANNER_RULES</text>
-  <text x="548" y="133" class="small">arch/detection.py</text>
-  <rect class="sym" x="540" y="148" width="240" height="36"/>
-  <text x="548" y="163">_FAMILIES, _UNMODELLED</text>
-  <text x="548" y="177" class="small">arch/kernel_config.py</text>
-  <rect class="sym" x="540" y="192" width="240" height="36"/>
-  <text x="548" y="207">KNOWN_UNMODELLED_MACHINES</text>
-  <text x="548" y="221" class="small">arch/machine.py</text>
-  <rect class="sym" x="540" y="260" width="240" height="36"/>
-  <text x="548" y="275">ARCH_* scopes</text>
-  <text x="548" y="289" class="small">core/vol3_contract.py</text>
-  <rect class="sym" x="540" y="310" width="240" height="36"/>
-  <text x="548" y="325">decode_&lt;name&gt;.py</text>
-  <text x="548" y="339" class="small">arch/ (pure decoder module)</text>
-  <rect class="sym" x="540" y="360" width="240" height="36"/>
-  <text x="548" y="375">_STRATEGIES</text>
-  <text x="548" y="389" class="small">recovery/hardware_anchors.py</text>
+  <rect class="sym" x="550" y="96" width="230" height="36"/>
+  <text x="558" y="111">_PORTS</text>
+  <text x="558" y="125" class="small">arch/registry.py</text>
+  <rect class="sym" x="550" y="138" width="230" height="36"/>
+  <text x="558" y="153">_BANNER_RULES</text>
+  <text x="558" y="167" class="small">arch/detection.py</text>
+  <rect class="sym" x="550" y="180" width="230" height="36"/>
+  <text x="558" y="195">_FAMILIES, _UNMODELLED</text>
+  <text x="558" y="209" class="small">arch/kernel_config.py</text>
+  <rect class="sym" x="550" y="222" width="230" height="36"/>
+  <text x="558" y="237">KNOWN_UNMODELLED_MACHINES</text>
+  <text x="558" y="251" class="small">arch/machine.py</text>
+  <rect class="sym" x="550" y="264" width="230" height="36"/>
+  <text x="558" y="279">_ARCH_NAME_RULES</text>
+  <text x="558" y="293" class="small">arch/btf_names.py (optional)</text>
+  <rect class="sym" x="550" y="380" width="230" height="36"/>
+  <text x="558" y="395">ARCH_* scopes</text>
+  <text x="558" y="409" class="small">core/vol3_contract.py</text>
+  <rect class="sym" x="550" y="428" width="230" height="36"/>
+  <text x="558" y="443">_calibrate_direct_map</text>
+  <text x="558" y="457" class="small">profile_probe.py</text>
+  <rect class="sym" x="550" y="476" width="230" height="36"/>
+  <text x="558" y="491">decode_&lt;name&gt;.py</text>
+  <text x="558" y="505" class="small">arch/ (pure decoder module)</text>
+  <rect class="sym" x="550" y="524" width="230" height="36"/>
+  <text x="558" y="539">accessor model section</text>
+  <text x="558" y="553" class="small">vendor/accessor_model.json.gz</text>
+  <rect class="sym" x="550" y="572" width="230" height="36"/>
+  <text x="558" y="587">_STRATEGIES</text>
+  <text x="558" y="601" class="small">recovery/hardware_anchors.py</text>
 
   <!-- left to middle -->
-  <path class="ln" d="M280,103 L328,80" marker-end="url(#a)"/>
-  <path class="ln" d="M280,182 L328,134" marker-end="url(#a)"/>
-  <path class="ln" d="M280,233 L328,180" marker-end="url(#a)"/>
-  <path class="ln" d="M280,265 L328,184" marker-end="url(#a)"/>
-  <path class="ln" d="M280,297 L328,188" marker-end="url(#a)"/>
-  <path class="ln" d="M280,297 L328,232" marker-end="url(#a)"/>
-  <path class="ln" d="M280,329 L328,236" marker-end="url(#a)"/>
-  <path class="ln" d="M280,361 L328,282" marker-end="url(#a)"/>
-  <path class="ln" d="M280,393 L328,334" marker-end="url(#a)"/>
+  <path class="ln" d="M290,103 L348,78" marker-end="url(#a)"/>
+  <path class="ln" d="M290,196 L348,192" marker-end="url(#a)"/>
+  <path class="ln" d="M290,258 L348,206" marker-end="url(#a)"/>
+  <path class="ln" d="M290,288 L348,286" marker-end="url(#a)"/>
+  <path class="ln" d="M290,318 L348,294" marker-end="url(#a)"/>
+  <path class="ln" d="M290,348 L348,302" marker-end="url(#a)"/>
+  <path class="ln" d="M290,348 L348,342" marker-end="url(#a)"/>
+  <path class="ln" d="M290,378 L348,354" marker-end="url(#a)"/>
+  <path class="ln" d="M290,408 L348,402" marker-end="url(#a)"/>
+  <path class="ln" d="M290,438 L348,452" marker-end="url(#a)"/>
+  <path class="ln" d="M290,468 L348,502" marker-end="url(#a)"/>
 
   <!-- right to middle -->
-  <path class="ln" d="M540,78 L492,122" marker-end="url(#a)"/>
-  <path class="ln" d="M540,122 L492,126" marker-end="url(#a)"/>
-  <path class="ln" d="M540,166 L492,130" marker-end="url(#a)"/>
-  <path class="ln" d="M540,210 L492,134" marker-end="url(#a)"/>
-  <path class="ln" d="M540,278 L492,278" marker-end="url(#a)"/>
-  <path class="ln" d="M540,328 L492,328" marker-end="url(#a)"/>
-  <path class="ln" d="M540,378 L492,378" marker-end="url(#a)"/>
+  <path class="ln" d="M550,114 L502,186" marker-end="url(#a)"/>
+  <path class="ln" d="M550,156 L502,192" marker-end="url(#a)"/>
+  <path class="ln" d="M550,198 L502,198" marker-end="url(#a)"/>
+  <path class="ln" d="M550,240 L502,204" marker-end="url(#a)"/>
+  <path class="ln" d="M550,282 L502,210" marker-end="url(#a)"/>
+  <path class="ln" d="M550,398 L502,402" marker-end="url(#a)"/>
+  <path class="ln" d="M550,446 L502,452" marker-end="url(#a)"/>
+  <path class="ln" d="M550,494 L502,498" marker-end="url(#a)"/>
+  <path class="ln" d="M550,542 L502,508" marker-end="url(#a)"/>
+  <path class="ln" d="M550,590 L502,556" marker-end="url(#a)"/>
 
   <!-- generic band -->
-  <rect class="none" x="20" y="428" width="760" height="78"/>
-  <text x="32" y="446" class="lbl">generic: no port work</text>
-  <text x="32" y="464" class="small">kallsyms absolute and base-relative forms: detected from the table itself</text>
-  <text x="32" y="480" class="small">__ksymtab layouts abs64, prel32_v2, prel32_v3: the longest run of valid entries wins</text>
-  <text x="32" y="496" class="small">tracepoint layouts: PREL32 first, then absolute; BTF parsing: in the port's byte order</text>
+  <rect class="none" x="20" y="624" width="760" height="78"/>
+  <text x="32" y="642" class="lbl">generic: no port work</text>
+  <text x="32" y="660" class="small">kallsyms absolute and base-relative forms: detected from the table itself</text>
+  <text x="32" y="676" class="small">__ksymtab layouts abs64, prel32_v2, prel32_v3: the longest run of valid entries wins</text>
+  <text x="32" y="692" class="small">tracepoint layouts: PREL32 first, absolute only with an image delta; BTF parsed in the port's byte order</text>
 
   <!-- legend -->
-  <rect class="hit" x="20" y="518" width="14" height="12"/>
-  <text x="40" y="528" class="small">required</text>
-  <rect class="sym" x="110" y="518" width="14" height="12"/>
-  <text x="130" y="528" class="small">declared data, tables</text>
-  <rect class="word" x="290" y="518" width="14" height="12"/>
-  <text x="310" y="528" class="small">optional hook group (default)</text>
-  <rect class="stage" x="510" y="518" width="14" height="12"/>
-  <text x="530" y="528" class="small">pipeline stage</text>
+  <rect class="hit" x="20" y="716" width="14" height="12"/>
+  <text x="40" y="726" class="small">required</text>
+  <rect class="sym" x="110" y="716" width="14" height="12"/>
+  <text x="130" y="726" class="small">declared data, tables</text>
+  <rect class="word" x="290" y="716" width="14" height="12"/>
+  <text x="310" y="726" class="small">optional hook group (default)</text>
+  <rect class="stage" x="510" y="716" width="14" height="12"/>
+  <text x="530" y="726" class="small">pipeline stage</text>
 </svg>

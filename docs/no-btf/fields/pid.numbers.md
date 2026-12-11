@@ -57,7 +57,7 @@ kind `symbol`, expect 1, one inner word, no version window
 ([anchor rules](../reference/anchor-rules.md)). The
 [leg A page](../leg-a-anchors.md#counting) explains `inner_words`.
 
-1. `_scan_window` reads `init_struct_pid` from its base to the next kallsyms symbol, capped at
+1. `_scan_window` reads `init_struct_pid` from its base to the next symbol in the run's symbol table, capped at
    `WINDOW_CAP` (16 KiB), and masks every pointer-sized word with `arch.mask_pointer`.
 2. `_symbol_hits` collects every word equal to the address of `init_pid_ns`.
 3. Exactly one hit is required. `_claim` moves it back by `inner_words` pointer-sized words, so
@@ -80,7 +80,7 @@ flowchart LR
     D -->|0 or 2+| X
 ```
 
-[Leg B](../leg-b-code-offsets.md) cannot claim `pid.numbers` on its own: the accessor model names
+[Leg B](../leg-b-code-offsets.md) cannot claim `pid.numbers`: the accessor model names
 it in 1 x86_64 function and no aarch64 function
 ([accessor members](../reference/accessor-members.md)), and leg B needs two independent
 functions. A lone vote is a refusal, never a claim.
@@ -106,7 +106,7 @@ Unlike `init_cred`, this instance has one source: the run's symbol table. The le
 ([`anchors.py#L207-L212`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L207-L212)).
 The member is the array [`numbers`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/pid.h#L68)
 of [`struct upid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/pid.h#L50), a
-flexible array since 6.6 and `numbers[1]` before
+flexible array since 6.5 and `numbers[1]` before
 ([`numbers`](https://elixir.bootlin.com/linux/v6.1/source/include/linux/pid.h#L70)). It arrived with
 PID namespaces in 2.6.24 ([`numbers`](https://elixir.bootlin.com/linux/v2.6.24/source/include/linux/pid.h#L64));
 2.6.23 kept a single `int nr` in `struct pid` instead
@@ -128,7 +128,8 @@ initialiser writes into the array, and the window cap is the leg's shared bound.
 
 **Pinned by.** [`test_missing_instance_is_a_named_refusal`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L333)
 (shown on `init_cred`; every instance takes the same path) and
-[`test_missing_target_refuses_rather_than_pins`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L253).
+[`test_missing_target_refuses_rather_than_pins`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L253)
+(the unnamed refusal, shown on `task_struct.sched_class`).
 
 ### One word equals `&init_pid_ns`, one word in
 

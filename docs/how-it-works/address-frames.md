@@ -1,8 +1,8 @@
 # Address frames
 
 Every number Pakunoda handles is an address in one of three frames. Mixing them
-up is the most common way to read the wrong bytes, so the code and these docs
-always say which frame a number is in.
+up is the most common way to read the wrong bytes. For this reason, the code and
+these docs always say which frame a number is in.
 
 | Frame | Means | Who defines it |
 |---|---|---|
@@ -10,12 +10,13 @@ always say which frame a number is in.
 | **Physical address** | Position in the machine's RAM | The hardware memory map |
 | **Kernel virtual address** | The address kernel code uses | The kernel's page tables |
 
-![File offsets map to physical addresses through the container; physical addresses map to kernel virtual addresses through the direct map or the kernel image mapping](../assets/diagrams/address-frames.svg)
+![File offsets map to physical addresses through the container; physical addresses map to kernel virtual addresses through the direct map or the kernel image mapping; vmalloc and module space need a page-table walk](../assets/diagrams/address-frames.svg)
 
-The diagram shows a LiME file with two segments. Each segment header places
-its data in physical memory, so a hole in RAM costs no file space. Physical
-memory then appears twice in kernel space: once in the direct map, which covers
-all of RAM, and once more for the kernel image, which has a mapping of its own.
+The diagram shows a [LiME](../reference/glossary.md#lime) file with two segments. Each
+segment header places its data in physical memory, so a hole in RAM costs no file space.
+Physical memory then appears twice in kernel space. It appears once in the
+[direct map](../reference/glossary.md#direct-map), which on a 64-bit kernel covers all of RAM.
+It appears once more for the kernel image, which has a mapping of its own.
 
 ## From file offset to physical address
 
@@ -37,11 +38,11 @@ the file offset. The protocol has three questions:
 
 Format detection looks at the path first, then at the magic bytes, and falls
 back to raw. The order is fixed
-([`_detect_format`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/memory_dump.py#L944)):
-a `.vmem` with a `.vmss` or `.vmsn` beside it
-([`format_from_path`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/memory_dump.py#L756)),
-then the LiME magic in the first four bytes (`EMiL` on disk, read as the little-endian
-value `0x4C694D45`), then `\x7fELF`, then raw
+([`_detect_format`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/memory_dump.py#L944)).
+A `.vmem` with a `.vmss` or `.vmsn` beside it comes first
+([`format_from_path`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/memory_dump.py#L756)).
+The LiME magic in the first four bytes (`EMiL` on disk, read as the little-endian
+value `0x4C694D45`) comes next, then `\x7fELF`, then raw
 ([`detect_format`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/memory_dump.py#L775)).
 A format passed explicitly, `MemoryDump(path, fmt)`, skips detection altogether
 ([`__enter__`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/memory_dump.py#L901)).
@@ -55,8 +56,9 @@ config:
   themeVariables: {fontSize: 13px}
 ---
 flowchart TD
-    P{.vmem, checkpoint?} -->|yes| V[VMware vmem]
-    P -->|no| M(read magic bytes)
+    P{.vmem, checkpoint?} -->|"yes, with a split"| V[VMware vmem]
+    P -->|"no, or no split"| M{magic bytes?}
+    P -->|unparsable| X[error, no raw fallback]
     M -->|LiME magic| L[LiME]
     M -->|ELF magic| E[ELF core]
     M -->|anything else| R[raw]
@@ -64,32 +66,33 @@ flowchart TD
 
 ### Raw
 
-A raw image is RAM byte for byte: file offset equals physical address. A file
+Pakunoda reads a raw image as RAM byte for byte: file offset equals physical address. A file
 the detector does not recognise is also treated as raw.
 
 `RawFormat` is a single segment from physical 0 to the file size
 ([`RawFormat`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/memory_dump.py#L312)).
 Every byte in it is read as memory, zero runs included. Pakunoda gives zero bytes no
-special meaning and has no notion of padding, so a hole that an acquisition tool filled
-with zeros reads exactly like RAM that held zeros. Only an address at or past the end of
+special meaning and has no notion of padding. A hole that an acquisition tool filled
+with zeros therefore reads exactly like RAM that held zeros. Only an address at or past the end of
 the file is out of range.
 
 The segmented formats behave differently at a gap. A physical address that falls between
 two LiME or ELF segments is not in the file, and nothing is zero-filled in its place. A
 read that starts there raises `OutOfBoundsError` (*"Physical address … is not mapped in
-this dump"*), and a read that starts inside a segment and runs past its end raises
+this dump"*). A read that starts inside a segment and runs past its end also raises
 `OutOfBoundsError` (*"… leaves the physical range …"*)
 ([`MemoryDump.read`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/memory_dump.py#L1095),
 [`_unmapped`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/memory_dump.py#L992),
 [`_span_refusal`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/memory_dump.py#L1078)).
+
 Two segments that touch in physical space are read across the seam, without the header
 between them. `read_chunk` also crosses such a seam, but at a gap or the end of the file it
 returns a short answer instead of raising. It still raises for a start that is not mapped.
-Callers that can live without the bytes use
+Callers that can work without the bytes use
 [`read_or_empty`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/translate.py#L730),
 which turns any failed read into `b""`.
 
-![Raw: the whole file is one segment and a zero run reads back as zeros at the same physical address. LiME: two segments behind headers with a physical gap between them; a read in the gap or across a segment end raises OutOfBoundsError](../assets/diagrams/address-frames-raw-vs-segments.svg)
+![Raw: the whole file is one segment and a zero run reads back as zeros at the same physical address. LiME: two segments behind headers with a physical gap between them; a read that starts in the gap, or runs from segment A into it, raises OutOfBoundsError, and read_chunk returns the bytes up to the end of A](../assets/diagrams/address-frames-raw-vs-segments.svg)
 
 Pinned by [`TestRawFormat`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/core/test_memory_dump.py#L178),
 [`TestDetectFormat`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/core/test_memory_dump.py#L444),
@@ -117,54 +120,75 @@ and logs a warning, so a scan never "completes" over memory it never read.
 
 ### ELF core
 
-An ELF core describes memory with `PT_LOAD` program headers. Each carries a
+An [ELF core](../reference/glossary.md#elf-core) describes memory with `PT_LOAD` program
+headers. Each carries a
 file offset, a size, a virtual address
 ([`p_vaddr`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/elf.h#L264))
 and a physical address
 ([`p_paddr`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/elf.h#L265)).
 Cores written by kexec or makedumpfile fill in `p_paddr`, and the adapter
-trusts it. The adapter reads both 32-bit and 64-bit ELF classes and either byte
-order.
+trusts it. The adapter reads both 32-bit and 64-bit ELF classes and either
+[byte order](../reference/glossary.md#byte-order).
 
-`/proc/kcore` is different on older kernels. It describes the kernel's
-*virtual* space and leaves every
-[`p_paddr`](https://elixir.bootlin.com/linux/v4.6/source/fs/proc/kcore.c#L376)
-at zero. Current kernels fill
-[`p_paddr`](https://elixir.bootlin.com/linux/v6.12/source/fs/proc/kcore.c#L405)
-for RAM segments. Trusting a zero `p_paddr` would map every segment onto
-physical 0, where the first one would win every read.
+`/proc/kcore` describes the kernel's *virtual* space. Before v4.11 it leaves every
+[`p_paddr`](https://elixir.bootlin.com/linux/v4.10/source/fs/proc/kcore.c#L376)
+at zero. Trusting a zero `p_paddr` maps every segment onto physical 0, where the first one
+wins every read. From v4.11 the kernel fills
+[`p_paddr`](https://elixir.bootlin.com/linux/v6.12/source/fs/proc/kcore.c#L405-L409)
+for RAM and kernel-text segments, and writes `-1` for every other segment
+([`p_paddr`](https://elixir.bootlin.com/linux/v4.11/source/fs/proc/kcore.c#L377-L380) at v4.11).
+The adapter uses such `p_paddr` values as given, so it also reports the `-1` segments as
+physical memory.
 
-So when no segment has a physical address but all have a virtual one,
-`ELFCoreFormat` anchors the core on the **lowest `p_vaddr`**. On every Linux
-port that is the base of the direct map, so subtracting it turns direct-map
-virtual addresses back into offsets from the start of RAM. The anchor is read
-from the file, not from an architecture table. Only the segments contiguous
-with the anchor are reported as RAM. Others, such as a vmalloc or module
-segment, stay readable through `readable_ranges` but are not claimed to be RAM,
-because their derived physical addresses are an artefact of the anchoring. The
+When no segment has a physical address but all have a virtual one,
+`ELFCoreFormat` anchors the core on the **lowest `p_vaddr`**. It takes that address as the base
+of the direct map, so that subtracting it turns direct-map virtual addresses back into physical
+addresses. The anchor is read from the file, not from an architecture table.
+
+Only the segments contiguous with the anchor are reported as RAM. Others, such as a vmalloc
+or module segment, stay readable through `readable_ranges`. The adapter does not claim that
+they are RAM, because their derived physical addresses are an artefact of the anchoring. The
 adapter logs a warning naming the anchor whenever it does this.
+
+The assumption holds when kcore maps low memory as one segment from
+[`__va`](https://elixir.bootlin.com/linux/v4.10/source/fs/proc/kcore.c#L152)`(0)`, as a kernel
+built with `CONFIG_HIGHMEM` does. It fails in two cases.
+
+Without `CONFIG_HIGHMEM`, kcore lists each System RAM range as its own segment from v2.6.32
+([`walk_system_ram_range`](https://elixir.bootlin.com/linux/v2.6.32/source/fs/proc/kcore.c#L257)).
+From v2.6.34, x86 never counts page 0 or the BIOS area from 640 KiB to 1 MiB as RAM
+([`trim_bios_range`](https://elixir.bootlin.com/linux/v4.10/source/arch/x86/kernel/setup.c#L746)).
+So on x86_64 the anchor lies above the base of the direct map. In addition, the first gap
+between RAM ranges ends the run of segments that count as RAM. On arm64 before v4.11, vmalloc
+space ends below the direct map
+([`VMALLOC_END`](https://elixir.bootlin.com/linux/v4.10/source/arch/arm64/include/asm/pgtable.h#L34)),
+so the anchor lands in module or vmalloc space.
 
 ### VMware vmem
 
-A VMware `.vmem` has no header. It is guest RAM with the holes left out: on a
-guest with more than about 3 GiB, RAM is split around the PCI hole below 4 GiB,
-and the pieces are stored back to back. File offset therefore stops being
-physical address at the first split. Where the pieces go is recorded only in
+A VMware `.vmem` has no header. It is guest RAM with the holes left out. On a
+guest with more than about 3 GiB, RAM is split around the PCI hole below 4 GiB.
+VMware stores the pieces back to back. File offset therefore stops being
+physical address at the first split.
+
+Where the pieces go is recorded only in
 the sibling `.vmsn` or `.vmss` checkpoint. `core/vmware_format.py` reads that
 region table, and `VMwareFormat` turns each region into one segment.
 
-Without a checkpoint beside it, a `.vmem` is read as raw. A checkpoint that
-records no split also gives raw, because such a `.vmem` is flat. A checkpoint that
+Without a checkpoint beside it, a `.vmem` goes to the magic-byte sniff. It has no LiME or
+ELF magic, so it is read as raw. A checkpoint that records no split leads to the same sniff and
+to raw, because such a `.vmem` is flat. A checkpoint that
 cannot be parsed is an error rather than a silent fallback to raw, because raw
-would mistranslate every address above the split.
+mistranslates every address above the split.
 
 ## From physical address to kernel virtual address
 
 The kernel maps physical memory into its address space in more than one way.
 `VirtualTranslator` in
 [`core/translate.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/translate.py)
-classifies each kernel virtual address into one of three regimes (`MapRegime`)
-and translates it with that regime's rule.
+classifies each kernel virtual address into one of three
+[map regimes](../reference/glossary.md#map-regime) (`MapRegime`) and translates it with that
+regime's rule.
 
 | Regime | Covers | Rule |
 |---|---|---|
@@ -172,8 +196,9 @@ and translates it with that regime's rule.
 | `IMAGE` | The statically linked kernel image | `phys = va - image_delta` |
 | `VMALLOC` | vmalloc, modules, anything non-linear | No formula. Only a page-table walk answers. |
 
-The window boundaries come from the `ArchDefinition` or from what the vmcoreinfo
-note publishes, not from architecture names in the code. A field the run does not
+The window boundaries come from the `ArchDefinition` or from what the
+[vmcoreinfo](../reference/glossary.md#vmcoreinfo) note publishes, not from architecture names
+in the code. A field the run does not
 know is `None`. The regime that needs it declines unless a verified walk answers,
 and it never borrows another regime's constant.
 
@@ -199,11 +224,13 @@ each step.
 ### The direct map
 
 The direct map (also called the linear map) shows all physical memory at a
-fixed offset.
+fixed offset on a 64-bit kernel. On [x86-32](../reference/glossary.md#x86-32) it shows only
+low memory, up to
+[`MAXMEM`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/pgtable_32_areas.h#L51).
 
 - **x86-64.** It starts at
   [`__PAGE_OFFSET_BASE_L4`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/page_64_types.h#L42)
-  (`0xffff888000000000`) with 4-level paging, or
+  (`0xffff888000000000`; `0xffff880000000000` before v4.20) with 4-level paging, or
   [`__PAGE_OFFSET_BASE_L5`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/page_64_types.h#L41)
   with 5-level paging. With a dynamic memory layout the base is the variable
   [`page_offset_base`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/page_64_types.h#L45),
@@ -231,32 +258,38 @@ prefers the walk over the default. See [Page tables](page-tables.md).
 The kernel's code and static data are mapped a second time, at the link
 address of the image.
 
-- **x86-64.** The image lives at
+- **x86-64.** The image mapping starts at
   [`__START_KERNEL_map`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/page_64_types.h#L50)
-  (`0xffffffff80000000`) plus the KASLR slide. The kernel converts a symbol
+  (`0xffffffff80000000`). The image itself is linked at
+  [`__START_KERNEL`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/page_types.h#L39),
+  `0xffffffff81000000` by default, and runs there plus the [KASLR](../reference/glossary.md#kaslr)
+  [slide](../reference/glossary.md#slide). The kernel converts a symbol
   address with
   [`__phys_addr_symbol`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/page_64.h#L37-L38):
   subtract `__START_KERNEL_map`, add `phys_base`. One function,
   [`__phys_addr_nodebug`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/page_64.h#L22),
   handles both mappings by testing which side of `__START_KERNEL_map` the
   address is on.
-- **AArch64.** The image starts at
+- **AArch64.** From v4.6 the image starts at
   [`KIMAGE_VADDR`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/memory.h#L46),
   just above module space, and the kernel converts with
   [`__kimg_to_phys`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/memory.h#L336):
   subtract
   [`kimage_voffset`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/memory.h#L243).
+  Before v4.6 the image sits inside the linear map, as on x86-32
+  ([`PAGE_OFFSET`](https://elixir.bootlin.com/linux/v4.5/source/arch/arm64/include/asm/memory.h#L42)).
 - **x86-32.** There is no separate image mapping:
   [`__START_KERNEL_map`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/page_32_types.h#L20)
-  is defined as `__PAGE_OFFSET`, so the image delta is the build's
-  `PAGE_OFFSET`.
+  is defined as `__PAGE_OFFSET`, so the [image delta](../reference/glossary.md#image-delta) is
+  the build's `PAGE_OFFSET`.
 
 Pakunoda calls the difference between an image virtual address and its
 physical address the *image delta*. On AArch64 the vmcoreinfo note publishes it
 as `kimage_voffset`. On x86-64 it is `__START_KERNEL_map - phys_base`.
 
 The note's delta is one candidate. The run also holds the `__ksymtab` carve's delta, a fixed
-build-time delta on x86-32 and the delta the settled banner implies. It tries them
+build-time delta on x86-32 and the delta the settled
+[banner](../reference/glossary.md#banner-linux-banner) implies. It tries them
 carve first and keeps the first that places a running `init_task`
 ([`_image_delta_candidates`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/kaslr.py#L310)).
 If none does, a sweep infers the delta from `init_task`'s self-referential
@@ -273,15 +306,16 @@ page. No formula reaches them. The translator recognises the region and
 returns `None` unless a page-table walker is attached. The exception is module
 memory inside a derived image window, which is classified as image memory; see
 [The image window, tested second](#the-image-window-tested-second). A plausible-looking
-wrong address is worse than none: a reader that gets `None` knows it cannot
+wrong address is worse than none. A reader that gets `None` knows it cannot
 reach the object, while a reader that gets a number believes it.
 
 ## Details
 
 The chart in [From physical address to kernel virtual address](#from-physical-address-to-kernel-virtual-address)
-classifies one address. The four steps below follow it, the fifth says whether the answer is
-ever compared with a second translation, and the rest say how the answer is moved
-between frames on the way into the ISF. Each step names what is read, the exact check,
+classifies one address. The four steps below follow it. The fifth says whether Pakunoda ever
+compares the answer with a second translation. The rest say how Pakunoda moves the answer
+between frames on the way into the [ISF](../reference/glossary.md#isf). Each step names what
+is read, the exact check,
 where every bound comes from, and which test pins it. The constants link to their rows in
 [Thresholds](../reference/thresholds.md).
 
@@ -294,7 +328,7 @@ Three words recur, and the code uses each in one sense only:
   the symbol. It differs from the link frame by the [slide](../reference/glossary.md#slide).
 - A **physical address** is a position in RAM. A live image address becomes one by
   subtracting the [image delta](../reference/glossary.md#image-delta). The slide and the
-  image delta are different numbers: the slide moves virtual addresses only, while the
+  image delta are different numbers. The slide moves virtual addresses only, while the
   delta also absorbs where the image was loaded in RAM.
 
 ### Masking and the kernel-address test
@@ -308,11 +342,11 @@ address that is not a kernel address has no regime, and `translate` returns `Non
 ([`mask_pointer`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/aarch64.py#L729)).
 
 **Why this value.** `CONFIG_KASAN_SW_TAGS` and MTE store a tag in the top byte, which the
-CPU's Top Byte Ignore skips, so a tagged and an untagged pointer name the same memory.
-Comparing a tagged pointer with a window would reject a valid address.
+CPU's Top Byte Ignore skips. As a result, a tagged and an untagged pointer name the same
+memory. Comparing a tagged pointer with a window rejects a valid address.
 
 **Worked example** (illustrative). On arm64, `0x3fff000001234568` masks to
-`0xffff000001234568`, which then lies in the 48-bit linear window
+`0xffff000001234568`, which then lies in the 48-bit linear window of a v5.4 or later kernel,
 `0xffff000000000000`–`0xffff7fffffffffff`.
 
 **Pinned by.** [`TestTaggedPointers`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/core/test_translate.py#L503)
@@ -326,14 +360,14 @@ window for the run's address width, settled once when the translator is built.
 **The check.** `linear[0] <= va <= linear[1]` gives `LINEAR`
 ([`translate.py#L521`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/translate.py#L521)).
 `translate` then computes `(va − linear_map_base) + phys_offset`, unless a verified walker
-is attached and the base is unproven: then the walk answers first, and the arithmetic is
-used only when the walk declines
+is attached and the base is unproven. In that case the walk answers first, and `translate`
+uses the arithmetic only when the walk declines
 ([`_walked_unless_proven`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/translate.py#L491)).
 `for_dump` always marks the base unproven, because it is the link-time default.
 
 | Architecture | Window | Base the arithmetic uses |
 |---|---|---|
-| x86_64, 4-level | `0xffff880000000000`–`0xffffc87fffffffff` | `0xffff888000000000`; `RANDOMIZE_MEMORY` moves it per boot |
+| x86_64, 4-level | `0xffff880000000000`–`0xffffc87fffffffff` | `0xffff888000000000`, the v4.20 default, for every release; `RANDOMIZE_MEMORY` moves it per boot |
 | x86_64, LA57 | `0xff11000000000000`–`0xff90ffffffffffff` | none: only a walk answers |
 | arm64, 48 or 39 bits | `PAGE_OFFSET` to `PAGE_END − 1` | `PAGE_OFFSET` |
 | x86_32 | `0xc0000000` up to [`0xcfff0000`](../reference/thresholds.md#x86-32-lowmem-ceiling), exclusive | `PAGE_OFFSET`, `0xc0000000` |
@@ -350,17 +384,24 @@ the base is unproven.
 [`__PAGE_OFFSET_BASE_L4`](https://elixir.bootlin.com/linux/v4.19/source/arch/x86/include/asm/page_64_types.h#L41)
 of kernels before v4.20, so 3.10 kernels are covered
 ([`translate.py#L51`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/translate.py#L51)).
-The LA57 window is `__PAGE_OFFSET_BASE_L5` plus `2**55 − 1`
+The [LA57](../reference/glossary.md#la57) window is `__PAGE_OFFSET_BASE_L5` plus `2**55 − 1`
 ([`translate.py#L57`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/translate.py#L57)).
+That floor is the value from v4.20; up to v4.19 the constant is `0xff10000000000000`
+([`__PAGE_OFFSET_BASE_L5`](https://elixir.bootlin.com/linux/v4.19/source/arch/x86/include/asm/page_64_types.h#L40)),
+below the window.
 LA57 has no default base because every LA57 kernel can randomise it, and arithmetic with a
 wrong base still returns a number that looks right. The x86_32 ceiling is the lowest
 `high_memory` measured across the corpus; above it an address is walked or declined.
+
 Linear goes first because on arm64 the linear map sits below the image and on x86_64 between
-the direct-map floor and the image, so ordering by range serves both.
+the direct-map floor and the image. Ordering by range therefore serves both. The arm64 rows are
+the layout from v5.4. Before v5.4 the linear map is the upper half of kernel space, above the image
+([`PAGE_OFFSET`](https://elixir.bootlin.com/linux/v5.3/source/arch/arm64/include/asm/memory.h#L42)), and Pakunoda does not
+model that layout.
 
 **Worked example** (illustrative). `0xffff888012345678` on a 4-level x86_64 kernel is
 `LINEAR`. With no walker it translates to `0x12345678`. On a kernel whose
-`page_offset_base` was randomised to `0xffff9a0000000000`, that arithmetic would be wrong,
+`page_offset_base` was randomised to `0xffff9a0000000000`, that arithmetic is wrong,
 which is why a verified walk goes first.
 
 **Pinned by.** [`TestTheDefect`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/core/test_translate.py#L132),
@@ -369,17 +410,20 @@ and [`TestUnprovenLinearDefersToTheWalker`](https://github.com/monkeywave/pakuno
 
 ### The image window, tested second
 
-**What is read.** The [kernel-image window](../reference/glossary.md#kernel-image-window):
-measured when the note publishes the arm64 module region, otherwise derived from the
-architecture and moved by a known slide where the port declares a KASLR ceiling
+**What is read.** The [kernel-image window](../reference/glossary.md#kernel-image-window).
+Pakunoda measures it when the note publishes the arm64 module region. Otherwise it derives
+the window from the architecture and moves it by a known slide where the port declares a
+KASLR ceiling
 ([`runtime_kernel_image_va_range`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L731)).
 
 **The check.** `image[0] <= va <= image[1]`, both bounds inclusive, gives `IMAGE`
 ([`translate.py#L525`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/translate.py#L525)).
-`translate` computes `va − image_delta`, but a verified walk goes first when the window was
-derived or the address lies at or above the measured end of the image
+`translate` computes `va − image_delta`. However, a verified walk goes first when the window
+was derived or the address lies at or above the measured end of the image
 ([`translate.py#L559`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/translate.py#L559)).
-A negative result is not an answer. On x86_32 the linear window contains the image window,
+A negative result is not an answer.
+
+On x86_32 the linear window contains the image window,
 so `regime` calls image addresses `LINEAR`. Consumers that need "is this in the image" ask
 `in_image_window` or
 [`in_image_by_walk`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/translate.py#L475)
@@ -399,10 +443,10 @@ does not move. The other architectures' bounds are in the
     Module space starts at
     [`MODULES_VADDR`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/pgtable_64_types.h#L194),
     `__START_KERNEL_map + KERNEL_IMAGE_SIZE`. On a build with a 512 MiB
-    [`KERNEL_IMAGE_SIZE`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/page_64_types.h#L98)
-    that is [`0xffffffffa0000000`](../reference/thresholds.md#x86-64-modules-low), so
-    `0xffffffffa0000000`–`0xffffffffc0000000` is module space there but image space on a
-    1 GiB build. Pakunoda classifies that range as **image first**, in `regime`,
+    [`KERNEL_IMAGE_SIZE`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/page_64_types.h#L98),
+    that address is [`0xffffffffa0000000`](../reference/thresholds.md#x86-64-modules-low). The
+    range `0xffffffffa0000000`–`0xffffffffc0000000` is therefore module space there but image
+    space on a 1 GiB build. Pakunoda classifies that range as **image first**, in `regime`,
     `in_image_window` and the module-list recovery, and none of the three asks a walk.
 
     Two consumers do. `translate` asks a verified walk first for every address in a
@@ -415,22 +459,23 @@ does not move. The other architectures' bounds are in the
     It is wrong on every build with a smaller size. Those are 3.10–3.13, where the size is
     512 MiB unconditionally
     ([`KERNEL_IMAGE_SIZE`](https://elixir.bootlin.com/linux/v3.13/source/arch/x86/include/asm/page_64_types.h#L45)),
-    3.14–4.6 builds whose
+    and 3.14–4.6 builds whose
     [`CONFIG_RANDOMIZE_BASE_MAX_OFFSET`](https://elixir.bootlin.com/linux/v4.6/source/arch/x86/include/asm/page_64_types.h#L53)
-    is below 1 GiB, and kernels built without `CONFIG_RANDOMIZE_BASE`.
+    is below 1 GiB. Kernels built without `CONFIG_RANDOMIZE_BASE` also have a smaller size.
 
-    The release is not evidence of the size: a backported KASLR can give a 3.10 kernel 1 GiB. The kernel states
-    the size as `NUMBER(KERNEL_IMAGE_SIZE)` in vmcoreinfo, but nothing reads it yet
+    The release is not evidence of the size: a backported KASLR can give a 3.10 kernel 1 GiB. From v4.10
+    the kernel states the size as `NUMBER(KERNEL_IMAGE_SIZE)` in vmcoreinfo
+    ([`KERNEL_IMAGE_SIZE`](https://elixir.bootlin.com/linux/v4.10/source/arch/x86/kernel/machine_kexec_64.c#L340)), but nothing reads it yet
     ([`x86_64.py#L79`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_64.py#L79)).
 
-![Three schematic address lines: the x86_64 1 GiB window from __START_KERNEL_map, the arm64 window from KIMAGE_VADDR, and the x86_32 window inside the direct map](../assets/diagrams/kernel-image-window.svg)
+![Three schematic address lines: the x86_64 1 GiB window from __START_KERNEL_map, whose upper half is module space on a 512 MiB build; the arm64 window from KIMAGE_VADDR; and the x86_32 window inside the direct map, below vmalloc](../assets/diagrams/kernel-image-window.svg)
 
 **Worked example** (illustrative). An x86_64 kernel with slide `0x18200000` and
 `phys_base` `0x5c000000` has image delta
 `0xffffffff80000000 − 0x5c000000 = 0xffffffff24000000`. `init_task` links at
 `0xffffffff82a0c140` and runs at `0xffffffff9ac0c140`; its physical address is
-`0xffffffff9ac0c140 − 0xffffffff24000000 = 0x76c0c140`. A module pointer
-`0xffffffffa0123000` is also classified `IMAGE`; with a walker attached the walk decides,
+`0xffffffff9ac0c140 − 0xffffffff24000000 = 0x76c0c140`. The translator also classifies a
+module pointer `0xffffffffa0123000` as `IMAGE`. With a walker attached the walk decides,
 and on a 512 MiB build it maps elsewhere, so `in_image_by_walk` answers no.
 
 **Pinned by.** [`TestInImageByWalk`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_r249_modules_soundness.py#L102),
@@ -440,8 +485,10 @@ and [`TestInferredImageDefersToTheWalker`](https://github.com/monkeywave/pakunod
 
 ### Everything else: vmalloc, walk only
 
-**What is read.** The published vmalloc bounds when the note states them (arm64), and the
-attached walker.
+**What is read.** The published vmalloc bounds when the note states both, and the attached
+walker. Only arm64 notes from v5.18 to v6.8 state both
+([`VMALLOC_START`](https://elixir.bootlin.com/linux/v5.18/source/arch/arm64/kernel/crash_core.c#L25)); from v6.9 the note
+states only [`VMALLOC_END`](https://elixir.bootlin.com/linux/v6.9/source/arch/arm64/kernel/vmcore_info.c#L26).
 
 **The check.** A kernel address in neither window is `VMALLOC`. With published bounds, an
 address outside them has no regime at all
@@ -456,7 +503,7 @@ itself checks nothing. The pipeline hands it only a walker that has passed
 no formula reaches them. The walk's root is `swapper_pg_dir`, which the pipeline recovers
 with the image-and-linear translator, so the walk can only be added afterwards.
 
-![x86_64 four-level page walk from the root through four table levels to the page](../assets/diagrams/page-walk.svg)
+![x86_64 four-level page walk from the root through four table levels to a 4 KiB page, or to a 2 MiB page when the PMD descriptor has the PS bit set](../assets/diagrams/page-walk.svg)
 
 **Pinned by.** [`TestWalkerMakesVmallocAnswerable`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/core/test_translate.py#L661).
 
@@ -468,8 +515,10 @@ established translation before it is used?
 
 **The check.** Not inside
 [`translate`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/translate.py#L534).
-It returns one physical address per virtual address and compares it with nothing. In each
-regime it picks one source. Where the regime's constants are proven it uses the arithmetic.
+It returns one physical address per virtual address and compares it with nothing.
+
+In each regime `translate` picks one source.
+Where the regime's constants are proven it uses the arithmetic.
 Where they are not, [`_walked_unless_proven`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/translate.py#L491)
 asks the verified walker first, and the arithmetic answers only when the walk declines. The
 walked answer replaces the arithmetic one, so a disagreement between the two is never seen
@@ -491,7 +540,7 @@ permission it steps one leaf mapping at a time, otherwise one page. The first pa
 two disagree becomes `image_end`. That comparison decides where walking starts. It accepts or
 rejects no address.
 
-![translate tests the linear window, the image window and vmalloc in order; a proven window uses the arithmetic, an unproven one walks first; the image_end measurement compares walk and arithmetic page by page from init_task](../assets/diagrams/address-frames-translate-order.svg)
+![translate masks the tag bits, returns None for a non-kernel address, then tests the linear window, the image window and vmalloc in order; proven constants use the arithmetic, unproven ones ask an attached walker first, and the two answers are never compared. Below, an arm64 run measures image_end from init_task's page, one leaf mapping at a time, as the first page where the walk and va − image_delta disagree](../assets/diagrams/address-frames-translate-order.svg)
 
 Every other comparison belongs to one recovery route and is described on that route's page:
 
@@ -519,27 +568,30 @@ ways, and the strength of the gate depends on the symbol:
   ([`_corroborate`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/sources.py#L153)),
   each first passing the [residency gate](../reference/glossary.md#residency-gate).
 - [`init_mm`](../no-kallsyms/symbols/init_mm.md#confirming-a-candidate) is confirmed when its
-  `pgd` equals vmcoreinfo's `swapper_pg_dir`, or, without the note, when its `pgd` is the only
-  candidate root a walker [self-test](../reference/glossary.md#self-test) accepts. In both
+  `pgd` equals vmcoreinfo's `swapper_pg_dir`. Without the note, it is confirmed when its `pgd`
+  is the only candidate root a walker [self-test](../reference/glossary.md#self-test) accepts. In both
   cases exactly one candidate with that `pgd` must head its own `mmlist`.
 - [`modules`](../no-kallsyms/symbols/modules.md#confirming-a-nomination) needs a ring proof,
   and the ring walk reaches module space through the walker.
 - A value published through
   [`adopt_static_global`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/sources.py#L187)
-  alone, such as `init_nsproxy`, `init_fs` and `init_cred` read from `init_task`'s pointers or
-  the reconciled `idt_table`, has image residency as its only gate there
+  alone has image residency as its only gate there
   ([`_only_if_image_resident`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/sources.py#L110)).
+  Such values include `init_nsproxy`, `init_fs` and `init_cred` read from `init_task`'s
+  pointers, and the reconciled `idt_table`.
 
-The image delta itself is vetted before it is used to name the `__ksymtab` carve, by reading
-known values back at `init_task` and the release strings. When none of those names is
+Pakunoda vets the image delta itself before it uses the delta to name the `__ksymtab` carve.
+It does so by reading known values back at `init_task` and the release strings. When none of
+those names is
 checkable, the delta is used unvetted; see
 [The vetted carve delta](kaslr.md#the-vetted-carve-delta).
 
-**Why.** A comparison needs two independent answers, and `translate` rarely has both: the walk
-is trusted exactly where the arithmetic is unproven, and the arithmetic is trusted where it is
+**Why.** A comparison needs two independent answers, and `translate` rarely has both. It
+trusts the walk exactly where the arithmetic is unproven, and the arithmetic where it is
 proven. The routes that do compare are the ones whose objects defeat the arithmetic in a
-known way: module memory inside a derived image window, a recycled `__init` page with two
-virtual identities, or a walker whose depth and root are assumptions.
+known way. Two such cases are module memory inside a derived image window and a recycled
+`__init` page with two virtual identities. The third case is a walker whose depth and root are
+assumptions.
 
 **Worked example** (measured on an arm64 6.1 image; the values are the constants of
 [`test_translate_past_image_end.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/core/test_translate_past_image_end.py#L18)).
@@ -547,7 +599,7 @@ The note's module region measures the window, the image delta is `0xffff7ffe3440
 the walk measures `image_end` at `0xffff800009ae0000`. `init_task` at `0xffff800009898c80`
 translates by arithmetic alone to `0x1d5498c80`; no walk is asked. A `bpf_prog` at
 `0xffff800009b4d000` lies above `image_end`, so the walk answers first and returns
-`0x101ce3000`. The arithmetic value `0x1d574d000` would be used only if the walk declined,
+`0x101ce3000`. `translate` uses the arithmetic value `0x1d574d000` only if the walk declines,
 and the two are never compared.
 
 On x86_64 the window is always derived, so every image address is walked first. With the
@@ -563,10 +615,12 @@ and [`TestCorroborate`](https://github.com/monkeywave/pakunoda/blob/main/tests/u
 
 ### Into the ISF: de-shift to the link frame
 
-**What is read.** The kallsyms table in whichever frame it decoded, and the slide.
+**What is read.** The [kallsyms](../reference/glossary.md#kallsyms) table in whichever frame
+it decoded, and the slide.
 
 **The check.** [`deshift_and_report`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/deshift.py#L224)
-asks the architecture for the link base (`resolve_kimage`) and subtracts the slide from
+asks the architecture for the [link base](../reference/glossary.md#link-base)
+(`resolve_kimage`) and subtracts the slide from
 every kernel address
 ([`deshift_va`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L830)),
 wrapping to pointer width and masking. A value that is not a kernel address, such as a
@@ -580,12 +634,13 @@ records three different answers, and keeps them apart:
 | `kallsyms_kaslr_shift` | the slide the de-shift reports: measured for a runtime-frame table, an assumed `0` for a link-frame table, or the note's `KERNELOFFSET` once a link-frame table adopts it; `null` means `resolve_kimage` declined |
 | `kaslr_shift` | the slide the run adopted, from kallsyms, from vmcoreinfo's `KERNELOFFSET` or, on the donor leg, from the donor witnesses |
 
-A table decoded against a link-time base is already in the link frame. Its de-shift
-measures zero, and that zero is an assumption, not a measurement, so the run says
+A table decoded against a link-time base is already in the link frame. Its
+[de-shift](../reference/glossary.md#de-shift) measures zero, and that zero is an assumption,
+not a measurement. The run therefore says
 *"Symbol addresses come from a link-time base, so the reported KASLR shift of 0 is an
 assumption, not a measurement"*
 ([`base_provenance`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/deshift.py#L179)).
-Such a table may adopt the note's `KERNELOFFSET` as its slide, under the gates on the
+Such a table can adopt the note's `KERNELOFFSET` as its slide, under the gates on the
 [vmcoreinfo page](vmcoreinfo.md#gates-each-consumer-adds)
 ([`_external_slide_on_offer`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/deshift.py#L279)).
 Every address carved from memory is de-shifted the same way, so both halves of the table
@@ -600,7 +655,7 @@ Otherwise its Intel stacker measures the displacement from `init_task`
 [`#L176-L184`](https://github.com/volatilityfoundation/volatility3/blob/v2.28.0/volatility3/framework/automagic/linux.py#L176-L184)).
 A table that mixes frames therefore mislocates silently.
 
-![KASLR on x86_64: link-time, runtime and physical addresses of the kernel image](../assets/diagrams/kaslr-slide.svg)
+![KASLR on x86_64: the kernel image at its link-time, runtime and physical addresses, with the slide between the first two and the image delta between the last two; RANDOMIZE_MEMORY separately moves the direct map, which maps all of RAM](../assets/diagrams/kaslr-slide.svg)
 
 **Worked example** (illustrative). kallsyms decodes `init_task` at the live
 `0xffffffff9ac0c140` and `_text` at `0xffffffff99200000`. The x86_64 link base is
@@ -608,12 +663,14 @@ A table that mixes frames therefore mislocates silently.
 `0xffffffff82a0c140`. Its physical address, `0x76c0c140`, never enters the ISF.
 
 **Where the frame shows in Volatility output.** Every symbol goes through the same
-de-shift, `sys_call_table` included: neither `deshift_and_report` nor `deshift_va` exempts any
-symbol, and `_stext` or `_text` is read only to measure the slide. A recovered symbol is
+de-shift, `sys_call_table` included. Neither `deshift_and_report` nor `deshift_va` exempts any
+symbol, and Pakunoda reads `_stext` or `_text` only to measure the slide. A recovered symbol is
 de-shifted on publication
 ([`_adopt_recovered`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/reporting.py#L109)).
 Compared with a profile built from the running kernel's addresses, every symbol therefore
-differs by the slide. The comparison below assumes two things. Volatility measures its offset
+differs by the slide.
+
+The comparison below assumes two things. Volatility measures its offset
 from `init_task`, so each profile gets the offset that fits it, and both profiles name the
 same symbols. A plugin that only reads through a symbol then never shows the difference,
 because Volatility adds its measured offset before it reads.
@@ -634,23 +691,26 @@ handler names are looked up after the same offset is subtracted again
 So the two profiles agree in every column except *Table Address*, which differs by exactly
 the slide.
 
-![check_syscall with a link-frame profile and a running-kernel profile: the Table Address column differs by the slide, while the table read, the handler addresses and the handler names agree](../assets/diagrams/address-frames-syscall-column.svg)
+![check_syscall with a link-frame profile and a running-kernel profile, when Volatility measures each profile's offset from init_task: the Table Address column differs by the slide, while the table read, the handler addresses and the handler names agree](../assets/diagrams/address-frames-syscall-column.svg)
 
 **Pinned by.** [`test_deshift.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/core/test_deshift.py)
 and [`test_live_symbol_frame.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/core/test_live_symbol_frame.py).
 
 ### Per-CPU symbols: a section offset or a link address
 
-**What is read.** Per-CPU variables named by their byte offset into `.data..percpu`, from
-the BTF `DATASEC` or the `__ksymtab` carve, and the symbol table built so far.
+**What is read.** [Per-CPU variables](../reference/glossary.md#per-cpu-variable) named by
+their byte offset into `.data..percpu`, from the [BTF](../reference/glossary.md#btf)
+`DATASEC` or the `__ksymtab` carve, and the symbol table built so far.
 
-**The check.** On x86_64 the section is linked at virtual address zero
+**The check.** On x86_64 SMP kernels up to v6.14 the section is linked at virtual address zero
 ([`PERCPU_VADDR`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/vmlinux.lds.S#L231)),
-so the offset is already what the profile carries. If the table declares a kernel-address
-`__per_cpu_start` there, the run adopts no per-CPU offset at all
+so the offset is already what the profile carries. From v6.15 x86_64 links it inside the image
+([`PERCPU_SECTION`](https://elixir.bootlin.com/linux/v6.15/source/arch/x86/kernel/vmlinux.lds.S#L333)).
+If the table declares a kernel-address `__per_cpu_start` on x86_64, the run adopts no per-CPU
+offset at all
 ([`_percpu_convention`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/percpu.py#L123)).
-Elsewhere the value is
-`__per_cpu_start + offset`, and
+
+Elsewhere the value is `__per_cpu_start + offset`.
 [`establish_percpu_link_base`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/percpu_frame.py#L140)
 settles `__per_cpu_start` from a declared kernel-address `__per_cpu_start` and every per-CPU
 variable already at a kernel address, each implying `VA − offset`. All evidence must name
@@ -679,16 +739,17 @@ and *translate* (to physical). In the frame code the word appears once, in the d
 the frame is used "as `base_provenance` normalised it". That means `base_provenance` reads the
 scan's `base_frame` entry as a string and turns a missing entry into `unknown`
 ([`deshift.py#L191`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/deshift.py#L191)).
+
 Elsewhere "normalise" applies to text or instruction encodings, never to addresses. For
 example, `normalise_banner` decodes a banner,
 drops NUL bytes and trims whitespace before two banners are compared
-([`profile_selector.py#L368`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/profile_selector.py#L368)),
-and a donor candidate's `normalised_release` is its release string with the architecture
-suffix stripped
+([`profile_selector.py#L368`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/profile_selector.py#L368)).
+Similarly, a [donor](../reference/glossary.md#donor) candidate's `normalised_release` is its
+release string with the architecture suffix stripped
 ([`profile_selector.py#L476`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/profile_selector.py#L476)).
 These docs use the word only in those two senses: the frame entry and text.
 
 Types are not normalised either. The ISF generator copies every size and field offset as its
 source states it. Where a name has several definitions, a forward declaration, no name or a
-typedef, a fixed rule adds or picks an entry instead; it never edits a layout
+typedef, a fixed rule adds or picks an entry instead. It never edits a layout
 ([Types are not normalised](isf-output.md#types-are-not-normalised)).

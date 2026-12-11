@@ -92,7 +92,7 @@ Every offset comes from BTF. Two routes run, and both are optional.
    node must also name the IDR as its `array`. Exactly one closed candidate may remain.
 3. **Code route.** Decode `bpf_prog_by_id` and `bpf_prog_get_curr_or_next` when the dump names
    them. Otherwise (`KALLSYMS=n`) decode the exported `bpf_prog_put` and the bodies it reaches by
-   direct calls, at most 3 deep and 32 bodies. Every address the bodies build is a candidate if it
+   direct calls, at most 3 deep and 32 bodies besides the root. Every address the bodies build is a candidate if it
    has the shape and is either empty or closes. `prog_idr_lock`, a bare spinlock, fails the shape.
    If several survive and exactly one is populated, that one wins.
 4. **Decision.** A refusal from either route wins. When both routes answer, they must agree. An
@@ -176,7 +176,9 @@ must be the build's own. The slot count is
 ([`__GFP_BITS_SHIFT`](https://elixir.bootlin.com/linux/v6.1/source/include/linux/gfp_types.h#L259)),
 and on 6.12 it is the number of GFP flag bits
 ([`__GFP_BITS_SHIFT`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/gfp_types.h#L303)), 26 on 6.8 per the module's
-comment. The range 20 to 31 is a heuristic margin around those values, not calibrated: a
+comment. The range 20 to 31
+([`_FREE_MARK_BITS`](../../reference/thresholds.md#prog-idr-free-mark-low-bit)) is a heuristic
+margin around those values, not calibrated: a
 narrower range would miss a future release, and a wider one admits more data words to the
 shape test, which only costs closure checks. `idr_base` is 0 because
 [`IDR_INIT`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/idr.h#L47) passes base 0. A static lock that was never taken
@@ -185,7 +187,7 @@ an internal entry above 4096. The shape matches `map_idr`, `link_idr` and `btf_i
 it never decides on its own. It does reject `prog_idr_lock`, a bare spinlock next to it.
 
 **Worked example** (illustrative). On a 6.1 kernel without lockdep, `xa_flags` reads
-`0x08000004` = 4 + `1 << 27`. A word reading `0x08000005` fails (two low bits set), and a root
+`0x08000004` = 4 + `1 << 27`. A word reading `0x08000005` fails (bit 0 is set as well), and a root
 whose `idr_base` reads 1 fails.
 
 **Pinned by.** The parametrised `test_shape_rejects_locked_unflagged_or_based` and
@@ -193,11 +195,17 @@ whose `idr_base` reads 1 fails.
 
 ### The structural route: shaped slots whose entries close
 
-**What is read.** The [data window](../../reference/glossary.md#data-window), in chunks. The
+**What is read.** The [data window](../../reference/glossary.md#data-window), in chunks of
+[`WINDOW_CHUNK`](../../reference/thresholds.md#window-chunk) (1 MiB), each read one `sizeof(struct idr)`
+further than the step
+([`iter_window_chunks`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/_scan.py#L81)).
+A chunk is read up to its first unreadable page, and the rest of that chunk is not scanned. A
+chunk whose first page does not read is skipped whole. The
 scan looks for the `xa_flags` values as four-byte strings in both byte orders, at 4-aligned
 offsets, and steps back by the offset of `xa_flags` to the candidate's start
-([`_flag_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/prog_idr.py#L365)). A candidate must lie inside the window, be
+([`_flag_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/prog_idr.py#L365)). A candidate must start at or above the window start, be
 pointer-aligned and pass the shape test ([`_shaped_candidates`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/prog_idr.py#L351)).
+
 For each shaped candidate the xarray under `xa_head` is walked
 ([`walk_xarray`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/xarray.py#L205)): from each node, every slot; a node entry
 descends, a leaf entry is recorded with its index, the sum over its path of
@@ -209,9 +217,11 @@ least one entry, and every entry `P` at index `i` has `P->aux->prog == P` and
 `P->aux->id == i` ([`_is_prog_at`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/prog_idr.py#L343)). When `xa_head` is a node,
 that node's `array` must name the candidate
 ([`_node_names_owner`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/prog_idr.py#L336)). The walk refuses the whole candidate
-on an unreadable node or slot, a node seen twice, a node whose `shift` is not a multiple of
-the chunk bits or not the one its depth implies, a node below a leaf level, or more than
-[`_MAX_PROGS`](../../reference/thresholds.md#prog-idr-max-progs) (65,536) entries. At most one
+on an unreadable node or slot, a node seen twice, a node below a leaf level, or more than
+[`_MAX_PROGS`](../../reference/thresholds.md#prog-idr-max-progs) (65,536) entries. It also
+refuses a node whose `shift` is not a multiple of the chunk bits, not below the word width in
+bits, or not the one its depth implies
+([`xarray.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/xarray.py#L166-L195)). At most one
 candidate may close; two or more give `PROG_IDR_AMBIGUOUS_WARNING`.
 
 **Why it works.** [`bpf_prog_alloc_id`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/syscall.c#L2155-L2161) stores the program
@@ -230,14 +240,15 @@ closes. If its `id` read 3, the whole candidate would fail.
 **Pinned by.** `test_structural_route_finds_prog_idr_among_decoys`, `test_two_closing_idrs_are_refused`,
 `test_wrong_aux_id_fails_closure` and `test_node_array_not_naming_the_idr_fails_validation` in
 [`test_prog_idr.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_prog_idr.py#L173); the walk's refusals in
-[`test_xarray.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_xarray.py#L111).
+[`test_xarray.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_xarray.py#L148).
 
 ### The code route: anchors, or the walk from `bpf_prog_put`
 
 **What is read.** Whole function bodies, swept past early returns
 ([`swept_bodies.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/swept_bodies.py#L1)): a body is read through
 `ArchDefinition.sweep_data_references`, bounded by the next known text symbol where one is
-known and by the decoder's own end detection otherwise. A plain decode would stop at the first
+known and by the decoder's own end detection otherwise. No body is read past
+[`MAX_SWEEP_BYTES`](../../reference/thresholds.md#data-ref-sweep-bytes) (4 KiB). A plain decode would stop at the first
 `return` of [`bpf_prog_by_id`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/syscall.c#L4340) and miss the references after
 it. The bodies are the two non-exported anchors `bpf_prog_by_id` and
 [`bpf_prog_get_curr_or_next`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/syscall.c#L4319) when the dump names either
@@ -245,7 +256,8 @@ it. The bodies are the two non-exported anchors `bpf_prog_by_id` and
 the exported [`bpf_prog_put`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/syscall.c#L2251) and every body it reaches by
 direct calls, depth first, at most
 [`_EXPORT_WALK_DEPTH`](../../reference/thresholds.md#prog-idr-walk-depth) (3) calls deep and
-[`_EXPORT_WALK_BUDGET`](../../reference/thresholds.md#prog-idr-walk-budget) (32) bodies
+[`_EXPORT_WALK_BUDGET`](../../reference/thresholds.md#prog-idr-walk-budget) (32) bodies besides
+`bpf_prog_put` itself
 ([`reachable_bodies`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/swept_bodies.py#L64)).
 
 **The check** ([`_code_route`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/prog_idr.py#L240)). Every address a body
@@ -271,6 +283,8 @@ follow. The empty `btf_idr` can be reached, and then the populated, closing `pro
 [`test_prog_idr.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_prog_idr.py#L177);
 `test_export_route_keeps_the_closing_idr_over_an_empty_btf_idr` in
 [`test_xarray_prog_idr_r249.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_xarray_prog_idr_r249.py#L137).
+`test_export_route_stops_at_its_depth` passes at any depth, because its call chain loops on itself
+before `bpf_prog_free_id`. No test pins the depth of 3.
 
 ### The decision
 
@@ -310,7 +324,8 @@ indirect call, which a direct-call walk does not follow. When that walk also nam
 - `PROG_IDR_DISAGREE_WARNING`: the structural and code routes name different objects.
 - `PROG_IDR_EMPTY_UNDECIDABLE_WARNING`: IDR-shaped objects exist but none holds programs, and no
   code route was available, so `prog_idr` cannot be told from the others.
-- `PROG_IDR_NOT_FOUND_WARNING`: neither route found a candidate.
+- `PROG_IDR_NOT_FOUND_WARNING`: no IDR-shaped object in the window closes, and no code route
+  named one.
 
 See [Kernel regimes](../../how-it-works/regimes.md) and the [symbol index](index.md).
 

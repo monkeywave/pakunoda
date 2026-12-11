@@ -25,7 +25,7 @@ of `init_net`.
 | Architectures | x86_64, aarch64 and x86_32; the claim is one pointer: 8 bytes on x86_64 and aarch64, 4 on x86_32 |
 | Kernel versions | every kernel the leg runs on; the rule has no `since` or `until`. The kernel fills the member only with `CONFIG_NET` |
 | Tier | EXACT |
-| Emitted to the ISF | run metadata only: the claim is recorded under `layout_types.claims`, but no `nsproxy` type is written into the ISF |
+| Emitted to the ISF | run metadata only: the claim is recorded under `layout_types.claims`. The ISF gets at most a name-only, size-0 `nsproxy` stub with no members, written when `task_struct.nsproxy` is emitted ([what reaches the ISF](../index.md#what-reaches-the-isf)) |
 | Pakunoda function | `recovery.layout.anchors.recover_static_anchors` |
 
 ## What it is in the kernel
@@ -51,7 +51,7 @@ The rule is `AnchorRule("nsproxy", "net_ns", "init_nsproxy", "symbol", ("init_ne
 `symbol`, expect 1, no version window ([anchor rules](../reference/anchor-rules.md),
 [leg A](../leg-a-anchors.md)).
 
-1. Read `init_nsproxy` up to the next kallsyms symbol (at most 16 KiB) as masked pointer-sized
+1. Read `init_nsproxy` up to the next symbol in the run's symbol table (at most 16 KiB) as masked pointer-sized
    words.
 2. Resolve `init_net` to its kallsyms address; refuse the rule as unnamed if the table lacks it.
 3. Count the words equal to `&init_net`. Exactly one becomes an `EXACT` claim, evidence
@@ -156,7 +156,8 @@ so the claim is `nsproxy.net_ns` at +0x28, 8 bytes, `EXACT`, evidence
 
 **Pinned by.** [`test_every_laid_out_member_is_pinned_and_nothing_else`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L104),
 [`test_32_bit_pointers_scale_every_rule`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L584)
-and [`test_wrong_hit_count_refuses_the_whole_set_naming_candidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L241).
+and [`test_wrong_hit_count_refuses_the_whole_set_naming_candidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L241)
+(shown on the `cred` pair).
 
 ## Why the answer is unique
 

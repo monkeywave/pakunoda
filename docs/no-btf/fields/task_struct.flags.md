@@ -53,12 +53,12 @@ unclaimed.
 1. **Enumerate.** Every 4-aligned, unclaimed 4-byte offset in the sampled window is a candidate.
 2. **Test two known tasks.** kthreadd must have `PF_KTHREAD` set there, and PID 1 must not.
 3. **Reject pointer halves.** The slot is refused when the aligned pointer-sized word holding it
-   is a kernel address on more than `EPSILON` of the ring (1 %, at least one task).
-4. **Test the top bit.** `PF_SUSPEND_TASK` may be set on no more than the tolerance.
+   is a kernel address on more than `EPSILON` of the sampled tasks (1 %, at least one task).
+4. **Test the top bit.** `PF_SUSPEND_TASK` can be set on no more than the tolerance.
 5. **Test the bits against the ring.** `PF_KTHREAD` must be set exactly on the tasks whose
    `mm` is NULL. Every task whose `comm` opens with `kworker/` must carry `PF_WQ_WORKER`,
-   and only kernel threads may carry it. Each rule forgives the tolerance.
-6. **Decide.** Exactly one surviving offset is pinned, `POPULATION`, witnessed by every ring
+   and a task that carries it must also carry `PF_KTHREAD`. Each rule forgives the tolerance.
+6. **Decide.** Exactly one surviving offset is pinned, `POPULATION`, witnessed by every sampled
    task. The evidence reads *"flags: PF_KTHREAD set iff mm == NULL on <k>/<n> tasks,
    PF_WQ_WORKER on every kworker/\* and only on kthreads on <w>/<n>"*.
 
@@ -102,7 +102,9 @@ anchors, `pid`/`tgid` and `mm`/`active_mm` already claimed ([`_pin_flags`](https
 **Why this value.** The rule reads which tasks are kernel threads from the `mm` slot, so it cannot
 run without it.
 
-**Pinned by.** [`test_pins_every_population_member_on_each_architecture`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L284).
+**Pinned by.** [`test_pins_every_population_member_on_each_architecture`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L284),
+which finds `flags` at `0x10` on four ports. No test pins the `mm` gate or the skipped `pid` and
+`mm` bytes.
 
 ### kthreadd and PID 1, then the containing word
 
@@ -123,12 +125,14 @@ the lower half of `files`, while every kernel thread shares `init_files`. The co
 refuses it whatever its bits.
 
 **Pinned by.** [`test_half_of_a_kthread_tracking_pointer_is_no_flags_word`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L442).
+That decoy also fails the `PF_WQ_WORKER` count, so no test pins the containing-word check or the
+kthreadd and PID 1 test on its own.
 
 ### The three bits against the ring
 
 **What is read.** The candidate on every sampled task, the pinned `mm` word and each task's `comm`.
 
-**The check.** `PF_SUSPEND_TASK` (bit 31) may be set on at most the tolerance of tasks. Then
+**The check.** `PF_SUSPEND_TASK` (bit 31) can be set on at most the tolerance of tasks. Then
 [`_flags_bit_mismatches`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L691) counts tasks where `PF_KTHREAD` is set but `mm` is not NULL or
 the reverse, and tasks whose `comm` starts with `kworker/` without `PF_WQ_WORKER`, or that carry
 `PF_WQ_WORKER` without `PF_KTHREAD`. Each count must stay within `ceil(n × EPSILON)`.
@@ -160,6 +164,7 @@ kworker/\* and only on kthreads on 35/35"*; two such tasks exceed the tolerance 
 **Pinned by.** [`test_an_all_ones_word_on_every_kthread_is_no_flags_word`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L429),
 [`test_one_exiting_task_is_tolerated`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L387) and
 [`test_two_exiting_tasks_exceed_one_percent_of_35`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L399).
+No test pins the `PF_WQ_WORKER` count or the tolerance on bit 31.
 
 ### Exactly one survivor
 
@@ -168,7 +173,11 @@ kworker/\* and only on kthreads on 35/35"*; two such tasks exceed the tolerance 
 refused.
 
 **Pinned by.** [`test_evidence_names_the_trio_and_the_ring`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L292) (the evidence on a clean
-ring reads 35/35 for both counts).
+ring reads 35/35 for both counts),
+[`test_pins_every_population_member_on_each_architecture`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L284)
+(the tier) and
+[`test_two_exiting_tasks_exceed_one_percent_of_35`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L399)
+(no survivor).
 
 ## Why the answer is unique
 
@@ -177,8 +186,8 @@ three slots that carry bit 21 in step with them: the upper half of `thread.sp0`,
 of `files` while every kernel thread shares `init_files`, and an all-ones word such as
 `addr_limit` under `KERNEL_DS`. A kernel address and an all-ones word both have the top bit
 set, so the `PF_SUSPEND_TASK` test rejects all three, and the pointer-word test rejects any slot
-that is plainly part of a pointer. What survives must also carry `PF_WQ_WORKER` on exactly the
-workqueue workers. The rule pins only when exactly one offset passes; it never prefers one
+that is plainly part of a pointer. What survives must also carry `PF_WQ_WORKER` on every
+`kworker/` task and on no task without `PF_KTHREAD`. The rule pins only when exactly one offset passes; it never prefers one
 survivor over another.
 
 ### When it declines
@@ -190,7 +199,10 @@ survivor over another.
   no `PF_KTHREAD` bit.
 - `mm` was not pinned: the rule is not tried and records no refusal of its own; the `mm`
   refusal explains the gap.
-- The population leg did not run at all, for a ring-level reason; see
+- The population leg did not run: the page-table walk declined, or the
+  [order witness](../../reference/glossary.md#order-witness) fired. See
+  [why it needs Tier B](../leg-a-population.md#why-it-needs-tier-b).
+- The population leg stopped for a ring-level reason; see
   [its refusals](../leg-a-population.md#when-it-declines).
 
 See [regimes](../../how-it-works/regimes.md) for when the layout leg runs and the

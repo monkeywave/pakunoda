@@ -102,14 +102,14 @@ same decoder with a different selector and explains how its
 
 ### Before the step: the config witness {#config-witness}
 
-**What is read.** Only the kernel's own BTF. Each static object names one type it cannot exist
-without ([`families.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/families.py#L197)):
+**What is read.** Only the kernel's own BTF. Each object below names one type it cannot exist
+without ([`families.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/families.py#L187-L221)):
 
 | Object | BTF witness | Configuration that removes both |
 |---|---|---|
 | `tty_drivers` | `struct tty_driver` | [`CONFIG_TTY`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/Makefile#L2) builds `tty_io.o` |
 | `keyboard_notifier_list` | `struct keyboard_notifier_param` | [`CONFIG_VT`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/vt/Makefile#L7) builds [`keyboard.o`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/vt/Makefile#L8) |
-| `ftrace_mod_maps` | `struct ftrace_mod_map` | the `ftrace.c` code under [`CONFIG_MODULES`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7185), inside the [`CONFIG_DYNAMIC_FTRACE`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7835) part of the file |
+| `ftrace_mod_maps` | `struct ftrace_mod_map` | the `ftrace.c` code under [`CONFIG_MODULES`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7185), inside the [`CONFIG_DYNAMIC_FTRACE`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L1034) part of the file |
 | `ftrace_ops_list`, `ftrace_list_end` | `struct ftrace_ops` | [`FUNCTION_TRACER`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/Kconfig#L200) |
 
 **The check.** [`config_inapplicable_symbols`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/config_gate.py#L33)
@@ -118,10 +118,13 @@ returns every name whose witness BTF does not define.
 then keeps the static objects that are applicable and that the symbol table still lacks. A
 name whose witness is absent is *not applicable*: nothing is read and nothing is recorded, not
 even a refusal. A name whose witness is present but whose route fails gets a named refusal. That
-is the line between "configured out" and "not found". With no BTF at all the gate excuses
-nothing, the safe direction for a [demand gate](../../reference/glossary.md#demand-gate), and
-the post-merge tier does not run, because it asks for a real `.BTF` table
-([`STATIC_OBJECTS_TIER`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/post_merge_tiers.py#L236)).
+is the line between "configured out" and "not found".
+
+With no BTF at all the gate excuses nothing, the safe direction for a [demand gate](../../reference/glossary.md#demand-gate). The
+post-merge tier then does not run either: it needs a `BTFTypeTable`, which is the real `.BTF`
+one or the research table under `--research`
+([`STATIC_OBJECTS_TIER`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/post_merge_tiers.py#L245),
+[`_btf_admits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/post_merge_tiers.py#L256)).
 None of these names holds the demand gate open: each serves one optional plugin.
 
 **Why this witness.** BTF describes the types of the code that was compiled. A kernel built
@@ -132,7 +135,7 @@ option stays byte-identical. No threshold is involved.
 **Pinned by.** [`test_r242_wiring.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_r242_wiring.py#L180)
 (a bare table excuses every witnessed name; each witness admits its names) and
 [`test_symbol_families.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_symbol_families.py#L136)
-(every sought static object has a witness).
+(every sought static object has a witness, except the five base scheduling classes).
 
 ### Decoding the function that names the object {#code-anchored-step}
 
@@ -144,8 +147,12 @@ wrappers are exported, the ftrace walkers are not. The body is read *whole*
 from the function's start to the next text symbol above it, but never more than
 [`MAX_SWEEP_BYTES`](../../reference/thresholds.md#data-ref-sweep-bytes), 4 KiB
 ([`body_limit`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/code_reads.py#L189)).
-The sweep steps over every `ret` and early exit and ends where the decoder sees the next
-function start, so a reference behind an early return is still seen. A recovery never reads the
+
+The sweep steps over every `ret` and early exit, so a reference behind an early return is still
+seen. It ends at the end of that span, at padding before the next function's entry or, on x86_64,
+at an instruction it cannot decode. The `tty_drivers`, keyboard, ftrace and `prog_idr` routes do not test
+[`DecodedFunction.complete`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/data_refs.py#L115):
+they use a sweep that stopped before the body's end as it is. A recovery never reads the
 function by the name it is recovering: completion targets are refused by `by_name`.
 
 **The check.** The decoder does not run the code. It walks one instruction at a time and records,
@@ -156,7 +163,7 @@ for each data address an instruction refers to, its *kind* and the register that
 |---|---|---|
 | `LOAD`, `STORE` | a RIP-relative operand, target = next instruction + `disp32`; an absolute `[disp32]` in the `mcmodel=kernel` window; `[rX + d]` where `rX` holds a tracked address | `ldr`/`str`/`ldp`/`stp` on a base built by `adrp`+`add`; `ldr` (literal) |
 | `ADDRESS_OF` | `lea r, [rip + disp32]` | `adrp` (4 KiB page) + `add #imm`, or `adr` |
-| `IMMEDIATE_ADDRESS` | `mov r64, imm32` sign-extended, `movabs` | a `movz`/`movk` chain ending in a kernel-half value |
+| `IMMEDIATE_ADDRESS` | `mov r64, imm32` sign-extended, `movabs` | a `movz`/`movn`/`movk` chain ending in a kernel-half value |
 | compare immediate | `cmp r/m, imm` | `cmp` immediates |
 
 Each recovery then applies a *selector* from
@@ -185,7 +192,8 @@ x86_32 included, `ArchDefinition.sweep_data_references` answers an empty, incomp
 and the argument-register list is empty
 ([`arg_registers`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L880)).
 Every selector then returns nothing, and each route refuses with its "zero addresses" reason
-rather than guessing. Without BTF the step does not run at all.
+rather than guessing. Without BTF, or the research table under `--research`, the step does not
+run at all.
 
 **Worked example** (illustrative addresses). The load at `0xffffffff81a2c41b` is 7 bytes long and
 carries `disp32 = 0x17b2bde`. Its target is `0xffffffff81a2c422 + 0x17b2bde = 0xffffffff831df000`.
@@ -219,8 +227,8 @@ is passed as the first argument of `mutex_lock`, and a mutex word can be loaded 
 It is also the one reference `tty_register_driver` shares with
 [`tty_unregister_driver`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/tty_io.c#L3505),
 whose [`list_del`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/tty_io.c#L3510) never
-names the head. The module docstring calls "the address both functions share" a trap for that
-reason. No number is involved beyond "exactly one".
+names the head. So a rule that picks the reference both functions share finds the mutex, not the
+head, as the module docstring notes. No number is involved beyond "exactly one".
 
 **Worked example** (illustrative). `loaded_and_stored` returns `0xffffffff831df000` and
 `0xffffffff831df020`. `0xffffffff831df020` was built into `rdi` for `mutex_lock`, so it is
@@ -241,11 +249,15 @@ member, so the candidate is the ring's [sentinel](../../reference/glossary.md#se
 
 **The check** ([`_heads_ring`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/tty_drivers.py#L108)).
 `next` and `prev` read and are non-zero, and `next->prev` equals the candidate. Then
-`walk_ring_tolerant` follows `next` until it returns to the candidate, at most `_MAX_TTY_DRIVERS`
-= 4096 nodes. It tolerates the few back-pointer mismatches a live capture can show (at most
-[`_MAX_SMEARED_LINKS_FLOOR`](../../reference/thresholds.md#smeared-links-floor) = 2, or
-[5 %](../../reference/thresholds.md#smeared-links-fraction) of the ring), never a chain that does
-not close. An empty head (`next == prev == head`) passes. The check reads no `tty_driver`
+`walk_ring_tolerant` follows `next` until it returns to the candidate, at most
+[`_MAX_TTY_DRIVERS`](../../reference/thresholds.md#tty-drivers-max-ring) = 4096 nodes, the head
+included. It tolerates the few back-pointer mismatches a live capture can show, never a chain
+that does not close. The mismatch limit is
+[`_MAX_SMEARED_LINKS_FLOOR`](../../reference/thresholds.md#smeared-links-floor) = 2 or
+[5 %](../../reference/thresholds.md#smeared-links-fraction) of the ring's nodes, whichever is
+larger. Each stray `prev` must name a ring node or a self-linked `list_head`.
+
+An empty head (`next == prev == head`) passes. The check reads no `tty_driver`
 member: no name and no magic number. It only confirms the address the code singled out.
 
 **Why 4096.** A heuristic bound, not calibrated: the module says a machine registers tens of
@@ -264,8 +276,8 @@ the ring and empty-ring cases, a broken back pointer, a ring that does not close
 
 The rule rests on `list_add`: it reads the head and writes it back, so the head is the address the
 body both loads and stores. The other global the function touches, `tty_mutex`, is the one an obvious rule would pick: it is the
-reference `tty_register_driver` shares with `tty_unregister_driver`. The module docstring calls
-that rule a trap, and the argument-0 filter removes the mutex before the uniqueness test. The ring
+reference `tty_register_driver` shares with `tty_unregister_driver`. The module docstring notes
+this, and the argument-0 filter removes the mutex before the uniqueness test. The ring
 walk only confirms an address the code already singled out. It never chooses among nodes.
 
 ### When it declines

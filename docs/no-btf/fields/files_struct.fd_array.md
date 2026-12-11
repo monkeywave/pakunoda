@@ -74,7 +74,7 @@ The rule is `AnchorRule("files_struct", "fd_array", "init_files", "interior", ("
 [`files_struct.fdt`](files_struct.fdt.md); the
 [leg A page](../leg-a-anchors.md#resolving-init_files) explains it in full.
 
-1. `_scan_window` reads `init_files` up to the next kallsyms symbol, at most 16 KiB.
+1. `_scan_window` reads `init_files` up to the next symbol in the run's symbol table, at most 16 KiB.
 2. `_interior_targets` maps every word pointing strictly inside the window to its pointee offset,
    leaving out self-pointing `list_head` words.
 3. The one interior word whose pointee is followed, one pointer on, by another interior word is
@@ -116,14 +116,17 @@ under [`interior` rules](../leg-a-anchors.md#kind-interior). This section covers
 `init_files` is named by kallsyms or derived by
 [rule E′](../../no-kallsyms/symbols/init_files.md#details).
 
-**The check.** Exactly one interior word may have an interior word one pointer past its target
+**The check.** Exactly one interior word must have an interior word one pointer past its target
 ([`_resolve_files_interiors`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L782));
 that word is `fdt` and its target `fdtab`. Without a unique candidate the resolver refuses
 *"files_struct.{fdt,fdtab}: expected 1 interior pointer whose pointee holds an interior pointer,
 found N (…)"* and `fd_array` is dropped with the rest; the decoys are on the
 [`fdt` page](files_struct.fdt.md#the-one-word-whose-target-is-followed-by-an-interior-word).
 
-**Pinned by.** [`test_files_refuses_two_interior_chains`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L767).
+**Pinned by.** [`test_files_refuses_without_an_interior_chain`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L759),
+which finds no `files_struct` or `fdtable` claim, and
+[`test_files_refuses_two_interior_chains`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L767)
+(shown on `fdt`).
 
 ### `fd_array` is the target of `fdtab`'s first pointer
 
@@ -133,15 +136,18 @@ the word the [`fdtable.fd`](fdtable.fd.md#details) page names. The member is
 `NR_OPEN_DEFAULT` (`BITS_PER_LONG`) `struct file` pointers and the last member of `files_struct`,
 as it was in v2.6.26 ([`fd_array`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/fdtable.h#L55)).
 The initialiser writes [`fd`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L459)
-`= &init_files.fd_array[0]`. What lies between `fdtab` and `fd_array` has grown: v4.4 added
+`= &init_files.fd_array[0]`. Its offset has changed: v4.2 added `resize_in_progress` and
+[`resize_wait`](https://elixir.bootlin.com/linux/v4.2/source/include/linux/fdtable.h#L51) before
+`fdt`, and v4.4 added
 [`full_fds_bits_init`](https://elixir.bootlin.com/linux/v4.4/source/include/linux/fdtable.h#L63)
-before it, so its offset differs across versions while its place in the chain does not.
+before `fd_array`. On x86_64 it moved from +0x58 in v3.10 to +0xa0 from v4.4; its place in the
+chain did not change.
 
 **The check.** `fd_array` is `interior[fdtab + pointer_size]`, an `ORDINAL` claim with no width and
 the same evidence as `fdtable.fd`
 ([`_files_claims`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L816-L818)).
 The word is already known to be interior, because the candidate test required it. The resolver sets
-no bound on how far past `fdtab` the target may lie; rule E′ does, with
+no bound on how far past `fdtab` the target can lie; rule E′ does, with
 [`FD_ARRAY_REACH`](../../reference/thresholds.md#derived-fd-array-reach) (2 KiB past `fdt`), but
 only when it derives the base.
 
@@ -158,7 +164,8 @@ taken to be `fd` by declaration order (`max_fds`, then `fd`), not by a matched v
 `fdtab` is +0x20 and the word at +0x28 holds `&init_files+0x50`, so `files_struct.fd_array` is +0x50,
 `ORDINAL`. In the figure's illustrative v6.12 layout it is +0xa0.
 
-**Pinned by.** [`test_init_files_interior_chain`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L549).
+**Pinned by.** [`test_init_files_interior_chain`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L549)
+(the offset only; no test asserts the `ORDINAL` tier of `fd_array`).
 
 ## Why the answer is unique
 
@@ -179,6 +186,8 @@ base.
 - *"init_files: not in kallsyms"*: no address, named or derived.
 - *"init_files: not in kallsyms and expected 1 in-image pointer in init_task whose pointee holds
   the fdt -> fdtab signature (…)"*: rule E′ found no unique candidate.
+- *"files_struct.{fd_array}: withheld -- declaration order contradicted"*: the `task_struct` order
+  witness fired and every `ORDINAL` claim is withheld.
 
 Every refusal is recorded under `layout_types.refusals`. See
 [regimes](../../how-it-works/regimes.md) and the [field index](index.md).

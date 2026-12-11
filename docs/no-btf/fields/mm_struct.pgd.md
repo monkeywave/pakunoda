@@ -54,8 +54,8 @@ The rule is `AnchorRule("mm_struct", "pgd", "init_mm", "symbol", (PGD_SYMBOL,))`
 ([anchor rules](../reference/anchor-rules.md)). The [leg A page](../leg-a-anchors.md) explains the
 solver in full.
 
-1. `_scan_window` reads `init_mm` from its base to the next kallsyms symbol, capped at
-   `WINDOW_CAP` (16 KiB), and masks every pointer-sized word with `arch.mask_pointer`.
+1. `_scan_window` reads `init_mm` from its base to the next symbol in the run's symbol table,
+   capped at `WINDOW_CAP` (16 KiB), and masks every pointer-sized word with `arch.mask_pointer`.
 2. `rule_targets` widens `swapper_pg_dir` by the port's `required_symbol_aliases`. x86_64
    adds `init_top_pgt` and `init_level4_pgt`; aarch64 and x86_32 keep the one name.
 3. `_symbol_hits` collects every word equal to one of those addresses.
@@ -78,7 +78,7 @@ flowchart TD
     D -->|0 or 2+| X
 ```
 
-On a text-only table (`CONFIG_KALLSYMS_ALL=n`) the leg may have derived both `init_mm` and
+On a text-only table (`CONFIG_KALLSYMS_ALL=n`) the leg can derive both `init_mm` and
 `swapper_pg_dir`; evidence that uses a derived name marks it `(derived)`.
 
 [Leg B](../leg-b-code-offsets.md) can also claim `mm_struct.pgd`: the accessor model names 3
@@ -96,7 +96,7 @@ and the [decoys](../leg-a-anchors.md#decoys). This section covers what is specif
 ### Reading `init_mm` and naming the root
 
 **What is read.** The [instance window](../../reference/glossary.md#instance-window) of
-`init_mm`: its pointer-aligned words from the base to the next named symbol, at most
+`init_mm`: its pointer-aligned words from the base to the next symbol in the run's symbol table, at most
 [`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap) (16 KiB), each masked by
 `canonical_pointer` ([`_scan_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L258)).
 The member is [`pgd`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L817),
@@ -116,10 +116,16 @@ adds the port's `required_symbol_aliases`. x86_64 maps `swapper_pg_dir` to `init
 aarch64 and x86_32 declare no alias, so they match `swapper_pg_dir` alone. When none of the names
 has an address, [`_resolve_rule`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L290)
 refuses *"mm_struct.pgd: target(s) init_level4_pgt/init_top_pgt/swapper_pg_dir not in kallsyms"*
-(on x86_64; the list follows the port) before any word is counted. On a
-[text-only table](../../reference/glossary.md#kallsyms-all) the leg hands on the root the page-table
-walker derived as `swapper_pg_dir` ([`_derive`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L268)),
-so the rule still has a target, marked `(derived)` in the evidence.
+(on x86_64; the list follows the port) before any word is counted.
+
+When the symbol table names no spelling of the root
+([`_anchored_root`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/reads.py#L602)),
+the leg hands on the root that the page-table walker derived
+([`_derive`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L268)).
+That root carries the name `swapper_pg_dir`, so the rule still has a target, marked `(derived)` in
+the evidence. A [text-only table](../../reference/glossary.md#kallsyms-all) lacks every spelling of
+the root, which is data, unless another source adds one, such as the vmcoreinfo note's
+[`swapper_pg_dir`](https://elixir.bootlin.com/linux/v6.12/source/kernel/vmcore_info.c#L146).
 
 **Why this value.** No threshold is tuned here. The target is the name the kernel's own
 initialiser writes into the member; the aliases are the kernel's own `#define`
@@ -153,9 +159,11 @@ also has [`pgd`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/t
 `= swapper_pg_dir`, but it is a separate static: its word lands in the window only if the window
 runs past `init_mm`'s end, and then the count is 2 and the rule refuses. When `init_mm` itself was
 derived (rule F, a text-only table), its base was chosen as the struct that holds this very word
-with `_etext` within [64 words](../../reference/thresholds.md#derived-end-code-words) after it
-([`init_mm` rule F](../../no-kallsyms/symbols/init_mm.md#rule-f-the-pgd-word)). The pin then agrees
-with the derivation by construction; it is a consistency check, not independent evidence.
+with `_etext` among the [64 words](../../reference/thresholds.md#derived-end-code-words) that start
+at it ([`init_mm` rule F](../../no-kallsyms/symbols/init_mm.md#rule-f-the-pgd-word)). The pin then agrees
+with the derivation by construction; it is a consistency check, not independent evidence. The same
+holds when the walker derived the root from the words of a named `init_mm`
+([`_derived_root`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/reads.py#L575)).
 
 **Illustration.** ![Rule F: init_mm's pgd word with _etext within 64 words, candidate bases back to the first kernel VA, and tboot_mm's pgd without _etext](../../assets/diagrams/init-mm-data-side.svg)
 
@@ -165,7 +173,7 @@ on x86_64, `pgd` is word 10 of `init_mm`. The word at +0x50 is the only one equa
 the claim is `mm_struct.pgd` at +0x50, 8 bytes, `EXACT`, with the evidence
 `init_mm+0x50 == &init_top_pgt/swapper_pg_dir`.
 
-**Pinned by.** [`test_tiers_follow_the_rule_kinds`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L111)
+**Pinned by.** [`test_every_claim_carries_replayable_evidence`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L137)
 (width 8), [`test_alias_sets_match_by_address_and_name_every_alias`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L170)
 (the evidence) and [`test_pgd_hits_drop_the_tboot_decoy`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_derived.py#L655)
 (rule F's side of the decoy).
@@ -174,19 +182,26 @@ the claim is `mm_struct.pgd` at +0x50, 8 bytes, `EXACT`, with the evidence
 
 **What is read.** No memory: this claim and leg B's code-offset claim for the same member.
 
-**The check.** [Leg B](../leg-b-code-offsets.md#merge-with-leg-a) may claim `pgd` from 3 x86_64 and
+**The check.** [Leg B](../leg-b-code-offsets.md#merge-with-leg-a) can claim `pgd` from 3 x86_64 and
 3 aarch64 accessor functions ([accessor members](../reference/accessor-members.md)). Agreeing
 claims join as `anchor+code`; different offsets drop both with *"mm_struct.pgd: offset
 disagreement, …; both dropped"* ([`merge.py#L141`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L141)).
-The [order witness](../../reference/glossary.md#order-witness) does not apply: it checks
-`task_struct` members only ([`order.py#L83`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/order.py#L83)).
+The [order witness](../../reference/glossary.md#order-witness) checks `task_struct` pins only
+([`order.py#L83`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/order.py#L83)).
+On a contradiction the leg withholds the `ORDINAL` claims and skips population and leg B, but
+keeps every `EXACT` pin, this one included ([`_order_witness`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L221)).
 
 **Why this value.** Two independent routes to one offset either agree or neither is trusted.
 
 **Illustration.** ![Leg A and leg B claims for one member: agreement joins them, disagreement drops both](../../assets/diagrams/accessor-merge-outcomes.svg)
 
 **Pinned by.** [`test_agreeing_with_an_exact_anchor_joins_sources_and_stays_exact`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L124)
-and [`test_disagreeing_with_an_anchor_drops_both_and_names_both_offsets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L153).
+and [`test_disagreeing_with_an_anchor_drops_both_and_names_both_offsets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L153)
+(both shown on `comm`). For the witness: [`test_other_structs_are_ignored`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_order.py#L120)
+(shown on `pgd` and `owner`),
+[`test_a_violation_refuses_population_and_withholds_ordinal_claims`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L440)
+and [`test_an_order_violation_skips_the_code_stage`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L692)
+(both shown on `task_struct` pins).
 
 ## Why the answer is unique
 

@@ -43,7 +43,7 @@ solver in full.
 1. `_scan_window` reads `init_task` from its base to the next kallsyms symbol, capped at
    `WINDOW_CAP` (16 KiB), and takes every pointer-sized word.
 2. Each word goes through `canonical_pointer`, which applies `arch.mask_pointer` (on aarch64 it
-   strips PAC and MTE tags by re-asserting the kernel sign extension) and keeps NULL as 0.
+   strips the `KASAN_SW_TAGS` and MTE top-byte tags by re-asserting the kernel sign extension) and keeps NULL as 0.
 3. `rule_targets` resolves `init_stack` or `init_thread_union` (`rules.STACK_ALIASES`) to kallsyms addresses, widened by the port's
    `required_symbol_aliases`.
 4. `_symbol_hits` collects every word equal to one of those addresses.
@@ -154,7 +154,7 @@ and [`test_tiers_follow_the_rule_kinds`](https://github.com/monkeywave/pakunoda/
 [`TASK_STRUCT_DECLARATION_ORDER`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/order.py#L34),
 so every other `EXACT` pin must sit at a higher offset
 ([`check_declaration_order`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/order.py#L88)).
-A contradiction withholds the `ORDINAL` and `POPULATION` claims, not this pin
+A contradiction withholds the `ORDINAL` claims and skips population and leg B, but keeps this pin
 ([the RANDSTRUCT check](../index.md#the-randstruct-check)). Leg B adds no second claim here (see
 above), so the anchor claim is the only one the [merge](../leg-b-code-offsets.md#merge-with-leg-a)
 sees.
@@ -182,7 +182,7 @@ The two targets are aliases, so the solver matches the word against the union of
 ### When it declines
 
 - *"task_struct.stack: target(s) init_stack/init_thread_union not in kallsyms"*: the table names no target. A
-  text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) names no data symbols, so this is the usual outcome
+  text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) names neither `init_stack` nor `init_thread_union`, so this is the usual outcome
   there.
 - *"task_struct.stack: expected 1 symbol hit(s) in init_task, found N (…)"*: no word, or more
   than one, equals the target. The candidate offsets are listed.

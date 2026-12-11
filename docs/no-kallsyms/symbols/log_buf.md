@@ -23,9 +23,9 @@ tests:
 | | |
 |---|---|
 | Kernel object | `static char *log_buf` and `static u32 log_buf_len`, defined in [`log_buf`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L528) and [`log_buf_len`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L529) |
-| Used when | kallsyms names text only (`KALLSYMS_ALL=n`). Both are static and never exported, and neither are their getters, so under `KALLSYMS=n` there is nothing to decode. |
+| Used when | kallsyms holds only text symbols and `__start_`/`__stop_` section markers (`KALLSYMS_ALL=n`). Both are static and never exported, and neither are their getters, so under `KALLSYMS=n` there is nothing to decode. |
 | Architectures | x86_64 and aarch64, the two architectures with an instruction decoder. Elsewhere the getters cannot be decoded and both names decline. |
-| Kernel versions | No release range: both objects and both getters exist on every kernel Pakunoda reads. |
+| Kernel versions | Both objects exist on every release. The getters exist from v3.17 ([`log_buf_addr_get`](https://elixir.bootlin.com/linux/v3.17/source/kernel/printk/printk.c#L276)), so before v3.17 the step has no code to decode. |
 | Pakunoda function | `code_anchored.recover_log_buf`, run by `symbol_synthesis.log_buf.LogBufStep` |
 
 ## What it is in the kernel
@@ -56,7 +56,7 @@ the ringbuffer's
 Before 5.10, [`log_buf`](https://elixir.bootlin.com/linux/v5.9/source/kernel/printk/printk.c#L460)
 held whole records, each a
 [`struct printk_log`](https://elixir.bootlin.com/linux/v5.9/source/kernel/printk/printk.c#L368)
-header followed by its text. Pakunoda recovers only the two addresses, so the change in what the
+header followed by its text and its dictionary. Pakunoda recovers only the two addresses, so the change in what the
 buffer holds does not affect this recovery.
 
 Two tiny functions return the globals:
@@ -131,8 +131,9 @@ exists but lacks a getter, the read returns nothing and the name is refused with
 *"no candidate: log_buf_addr_get: not present"*. The reader never looks up a name it is meant to
 derive, so it cannot read `log_buf` itself out of the table.
 
-**Why this value.** 512 bytes is a heuristic read length, not calibrated. The getters are a few
-bytes long. Too small a read would cut a body before its return, and the decode would report
+**Why this value.** 512 bytes is the read length that every code-anchored decoder shares. The
+code's comment states that it covers an inlined `lookup_mountpoint` in `get_mountpoint`, and the
+getters are a few bytes long. Too small a read would cut a body before its return, and the decode would report
 itself incomplete. Too large a read only costs bytes, because the decode stops at the return.
 
 **Pinned by.** [`TestLogBufIsWired`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_static_recoveries.py#L303)

@@ -24,7 +24,7 @@ tests:
 | Architectures | x86_64, aarch64 and x86_32; the id is 4 bytes on every port |
 | Kernel versions | every kernel with `struct cred` (2.6.29 and later); no version gate |
 | Tier | ORDINAL; slot 3 of the id octet, at `u + 12` |
-| Emitted to the ISF | yes, as an `unsigned int` member of `cred` |
+| Emitted to the ISF | yes, as an `unsigned int` member of `cred`, when `cred.uid` is pinned too |
 | Pakunoda function | `recovery.layout.population._cred_octet_claims` |
 
 ## What it is in the kernel
@@ -48,8 +48,9 @@ the position stays slot 3, so the octet reads the same on every version.
 1. The [population leg](../leg-a-population.md) reads every distinct `cred` the ring's tasks
    point at, through `task_struct.cred`.
 2. The id octet rule ([`cred.uid`](cred.uid.md#how-pakunoda-finds-it)) finds the one 4-aligned
-   base `u` where the even words and the odd words of the octet agree on at least 90 %
-   (`CRED_CONSISTENT_FRACTION`) of all creds and of the non-root creds.
+   base `u` where the even words and the odd words of the octet agree. All creds and,
+   separately, the non-root creds must reach 90 % (`CRED_CONSISTENT_FRACTION`), rounded up.
+   Each count forgives at least one inconsistent cred whenever there are two or more.
 3. `_cred_octet_claims` names `sgid` as slot 3 of the verified octet, at `u + 12`, tier `ORDINAL`, with the evidence *"cred.sgid: slot 3 of the verified id octet (ordinal by declaration order)"* and the same witness count as `uid`.
 
 ```mermaid
@@ -112,7 +113,7 @@ The octet rule proves the eight slots as a set: it only holds where uid-type and
 
 ### When it declines
 
-`cred.sgid` has no refusal of its own. It is claimed only together with `cred.uid`, so every
+`cred.sgid` has no refusal of its own. The population leg claims it only together with `cred.uid`, so every
 refusal listed on [`cred.uid`](cred.uid.md#when-it-declines) withholds it too: a missing or
 unreadable `init_cred`, no `task_struct.cred` slot, or zero or several surviving octet bases.
 See [regimes](../../how-it-works/regimes.md) and the [recovered fields](index.md).

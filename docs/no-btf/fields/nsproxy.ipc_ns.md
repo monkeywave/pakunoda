@@ -5,9 +5,11 @@ arch: [x86_64, aarch64, x86_32]
 source:
   - src/pakunoda/recovery/layout/rules.py
   - src/pakunoda/recovery/layout/anchors.py
+  - src/pakunoda/recovery/layout/accessors.py
   - src/pakunoda/recovery/layout/merge.py
 tests:
   - tests/unit/recovery/layout/test_anchors.py
+  - tests/unit/recovery/layout/test_accessors.py
   - tests/unit/recovery/layout/test_merge.py
 ---
 
@@ -26,7 +28,7 @@ memory segments and the POSIX message queue mount. Pakunoda pins its offset from
 | Architectures | x86_64, aarch64 and x86_32; the claim is one pointer: 8 bytes on x86_64 and aarch64, 4 on x86_32 |
 | Kernel versions | every kernel the leg runs on; the rule has no `since` or `until`. The kernel only fills the member when System V IPC or POSIX message queues are built in (see below) |
 | Tier | EXACT |
-| Emitted to the ISF | run metadata only: the claim is recorded under `layout_types.claims`, but no `nsproxy` type is written into the ISF |
+| Emitted to the ISF | run metadata only: the claim is recorded under `layout_types.claims`. The ISF gets at most a name-only, size-0 `nsproxy` stub with no members, written when `task_struct.nsproxy` is emitted ([what reaches the ISF](../index.md#what-reaches-the-isf)) |
 | Pakunoda function | `recovery.layout.anchors.recover_static_anchors` |
 
 ## What it is in the kernel
@@ -54,13 +56,14 @@ The rule is `AnchorRule("nsproxy", "ipc_ns", "init_nsproxy", "symbol", ("init_ip
 `symbol`, expect 1, no version window ([anchor rules](../reference/anchor-rules.md),
 [leg A](../leg-a-anchors.md)).
 
-1. Read `init_nsproxy` up to the next kallsyms symbol (at most 16 KiB) as masked pointer-sized
+1. Read `init_nsproxy` up to the next symbol in the run's symbol table (at most 16 KiB) as masked pointer-sized
    words.
 2. Resolve `init_ipc_ns` to its kallsyms address. If the table does not name it, refuse the rule
    as unnamed before counting anything.
 3. Count the words equal to `&init_ipc_ns`; exactly one becomes an `EXACT` claim with the
    evidence `init_nsproxy+0x… == &init_ipc_ns`.
-4. Merge the claim with leg B's, when leg B made one.
+4. Pass the claim through the merge. Leg B never claims this member, so the merge returns the
+   claim unchanged.
 
 ```mermaid
 ---
@@ -73,15 +76,16 @@ flowchart TD
     B -->|yes| C(count words equal to init_ipc_ns)
     C --> D{one hit?}
     D -->|yes| E[EXACT at that offset]
-    E --> F(merge with leg B)
+    E --> F(merge: passes unchanged)
     B -->|no| X[refused]
     D -->|0 or 2+| X
 ```
 
-[Leg B](../leg-b-code-offsets.md) can also claim `nsproxy.ipc_ns`: the accessor model names one
+[Leg B](../leg-b-code-offsets.md) cannot claim `nsproxy.ipc_ns`. The accessor model names one
 x86_64 function (`exit_shm`) and one aarch64 function (`exit_sem`) that read it
-([accessor members](../reference/accessor-members.md)). The [merge](../index.md#the-merge-rule)
-joins agreeing claims into one with source `anchor+code` and drops both when the offsets differ.
+([accessor members](../reference/accessor-members.md)). Leg B claims a member only when two
+functions agree. A lone vote is refused (*"nsproxy.ipc_ns: one function (…) -- two independent
+functions are required (…)"*), so the anchor claim is the only source.
 
 ## Details
 
@@ -160,40 +164,58 @@ so the claim is `nsproxy.ipc_ns` at +0x10, 8 bytes, `EXACT`, evidence
 
 **Pinned by.** [`test_every_laid_out_member_is_pinned_and_nothing_else`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L104),
 [`test_32_bit_pointers_scale_every_rule`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L584)
-and [`test_wrong_hit_count_refuses_the_whole_set_naming_candidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L241).
+and [`test_wrong_hit_count_refuses_the_whole_set_naming_candidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L241)
+(shown on the `cred` pair).
 
 ### Merge with leg B
 
-**What is read.** No memory: the anchor claim and, when leg B ran, its `CODE` claim for the same
-member.
+**What is read.** No memory: the anchor claim, and leg B's outcome for the same member when leg B
+ran.
 
-**The check.** `nsproxy.ipc_ns` is one of the few `nsproxy` members leg B can claim: the bundled
-accessor model carries `exit_shm` on x86_64 and `exit_sem` on aarch64. The
-[merge](../leg-b-code-offsets.md#merge-with-leg-a) keeps an anchor-only claim as it is. An
-agreeing `CODE` claim joins it as source `anchor+code`, tier `EXACT`, with the witnesses summed. A
-`CODE` claim at another offset drops both, as *"nsproxy.ipc_ns: offset disagreement, …; both
-dropped"* ([`_describe_conflict`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L136)).
-No offset is averaged or preferred. The [order witness](../../reference/glossary.md#order-witness)
-checks only `task_struct`, but when it fails the leg skips leg B, and this claim then stands alone.
+**The check.** [Leg B](../leg-b-code-offsets.md#code-vote) names `ipc_ns` in one x86_64 function
+(`exit_shm`) and one aarch64 function (`exit_sem`)
+([accessor members](../reference/accessor-members.md)). It needs two functions to agree, so
+[`_decide`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessors.py#L305)
+refuses the lone vote with *"nsproxy.ipc_ns: one function (…) -- two independent functions are
+required (…)"* ([`SINGLE_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessors.py#L69)).
+On x86_32 the model has no functions, so leg B casts no vote. The
+[merge](../leg-b-code-offsets.md#merge-with-leg-a) then returns the anchor-only claim unchanged
+([`merge.py#L150-L151`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L150-L151)).
+The merge rule itself is general: it joins an agreeing claim as `anchor+code` and drops both claims
+when their offsets differ
+([`_describe_conflict`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L136)).
+
+The [order witness](../../reference/glossary.md#order-witness) checks `task_struct` pins only. On a
+contradiction the leg withholds the `ORDINAL` claims and skips population and leg B, but keeps
+every `EXACT` pin, this one included
+([`_order_witness`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L221)).
 
 **Why this value.** Two independent readings must agree or neither stands; see the
 [merge rule](../index.md#the-merge-rule).
 
 **Illustration.** ![Anchor and code claims: agreeing claims join as anchor+code, disagreeing claims are both dropped](../../assets/diagrams/layout-merge-agree-disagree.svg)
 
-**Worked example** (illustrative). Leg A pins `ipc_ns` at +0x10 and leg B reads +0x10 from
-`exit_shm`: one claim at +0x10, source `anchor+code`. Had leg B read +0x18, both claims would be
-dropped and the refusal would name both offsets.
+The figure shows the general rule. For `ipc_ns` only the anchor-only row, `comm`, applies.
 
-**Pinned by.** [`test_agreeing_with_an_exact_anchor_joins_sources_and_stays_exact`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L124)
-and [`test_disagreeing_with_an_anchor_drops_both_and_names_both_offsets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L153).
+**Worked example** (illustrative). Leg A pins `ipc_ns` at +0x10. On x86_64 leg B reads +0x10 from
+`exit_shm`, but no second function votes, so leg B refuses the member. The merge keeps leg A's
+claim at +0x10 with source `anchor`.
+
+**Pinned by.** [`test_single_function_is_refused_even_with_anchor_corroboration`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_accessors.py#L143)
+(the lone vote, shown on `task_struct.pid`) and
+[`test_anchor_only_claim_is_returned_unchanged`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L248)
+(shown on `comm`). The general rule:
+[`test_agreeing_with_an_exact_anchor_joins_sources_and_stays_exact`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L124)
+and [`test_disagreeing_with_an_anchor_drops_both_and_names_both_offsets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L153)
+(both shown on `comm`).
 
 ## Why the answer is unique
 
 When the IPC code is built, `init_nsproxy` stores `&init_ipc_ns` in this one member and nowhere
 else, so the window holds exactly one equal word. When it is not built, there is no address to
 match, and the rule refuses as unnamed instead of reporting a miss. The rule never picks between
-candidates: two equal words refuse it, and a leg B claim at another offset drops it.
+candidates: two equal words refuse it. Leg B never claims the member, so no second claim can
+contradict it.
 
 ### When it declines
 
@@ -203,7 +225,8 @@ candidates: two equal words refuse it, and a leg B claim at another offset drops
   On a full table this means a kernel built without System V IPC and POSIX message queues.
 - *"nsproxy.ipc_ns: expected 1 symbol hit(s) in init_nsproxy, found N (…)"*: no word, or more than
   one, equals the target.
-- *"nsproxy.ipc_ns: offset disagreement, …; both dropped"*: leg B placed the member elsewhere.
+- *"nsproxy.ipc_ns: one function (…) -- two independent functions are required (…)"*: leg B's
+  lone vote on x86_64 or aarch64. This refusal is recorded, but the anchor claim stands.
 
 Every refusal is recorded under `layout_types.refusals`. See [regimes](../../how-it-works/regimes.md)
 and the [field index](index.md).
@@ -212,6 +235,8 @@ and the [field index](index.md).
 
 - [`rules.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py)
 - [`anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py)
+- [`accessors.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessors.py)
 - [`merge.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py)
 - [`test_anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py)
+- [`test_accessors.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_accessors.py)
 - [`test_merge.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py)

@@ -78,12 +78,13 @@ config:
 flowchart TD
     A(copies matching the settled bytes) --> B(phys + init_task image delta)
     B --> C{in image window?}
-    C -->|no| X[copy dropped]
+    C -->|no| X[not stored]
     C -->|yes| D{which leg?}
     D -->|BTF leg| E(nearest copy to init_task)
     D -->|layout leg| F(settled copy, else nearest below init_task)
     E --> R[linux_banner, de-shifted]
     F --> R
+    F -->|neither lands| X
 ```
 
 The layout leg records each adoption under `layout_types.synthesised_symbols`, with an
@@ -98,7 +99,7 @@ ranking the banner text itself, decoys included, is explained once in
 [Banner, Details](../../how-it-works/banner.md#details); this section starts from the banner the
 run settled on.
 
-![Three banner copies on an x86_32 physical line: B1 in .rodata below init_task, B2 in the log buffer in .bss above it, B3 in a page-cache page; B3 maps outside the image window and is dropped, B2 is nearer init_task, and the layout leg takes B1 because it lies below init_task](../../assets/diagrams/banner-image-copy.svg)
+![Three banner copies on an x86_32 physical line: B1 in .rodata below init_task, B2 in the log buffer in .bss above it, and B3 in a page-cache page; the image window covers the whole image and the RAM above it, B3 maps outside the window and is dropped, B2 is nearer init_task, and the layout leg takes B1 because it lies below init_task](../../assets/diagrams/banner-image-copy.svg)
 
 ### The copies and the settled banner
 

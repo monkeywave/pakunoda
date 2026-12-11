@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 420" width="780" height="420" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 496" width="780" height="496" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">Leg A: init_task's words matched against named symbol addresses</title>
-  <desc id="d">init_task is initialised at compile time with pointers to other named statics. Each pointer-aligned word of its bytes is compared with the addresses kallsyms names. A word equal to init_fs pins the offset of task_struct.fs, a word equal to init_files pins files, and so on. Two words equal to init_cred are assigned real_cred then cred in declaration order. Values shown are illustrative.</desc>
+  <desc id="d">Selected pointer-aligned words of init_task, in offset order. Each word is compared with the addresses the run's symbol table names, together with names derived from init_task's own words. A word equal to init_fs pins the offset of task_struct.fs, a word equal to init_files pins files, and so on. Three words equal to init_task itself are real_parent, parent and group_leader in declaration order, and two words equal to init_cred are real_cred then cred. comm is found by its bytes, swapper/0 with its NUL, not by an address. A zero word names nothing and pins nothing. Once the kthreadd hop has pinned children and sibling, the self-pointer triple is placed beside them instead, with group_leader EXACT. Most of these pointers come from init_task's compile-time initialiser; sched_class is set to idle_sched_class at boot. Values shown are illustrative.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -16,16 +16,16 @@
       <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
     </marker>
   </defs>
-  <text x="40" y="30" class="lbl">init_task bytes, one word per row</text>
-  <text x="40" y="46" class="small">(pointer-aligned, offsets increase downward)</text>
-  <text x="330" y="30" class="lbl">kallsyms names it</text>
-  <text x="330" y="46" class="small">(address equals the word)</text>
+  <text x="40" y="30" class="lbl">selected init_task words</text>
+  <text x="40" y="46" class="small">(in offset order, others omitted)</text>
+  <text x="330" y="30" class="lbl">what the word matches</text>
+  <text x="330" y="46" class="small">(a named address, or a string)</text>
   <text x="560" y="30" class="lbl">pins task_struct member</text>
   <text x="560" y="46" class="small">(tier)</text>
   <text x="40" y="70" class="small">⋮</text>
   <rect class="word" x="40" y="78" width="190" height="20"/>
   <text x="48" y="92">0x0000000000000000</text>
-  <text x="330" y="92" class="small">no kernel VA: not compared</text>
+  <text x="330" y="92" class="small">names nothing: no hit</text>
   <rect class="hit" x="40" y="102" width="190" height="20"/>
   <text x="48" y="116">0xffffffff82614ac0</text>
   <path class="ln" d="M230,112 L318,112" marker-end="url(#a)"/>
@@ -51,70 +51,80 @@
   <text x="556" y="164">parent</text>
   <text x="660" y="164" class="small">ORDINAL 2/3</text>
   <rect class="hit" x="40" y="174" width="190" height="20"/>
-  <text x="48" y="188">0xffffffff82a5d260</text>
+  <text x="48" y="188">0xffffffff82a0c140</text>
   <path class="ln" d="M230,184 L318,184" marker-end="url(#a)"/>
   <rect class="sym" x="320" y="174" width="170" height="20"/>
-  <text x="328" y="188">init_cred</text>
+  <text x="328" y="188">init_task (self)</text>
   <path class="ln" d="M490,184 L548,184" marker-end="url(#a)"/>
-  <text x="556" y="188">real_cred</text>
-  <text x="660" y="188" class="small">ORDINAL 1/2</text>
+  <text x="556" y="188">group_leader</text>
+  <text x="660" y="188" class="small">ORDINAL 3/3</text>
   <rect class="hit" x="40" y="198" width="190" height="20"/>
   <text x="48" y="212">0xffffffff82a5d260</text>
   <path class="ln" d="M230,208 L318,208" marker-end="url(#a)"/>
   <rect class="sym" x="320" y="198" width="170" height="20"/>
   <text x="328" y="212">init_cred</text>
   <path class="ln" d="M490,208 L548,208" marker-end="url(#a)"/>
-  <text x="556" y="212">cred</text>
-  <text x="660" y="212" class="small">ORDINAL 2/2</text>
+  <text x="556" y="212">real_cred</text>
+  <text x="660" y="212" class="small">ORDINAL 1/2</text>
   <rect class="hit" x="40" y="222" width="190" height="20"/>
-  <text x="48" y="236">"swapper/0\0…"</text>
+  <text x="48" y="236">0xffffffff82a5d260</text>
   <path class="ln" d="M230,232 L318,232" marker-end="url(#a)"/>
   <rect class="sym" x="320" y="222" width="170" height="20"/>
-  <text x="328" y="236">known string</text>
+  <text x="328" y="236">init_cred</text>
   <path class="ln" d="M490,232 L548,232" marker-end="url(#a)"/>
-  <text x="556" y="236">comm</text>
-  <text x="660" y="236" class="small">EXACT</text>
+  <text x="556" y="236">cred</text>
+  <text x="660" y="236" class="small">ORDINAL 2/2</text>
   <rect class="hit" x="40" y="246" width="190" height="20"/>
-  <text x="48" y="260">0xffffffff82b3e0c0</text>
+  <text x="48" y="260">"swapper/0\0…"</text>
   <path class="ln" d="M230,256 L318,256" marker-end="url(#a)"/>
   <rect class="sym" x="320" y="246" width="170" height="20"/>
-  <text x="328" y="260">init_fs</text>
+  <text x="328" y="260">string, not a name</text>
   <path class="ln" d="M490,256 L548,256" marker-end="url(#a)"/>
-  <text x="556" y="260">fs</text>
+  <text x="556" y="260">comm</text>
   <text x="660" y="260" class="small">EXACT</text>
   <rect class="hit" x="40" y="270" width="190" height="20"/>
-  <text x="48" y="284">0xffffffff82b3e180</text>
+  <text x="48" y="284">0xffffffff82b3e0c0</text>
   <path class="ln" d="M230,280 L318,280" marker-end="url(#a)"/>
   <rect class="sym" x="320" y="270" width="170" height="20"/>
-  <text x="328" y="284">init_files</text>
+  <text x="328" y="284">init_fs</text>
   <path class="ln" d="M490,280 L548,280" marker-end="url(#a)"/>
-  <text x="556" y="284">files</text>
+  <text x="556" y="284">fs</text>
   <text x="660" y="284" class="small">EXACT</text>
   <rect class="hit" x="40" y="294" width="190" height="20"/>
-  <text x="48" y="308">0xffffffff82a1f9a0</text>
+  <text x="48" y="308">0xffffffff82b3e180</text>
   <path class="ln" d="M230,304 L318,304" marker-end="url(#a)"/>
   <rect class="sym" x="320" y="294" width="170" height="20"/>
-  <text x="328" y="308">init_nsproxy</text>
+  <text x="328" y="308">init_files</text>
   <path class="ln" d="M490,304 L548,304" marker-end="url(#a)"/>
-  <text x="556" y="308">nsproxy</text>
+  <text x="556" y="308">files</text>
   <text x="660" y="308" class="small">EXACT</text>
   <rect class="hit" x="40" y="318" width="190" height="20"/>
-  <text x="48" y="332">0xffffffff82a0b2c0</text>
+  <text x="48" y="332">0xffffffff82a1f9a0</text>
   <path class="ln" d="M230,328 L318,328" marker-end="url(#a)"/>
   <rect class="sym" x="320" y="318" width="170" height="20"/>
-  <text x="328" y="332">init_signals</text>
+  <text x="328" y="332">init_nsproxy</text>
   <path class="ln" d="M490,328 L548,328" marker-end="url(#a)"/>
-  <text x="556" y="332">signal</text>
+  <text x="556" y="332">nsproxy</text>
   <text x="660" y="332" class="small">EXACT</text>
   <rect class="hit" x="40" y="342" width="190" height="20"/>
-  <text x="48" y="356">0xffffffff82a0b8c0</text>
+  <text x="48" y="356">0xffffffff82a0b2c0</text>
   <path class="ln" d="M230,352 L318,352" marker-end="url(#a)"/>
   <rect class="sym" x="320" y="342" width="170" height="20"/>
-  <text x="328" y="356">init_sighand</text>
+  <text x="328" y="356">init_signals</text>
   <path class="ln" d="M490,352 L548,352" marker-end="url(#a)"/>
-  <text x="556" y="356">sighand</text>
+  <text x="556" y="356">signal</text>
   <text x="660" y="356" class="small">EXACT</text>
-  <text x="40" y="372" class="small">⋮</text>
-  <text x="40" y="400" class="small">One hit where one is expected: EXACT. The expected several, in declaration order: ORDINAL. Any other count: refused.</text>
-  <text x="40" y="418" class="small">The offset of the member is the offset of the matching word. Addresses shown are illustrative.</text>
+  <rect class="hit" x="40" y="366" width="190" height="20"/>
+  <text x="48" y="380">0xffffffff82a0b8c0</text>
+  <path class="ln" d="M230,376 L318,376" marker-end="url(#a)"/>
+  <rect class="sym" x="320" y="366" width="170" height="20"/>
+  <text x="328" y="380">init_sighand</text>
+  <path class="ln" d="M490,376 L548,376" marker-end="url(#a)"/>
+  <text x="556" y="380">sighand</text>
+  <text x="660" y="380" class="small">EXACT</text>
+  <text x="40" y="396" class="small">⋮</text>
+  <text x="40" y="424" class="small">One hit where one is expected: EXACT. The expected several, in declaration order: ORDINAL. Any other count: refused.</text>
+  <text x="40" y="442" class="small">Once the kthreadd hop pins children and sibling, the three self-pointers are placed beside them: group_leader EXACT.</text>
+  <text x="40" y="460" class="small">Names come from the run's symbol table, plus names derived from init_task's own words.</text>
+  <text x="40" y="478" class="small">The offset of the member is the offset of the matching word. Addresses shown are illustrative.</text>
 </svg>

@@ -45,7 +45,7 @@ solver in full.
 1. `_scan_window` reads `init_task` from its base to the next kallsyms symbol, capped at
    `WINDOW_CAP` (16 KiB), and takes every pointer-sized word.
 2. Each word goes through `canonical_pointer`, which applies `arch.mask_pointer` (on aarch64 it
-   strips PAC and MTE tags by re-asserting the kernel sign extension) and keeps NULL as 0.
+   strips the `KASAN_SW_TAGS` and MTE top-byte tags by re-asserting the kernel sign extension) and keeps NULL as 0.
 3. `rule_targets` resolves `init_css_set` to kallsyms addresses, widened by the port's
    `required_symbol_aliases`.
 4. `_symbol_hits` collects every word equal to one of those addresses.
@@ -148,8 +148,8 @@ and [`test_tiers_follow_the_rule_kinds`](https://github.com/monkeywave/pakunoda/
 **What happens.** The pin joins the [order witness](../../reference/glossary.md#order-witness):
 `cgroups` is the last entry of
 [`TASK_STRUCT_DECLARATION_ORDER`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/order.py#L34),
-so every other `EXACT` pin must sit below it. A contradiction withholds the `ORDINAL` and
-`POPULATION` claims, not this pin ([the RANDSTRUCT check](../index.md#the-randstruct-check)). Leg
+so every other `EXACT` pin must sit below it. A contradiction withholds the `ORDINAL` claims and
+skips population and leg B, but keeps this pin ([the RANDSTRUCT check](../index.md#the-randstruct-check)). Leg
 B never claims `cgroups`, so the merge passes the anchor claim through unchanged.
 
 **Worked example.** The order tests carry a Debian 10 4.19.0-27 layout in
@@ -171,7 +171,7 @@ but this pin stays.
 ### When it declines
 
 - *"task_struct.cgroups: target(s) init_css_set not in kallsyms"*: the table names no target. A
-  text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) names no data symbols, so this is the usual outcome
+  text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) does not name `init_css_set`, so this is the usual outcome
   there.
 - Without `CONFIG_CGROUPS` the kernel has neither the member nor `init_css_set`, so the rule is refused as unnamed.
 - *"task_struct.cgroups: expected 1 symbol hit(s) in init_task, found N (…)"*: no word, or more

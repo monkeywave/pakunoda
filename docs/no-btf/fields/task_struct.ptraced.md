@@ -11,7 +11,7 @@ tests:
 
 # `task_struct.ptraced`
 
-`ptraced` is the head of the list of tasks this task is tracing, linked through each tracee's [`task_struct.ptrace_entry`](task_struct.ptrace_entry.md) node. `linux.pstree.PsTree` reads it. Pakunoda places it by declaration order after
+`ptraced` is the head of the list of tasks this task is tracing, linked through each tracee's [`task_struct.ptrace_entry`](task_struct.ptrace_entry.md) node. Volatility 3's `linux.ptrace.Ptrace` reads it ([`is_ptracing`](https://github.com/volatilityfoundation/volatility3/blob/v2.28.0/volatility3/framework/symbols/linux/extensions/__init__.py#L616)). Pakunoda places it by declaration order after
 `sibling`, together with `ptrace_entry`.
 
 ## At a glance
@@ -21,7 +21,7 @@ tests:
 | Kernel object | [`task_struct.ptraced`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1050), a [`list_head`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/types.h#L193) |
 | Used when | no BTF; leg A anchors on `init_task`, after `children` and `sibling` are pinned |
 | Architectures | x86_64, aarch64 and x86_32. Offsets step in pointer-sized words; the claim is two words wide. |
-| Kernel versions | the rule has no `since` or `until`; the layout it assumes holds from 2.6.28, and on 2.6.26 the pair is refused (see [Two self-lists](#two-self-lists)) |
+| Kernel versions | the rule has no `since` or `until`; the layout it assumes holds from 2.6.27, and on 2.6.26 the pair is refused (see [Two self-lists](#two-self-lists)) |
 | Tier | ORDINAL |
 | Emitted to the ISF | yes, typed as a `list_head` |
 | Pakunoda function | `recovery.layout.anchors._resolve_ptrace_pair` (rule kind `deref_hop`) |
@@ -127,13 +127,14 @@ sibling+0x18 and sibling+0x28 after group_leader"* on a 64-bit port. Either head
 self-pointing gives [`PTRACE_LISTS_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L74), *"task_struct.{ptraced,ptrace_entry}:
 init_task+0x…/+0x… are not self-lists"*, and both members are dropped.
 
-**Why this value.** Nobody traces the idle task and it traces nobody; a tracer is linked in only by
+**Why this value.** Nobody traces the idle task and it traces nobody; a tracee is linked in only by
 [`list_add`](https://elixir.bootlin.com/linux/v6.12/source/kernel/ptrace.c#L73). So in `init_task` both heads stay empty and
 point at themselves. The test confirms the layout; it does not tell the two heads apart. `ptrace_entry`, two pointers higher, is read the same way.
 The claim is therefore `ORDINAL` (an [ordinal set](../../reference/glossary.md#ordinal-set)): only
 declaration order names the lower head `ptraced`.
 
-The layout is older than v6.12: 2.6.28 declares the pair right after `group_leader`
+The layout is older than v6.12: 2.6.27 declares the pair right after `group_leader`
+([`ptraced`](https://elixir.bootlin.com/linux/v2.6.27/source/include/linux/sched.h#L1117)), as 2.6.28 does
 ([`ptraced`](https://elixir.bootlin.com/linux/v2.6.28/source/include/linux/sched.h#L1165)). 2.6.26 does not. It names
 the two lists [`ptrace_children`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/sched.h#L1082) and
 [`ptrace_list`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/sched.h#L1083) and declares them after `tasks`,
@@ -160,7 +161,8 @@ with *"… are not self-lists"*. This is read from the source; no tracked test r
 finds the `EXACT` pins out of declaration order, [`_order_witness`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L221)
 withholds every `ORDINAL` claim, this one included, and names them with
 [`ORDINAL_WITHHELD_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L86),
-*"task_struct.{…}: withheld -- declaration order contradicted"*. Otherwise leg B's claim, if any,
+*"task_struct.{…}: withheld -- declaration order contradicted"*. The leg then skips population and
+leg B ([`leg.py#L387-L389`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L387-L389)). Otherwise leg B's claim, if any,
 is [merged](../leg-b-code-offsets.md#merge-with-leg-a): agreement keeps one claim with both
 sources, disagreement drops both.
 
@@ -170,7 +172,10 @@ on this build.
 
 **Illustration.** ![Declaration order against the pinned offsets: in-order pins pass, an inversion names the first offending pair](../../assets/diagrams/layout-order-witness.svg)
 
-**Pinned by.** [`test_a_violation_refuses_population_and_withholds_ordinal_claims`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L440).
+**Pinned by.** [`test_a_violation_refuses_population_and_withholds_ordinal_claims`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L440)
+(shown on `real_parent` and `parent`) and
+[`test_an_order_violation_skips_the_code_stage`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L692)
+(leg B skipped).
 
 ## Why the answer is unique
 
@@ -190,7 +195,7 @@ them. Because the placement rests on declaration order, the claim is `ORDINAL`: 
 - Either list is not self-pointing: *"task_struct.{ptraced,ptrace_entry}: init_task+…/+… are
   not self-lists"*.
 
-Every refusal drops both members together.
+Every anchor refusal drops both members together.
 See [regimes](../../how-it-works/regimes.md) for when the layout leg runs, and the
 [recovered fields](index.md) for the other members.
 

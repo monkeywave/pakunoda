@@ -8,7 +8,9 @@ source:
   - src/pakunoda/recovery/list_sentinels.py
 tests:
   - tests/unit/recovery/test_list_sentinels.py
+  - tests/unit/recovery/test_list_sentinels_r249.py
   - tests/unit/recovery/test_walk_ring_tolerant.py
+  - tests/unit/test_data_symbols_static_recoveries.py
   - tests/unit/test_symbol_synthesis_binding.py
 ---
 
@@ -23,8 +25,8 @@ Volatility's `linux.mountinfo.MountInfo` lists it as an optional symbol (`core/v
 |---|---|
 | Kernel object | `struct list_head super_blocks` defined in [`super_blocks`](https://elixir.bootlin.com/linux/v6.12/source/fs/super.c#L44) |
 | Used when | The symbol table does not name `super_blocks`: `KALLSYMS_ALL=n` or `KALLSYMS=n`, with BTF. The list head is `static`, so it is never exported and the `__ksymtab` carve cannot supply it. |
-| Architectures | x86_64 and aarch64. The walk has no architecture-specific step, but it needs BTF and the verified page-table walker, because every superblock lives in the slab. |
-| Kernel versions | All BTF kernels; every offset comes from BTF. |
+| Architectures | x86_64 and aarch64. The walk has no architecture-specific step, but it needs BTF and a translation for [direct-map](../../reference/glossary.md#direct-map) addresses, because every superblock lives in the slab. |
+| Kernel versions | All BTF kernels; every offset except `list_head.next` (0) comes from BTF. |
 | Pakunoda function | `recovery.list_sentinels.recover_super_blocks`, run by `symbol_synthesis.superblocks.SuperBlocksStep` |
 
 ## What it is in the kernel
@@ -89,9 +91,10 @@ flowchart TD
 
 ## Details
 
-The four subsections follow the chart. Every offset comes from BTF; without BTF the symbol
-synthesis does not run, and a no-BTF image gets `super_blocks` only from kallsyms. Constants link
-to their rows in [Thresholds](../../reference/thresholds.md).
+The four subsections follow the chart. Every offset except `list_head.next`, which is 0, comes from
+BTF. Without BTF the symbol synthesis does not run. A no-BTF image then gets the name from another
+source, such as kallsyms or a [donor](../../reference/glossary.md#donor). Constants link to
+their rows in [Thresholds](../../reference/thresholds.md).
 
 ![The superblock ring: init_fs.root.mnt leads to the root super_block, whose s_list is the start; proc and sysfs super_blocks in the slab; the static super_blocks head in the kernel image is the one image-placed node; an inset shows a stale next into a detached node bridged by the prev walk](../../assets/diagrams/super-blocks-ring.svg)
 
@@ -127,7 +130,9 @@ this step publishes.
 
 **Pinned by.** `test_unreadable_root_mount_has_no_anchor`, `test_unreadable_mnt_sb_has_no_anchor`
 and `test_missing_btf_member_declines` in
-[`TestSuperBlocks`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels.py#L302).
+[`TestSuperBlocks`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels.py#L302),
+and `test_no_init_fs_is_reported_as_the_missing_anchor` in
+[`TestSuperBlocksIsWired`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_static_recoveries.py#L238).
 
 ### Walking `next`, checking `prev`, bridging a detached node
 
@@ -138,8 +143,8 @@ and `test_missing_btf_member_declines` in
 the same walk as [`net_namespace_list`](net_namespace_list.md#walking-next-checking-prev)). Record
 `n`; read `next` and `next.prev`, failing if either does not read; collect `next.prev` as a stray
 when it is not `n`; stop when `next` is the start (closed) or a node already seen (re-entered).
-A walk that reaches [`_MAX_SUPER_BLOCKS`](../../reference/thresholds.md#super-block-ring) (4096)
-nodes without stopping fails.
+A walk that has not stopped after [`_MAX_SUPER_BLOCKS`](../../reference/thresholds.md#super-block-ring)
+(4096) nodes fails. A ring of 4096 nodes, the start and the sentinel included, still closes.
 
 [`_ring_nodes_bridged`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/list_sentinels.py#L434)
 adds one rescue. When the forward walk re-enters a node other than the start, the last node it
@@ -149,9 +154,10 @@ The ring is then walked by `prev`, checking `next` at each hop. That walk is acc
 closes, its strays are exactly the one detached node, and it covers every node the forward walk
 reached before the dead end. Anything else files `SUPER_BLOCKS_UNREACHABLE_WARNING`.
 
-**Why 4096.** The bound is a heuristic, not calibrated. Every mounted instance, pseudo
-filesystems included, adds one superblock; the code comment puts a container host at dozens to
-hundreds. Too small, and a host with many mounts is refused as unreachable. Too large, and a ring
+**Why 4096.** The basis is the code comment, not a measurement. Every mounted instance, pseudo
+filesystems included, adds one superblock. The comment puts a container host at dozens to
+hundreds, and 4096 is an order of magnitude past that. Too small, and a host with many mounts is
+refused as unreachable. Too large, and a ring
 that never closes costs more reads before it is refused; nothing wrong is published either way.
 
 **Why the bridge.** [`list_del_init`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/list.h#L285)
@@ -188,12 +194,18 @@ strays logs `SUPER_BLOCKS_SMEAR_NOTE`; that is a note, not a refusal.
 **Why these values.** The floor of 2 has a code reason: one list operation in flight leaves one
 mismatched hop, and two leaves margin for a second. The 5 % is a heuristic, not calibrated; it
 scales the margin on a busy host. Too small, and a live capture of a busy host is refused. Too
-large, and a different ring that merely shares nodes could pass. The kinds of stray are the
-states a list operation passes through: a removal or insertion seen from one side names a ring
-member, and a node between `INIT_LIST_HEAD` and `list_add_tail`, or after `list_del_init`, is
-detached. The sentinel's own `prev` can be such a node, so requiring ring membership alone would
-refuse genuine rings. Unlike the namespace ring, no `LIST_POISON2` is forgiven here: superblocks
-are removed with `list_del_init`, not `list_del_rcu`.
+large, and a different ring that merely shares nodes could pass.
+
+The kinds of stray are the states a list operation passes through. A removal or insertion seen
+from one side names a ring member, and a node after `list_del_init` is detached. The sentinel's
+own `prev` can be such a node, so requiring ring membership alone would refuse genuine rings. A
+superblock caught mid-insertion is not detached:
+[`alloc_super`](https://elixir.bootlin.com/linux/v6.12/source/fs/super.c#L315) never initialises
+its `s_list`, so it stays zeroed until
+[`list_add_tail`](https://elixir.bootlin.com/linux/v6.12/source/fs/super.c#L783). A stray that
+names such a superblock is refused with `SUPER_BLOCKS_STRAY_PREV_WARNING`. Unlike the namespace
+ring, no `LIST_POISON2` is forgiven here: superblocks are removed with `list_del_init`, not
+`list_del_rcu`.
 
 **Pinned by.** [`TestSuperBlocksSmear`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels.py#L374)
 (`test_one_detached_stray_is_accepted_with_a_note`, `test_one_stray_naming_a_ring_member_is_accepted`,
@@ -230,7 +242,9 @@ slide.
 
 **Pinned by.** `test_three_slab_superblocks_and_the_sentinel`, `test_zero_image_nodes_is_ambiguous`,
 `test_two_image_nodes_is_ambiguous` and `test_start_node_is_never_the_answer` in
-[`TestSuperBlocks`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels.py#L302).
+[`TestSuperBlocks`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels.py#L302),
+and `test_walked_from_init_fs_and_de_shifted` (the de-shift) in
+[`TestSuperBlocksIsWired`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_static_recoveries.py#L238).
 
 ## Why the answer is unique
 
@@ -239,7 +253,8 @@ Every `struct super_block` comes from the slab, so it lands in the linear map. T
 `net_namespace_list`, there is no static member to exclude, and the start node is never the
 answer. The rule is a statement about how the kernel allocates, not a ranking by address. Checking
 `prev` at every hop makes each step prove itself against the list's own redundancy, so a chain of
-`next` pointers that happens to lead back is not accepted.
+`next` pointers that happens to lead back is not accepted. Only a few disagreeing back-pointers,
+of the kinds a smear explains, are tolerated.
 
 ### When it declines
 
@@ -252,11 +267,11 @@ answer. The rule is a statement about how the kernel allocates, not a ranking by
 - `SUPER_BLOCKS_SMEARED_WARNING`: more back-pointers disagree than a smear explains.
 - `SUPER_BLOCKS_STRAY_PREV_WARNING`: a disagreeing back-pointer names something that is neither on
   the ring nor a detached list head.
-- `SUPER_BLOCKS_AMBIGUOUS_WARNING`: the ring walked cleanly, but zero or several of its nodes are
-  image-resident.
+- `SUPER_BLOCKS_AMBIGUOUS_WARNING`: the ring was accepted, but zero or several of its nodes other
+  than the start node are image-resident.
 
-When the ring is accepted despite a smear, `SUPER_BLOCKS_SMEAR_NOTE` is logged with the address; it
-is a note, not a refusal.
+When the ring is accepted despite a smear, `SUPER_BLOCKS_SMEAR_NOTE` is logged at INFO with the
+mismatch count and the ring size. It is a note, not a refusal.
 
 See [regimes](../../how-it-works/regimes.md) for when this recovery runs and the
 [symbol index](index.md) for the other recovered symbols.
@@ -266,5 +281,7 @@ See [regimes](../../how-it-works/regimes.md) for when this recovery runs and the
 - [`symbol_synthesis/superblocks.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/superblocks.py)
 - [`recovery/list_sentinels.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/list_sentinels.py)
 - Tests: [`recovery/test_list_sentinels.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels.py),
+  [`recovery/test_list_sentinels_r249.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_list_sentinels_r249.py),
   [`recovery/test_walk_ring_tolerant.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_walk_ring_tolerant.py),
+  [`test_data_symbols_static_recoveries.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_static_recoveries.py),
   [`test_symbol_synthesis_binding.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_symbol_synthesis_binding.py)

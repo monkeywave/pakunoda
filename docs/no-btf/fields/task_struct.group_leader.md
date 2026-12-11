@@ -57,8 +57,8 @@ ordinal=PARENT_TRIPLE)`, with `PARENT_TRIPLE = ("real_parent", "parent", "group_
    names, once `tasks` is pinned), must each read *itself* in that slot.
 4. **Claim.** The slot is pinned `EXACT`, with one witness per instance checked. Any other
    self-pointer in `init_task` is named in the evidence as excluded.
-5. **Fallback.** When `children` or `sibling` is not pinned (for example, kthreadd's task did
-   not read), the rule is counted instead: exactly three words of `init_task` must equal
+5. **Fallback.** When `children` or `sibling` is not pinned (for example, the address of
+   kthreadd's task is unknown), the rule is counted instead: exactly three words of `init_task` must equal
    `&init_task`, and the highest is `group_leader`, `ORDINAL`.
 6. **Promote.** The population leg follows the slot on every ring task. When it names a ring task
    every time and is idempotent (the leader's leader is the leader), it re-emits the claim as
@@ -125,7 +125,9 @@ pointers wide, and `group_leader` is declared directly after it. No constant is 
 **What is read.** The word at the slot in `init_task`, in kthreadd's task, and in PID 1's task,
 which is the task `init_task.tasks.next` names once `tasks` is pinned
 ([`_child_tasks`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L642)).
-The two children live in slab, so these reads need [Tier B](../../reference/glossary.md#tier-a-and-tier-b-reads).
+The two children live in slab, so on x86_64 and aarch64 these reads need [Tier B](../../reference/glossary.md#tier-a-and-tier-b-reads).
+On x86_32, Tier A also reads a child that lies inside the image window
+([`kernel_image_va_range`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_32.py#L290)).
 
 **The check.** [`_triple_failures`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L654):
 the slot must be a [self-pointer](../../reference/glossary.md#self-pointer) in `init_task`, and each
@@ -155,7 +157,8 @@ the excluded stray.
 **Worked example** (illustrative). kthreadd's task is at `0xffff888003a10000`; the word at its
 +0x5d0 reads `0xffff888003a10000`, and PID 1's does the same with its own base. The evidence is
 `init_task+0x5d0 == &init_task, sibling+0x10; *kthreadd_task+0x5d0 == *kthreadd_task; pid1+0x5d0 == pid1`.
-With only Tier A, the kthreadd read fails and the triple is refused, not counted.
+With only Tier A and a named `kthreadd_task`, the reads in kthreadd's task fail on x86_64 and
+aarch64, and the triple is refused, not counted.
 
 **Pinned by.** [`test_a_self_pointer_away_from_children_and_sibling_is_excluded`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L499)
 and [`test_a_child_contradicting_the_triple_refuses_without_the_ordinal_fallback`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L520).
@@ -165,9 +168,9 @@ and [`test_a_child_contradicting_the_triple_refuses_without_the_ordinal_fallback
 **What is read.** Every word of the `init_task` window equal to `init_task`'s own address
 ([`_self_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L358)).
 
-**The check.** It runs only when the hop did not place `children` and `sibling`: kthreadd's task
-can be neither read through `kthreadd_task` nor derived, or no single word of `init_task` reaches a
-self-list in it. Those refusals name the list members, not the triple, so the rule is still open. The rule is
+**The check.** It runs only when the hop did not place `children` and `sibling`: the address of
+kthreadd's task can be neither read from `kthreadd_task` nor derived, or not exactly one word of
+`init_task` reaches a self-list in it. Those refusals name the list members, not the triple, so the rule is still open. The rule is
 [`AnchorRule("task_struct", "group_leader", "init_task", "self", expect=3, ordinal=PARENT_TRIPLE)`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L187):
 exactly three self-pointers, named by ascending offset after
 [`PARENT_TRIPLE`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L139).
@@ -213,13 +216,16 @@ Only group leaders are linked on the `tasks` ring
 **Worked example** (illustrative). 40 sampled tasks, each reading its own base at +0x5d0. The claim is re-emitted with 40 witnesses and evidence *"group_leader: on the
 ring and idempotent on all 40 tasks"*.
 
-**Pinned by.** [`test_promotes_group_leader_to_exact_and_parents_to_ordinal`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L306).
+**Pinned by.** [`test_promotes_group_leader_to_exact_and_parents_to_ordinal`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L306),
+and for the stronger tier winning in the merge,
+[`test_stronger_tier_wins_regardless_of_which_leg_holds_it`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L198)
+(shown on `pid`).
 
 ## Why the answer is unique
 
 The slot is not chosen among candidates; declaration order fixes it next to `sibling`, which the
-hop pinned uniquely. Three independent instances then have to agree: `init_task` reads
-`&init_task` there, and kthreadd and PID 1 each read their own address. Only a pointer to the
+hop pinned uniquely. Two or three instances then have to agree: `init_task` reads
+`&init_task` there, and kthreadd and PID 1 (once `tasks` is pinned) read their own addresses. Only a pointer to the
 task itself passes that test in each child. On arm64 the saved `current` in the thread context
 also reads `&init_task` in `init_task` and itself in every child; it sits away from
 `sibling` and is excluded by position, never counted. In the fallback, the count of exactly
@@ -237,7 +243,13 @@ is only `ORDINAL` until the ring confirms it.
 - The population leg does not promote a slot that leaves the ring or is not idempotent on some
   task; it records no refusal, and the anchor claim stands at its own tier.
 
-Every refusal names the whole triple, so the three members stand or fall together. See
+Every anchor refusal names the whole triple, so leg A claims the three members together or not at
+all. The [order witness](../../reference/glossary.md#order-witness) then withholds the `ORDINAL`
+claims and skips population and leg B, but keeps every `EXACT` pin
+([`_order_witness`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L221)).
+The merge drops only a member that disagrees with another leg or does not fit the struct size
+([`_settle_member`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L144),
+[`_fits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L193)). See
 [regimes](../../how-it-works/regimes.md) for when the layout leg runs and the
 [recovered fields](index.md) for the other members.
 

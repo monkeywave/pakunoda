@@ -25,7 +25,7 @@ Pakunoda pins it from 4.6 on, from the one word of `init_nsproxy` that holds the
 | Architectures | x86_64, aarch64 and x86_32; the claim is one pointer: 8 bytes on x86_64 and aarch64, 4 on x86_32 |
 | Kernel versions | from 4.6 (rule `since=(4, 6)`); the kernel fills the member only with `CONFIG_CGROUPS` |
 | Tier | EXACT |
-| Emitted to the ISF | run metadata only: the claim is recorded under `layout_types.claims`, but no `nsproxy` type is written into the ISF |
+| Emitted to the ISF | run metadata only: the claim is recorded under `layout_types.claims`. The ISF gets at most a name-only, size-0 `nsproxy` stub with no members, written when `task_struct.nsproxy` is emitted ([what reaches the ISF](../index.md#what-reaches-the-isf)) |
 | Pakunoda function | `recovery.layout.anchors.recover_static_anchors` |
 
 ## What it is in the kernel
@@ -55,7 +55,7 @@ since=(4, 6))`: kind `symbol`, expect 1, version window "from 4.6"
 
 1. **Check the version.** The rule applies only at release 4.6 or later. On an older known release
    it is skipped silently: the member does not exist, so there is nothing to refuse.
-2. **Read the window.** `init_nsproxy` up to the next kallsyms symbol (at most 16 KiB), as masked
+2. **Read the window.** `init_nsproxy` up to the next symbol in the run's symbol table (at most 16 KiB), as masked
    pointer-sized words.
 3. **Count hits.** Words equal to `&init_cgroup_ns`; exactly one is required.
 4. **Claim.** `EXACT`, one pointer wide, evidence `init_nsproxy+0x… == &init_cgroup_ns`.
@@ -69,8 +69,8 @@ config:
 flowchart TD
     A{release 4.6+?} -->|yes| B(read the init_nsproxy window)
     A -->|older| S[not run: no member]
-    B --> C(count words equal to init_cgroup_ns)
-    C --> D{one hit?}
+    B --> C(look up init_cgroup_ns, count equal words)
+    C --> D{named, 1 hit?}
     D -->|yes| E[EXACT at that offset]
     A -->|unknown| X[refused]
     D -->|unnamed, 0 or 2+| X
@@ -187,7 +187,8 @@ at +0x40, as in the figure.
 **Pinned by.** [`test_every_laid_out_member_is_pinned_and_nothing_else`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L104),
 [`test_32_bit_pointers_scale_every_rule`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L584)
 (at release 4.18, `cgroup_ns` at +0x18) and
-[`test_wrong_hit_count_refuses_the_whole_set_naming_candidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L241).
+[`test_wrong_hit_count_refuses_the_whole_set_naming_candidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L241)
+(shown on the `cred` pair).
 
 ## Why the answer is unique
 

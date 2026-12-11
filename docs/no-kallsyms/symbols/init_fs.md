@@ -81,7 +81,7 @@ order.
 gate. Both are the ones [`init_cred`](init_cred.md) uses, and the pilot explains them in full. The
 two subsections below follow the chart and cover what is specific to `fs`.
 
-![Three pointer words of init_task fan out into the kernel-image window: fs and nsproxy pass the residency gate, files and the second hop to init_net are published without one, and a slab fs_struct in the direct map is withheld](../../assets/diagrams/init-task-pointer-fanout.svg)
+![Three pointer words of init_task point into the kernel-image window. init_fs and init_nsproxy pass the residency gate. Pakunoda publishes init_files and init_net, the second hop, without the gate. If the fs word points at a slab fs_struct in the direct map, the gate withholds init_fs](../../assets/diagrams/init-task-pointer-fanout.svg)
 
 ### Reading `task_struct.fs`
 

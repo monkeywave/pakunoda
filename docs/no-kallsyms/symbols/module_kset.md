@@ -14,9 +14,9 @@ tests:
 # `module_kset`
 
 `module_kset` is the `.bss` pointer to the kset behind `/sys/module`.
-Volatility's `linux.check_modules` requires it, and `linux.lsmod`,
-`linux.kthreads` and `linux.malware.modxview` read it when present
-(`core/vol3_contract.py`). Without it `check_modules` raises `TypeError` and
+Volatility's `linux.check_modules` requires it, and `linux.kthreads` and
+`linux.malware.modxview` read it when present (`core/vol3_contract.py`).
+Without it `check_modules` raises `TypeError` and
 prints only a header.
 
 ## At a glance
@@ -25,7 +25,7 @@ prints only a header.
 |---|---|
 | Kernel object | `struct kset *module_kset` defined in [`module_kset`](https://elixir.bootlin.com/linux/v6.12/source/kernel/params.c#L947) |
 | Used when | The symbol table does not name `module_kset`: `KALLSYMS_ALL=n` or `KALLSYMS=n`, with BTF |
-| Architectures | x86_64 and aarch64. The scan itself has no architecture-specific step, but it needs a verified page-table walker. |
+| Architectures | x86_64 and aarch64. The scan itself has no architecture-specific step and the step has no architecture gate. It needs BTF and a verified page-table walker; non-PAE x86_32 can also build that walker. |
 | Kernel versions | All kernels with sysfs module support; every offset comes from BTF. |
 | Pakunoda function | `recovery.kobject.recover_module_kset`, run by `symbol_synthesis.modules.ModuleKsetStep` |
 
@@ -58,10 +58,12 @@ embeds a
 in [`mkobj`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/module.h#L423),
 and the loader sets its kset with
 [`module_kset`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/sysfs.c#L361).
-Built-in modules get the same assignment in
+Built-in modules that have sysfs parameters or a `MODULE_VERSION` get the same
+assignment in
 [`locate_module_kobject`](https://elixir.bootlin.com/linux/v6.12/source/kernel/params.c#L766).
-Freed `__init` pages are also recycled by the slab allocator into the range
-near `.bss`, so genuine pointers to the right kset can sit in the wrong place.
+On x86_64 the freed `__init` pages lie between `.data` and `.bss`, inside the
+scanned window. The slab allocator recycles them, so genuine pointers to the
+right kset can sit in the wrong place.
 
 ## How Pakunoda finds it
 
@@ -83,7 +85,9 @@ flowchart TD
     D -->|closes| E(ring test, image round-trip)
     E --> F{exactly one left?}
     F -->|yes| G[module_kset, de-shifted]
-    C -->|no| X[withheld]
+    A -->|no BTF offsets or walker| X[withheld or not recovered]
+    B -->|none| X
+    C -->|no| X
     D -->|open| X
     F -->|no| X
 ```
@@ -103,6 +107,10 @@ otherwise it is [`_SCAN_SPAN`](../../reference/thresholds.md#kobject-scan-span) 
 ([`_resolve_span`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kobject.py#L371),
 [`ModuleKsetStep._max_span`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/modules.py#L583)).
 The read is clamped to the end of the physical range that holds `init_task`.
+In this page's regimes kallsyms does not name `__bss_stop`. Without `KALLSYMS_ALL`,
+[`symbol_valid`](https://elixir.bootlin.com/linux/v6.12/source/scripts/kallsyms.c#L204) keeps
+only text symbols and the `__start_`/`__stop_` section markers, and with `KALLSYMS=n` there is no
+kallsyms table. So the scan normally uses the 20 MiB default.
 
 Before anything is read, [`recover_module_kset`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kobject.py#L150)
 requires the BTF offsets of `kset.list`, `kset.kobj`, `kobject.name`, `kobject.entry`,
@@ -122,7 +130,8 @@ offset comes from BTF because
 and the code notes KABI padding that moves members on RHEL 8.
 
 **Pinned by.** [`TestSpanBounding`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_kobject.py#L566)
-and `TestResolveSpan`; `test_no_walker_declines_before_anything_is_read` and
+and `TestResolveSpan`; [`TestModuleKsetMaxSpanDerivation`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_reporting.py#L508)
+for `_max_span`; `test_no_walker_declines_before_anything_is_read` and
 `test_any_missing_btf_offset_declines`.
 
 ### Slots naming the kset `"module"`
@@ -197,23 +206,24 @@ A slot survives when both hold:
 
 **Why each.** Many words point at the kset. The loader sets every loaded module's
 [`kset`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/sysfs.c#L361) to it, and
-built-in modules with parameters get the same in
+built-in modules with sysfs parameters or a `MODULE_VERSION` get the same in
 [`locate_module_kobject`](https://elixir.bootlin.com/linux/v6.12/source/kernel/params.c#L766-L780).
 Each such word is the [`kobject.kset`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/kobject.h#L68)
-member of a kobject on the ring, so the first test drops it; the global is in no kobject. Freed
-`__init` pages that the slab allocator recycled into the window can also hold the kset's address.
+member of a kobject on the ring, so the first test drops it; the global is in no kobject. On
+x86_64, freed `__init` pages that the slab allocator recycled into the window can also hold the
+kset's address.
 Such a page has a linear-map address and the image address the delta arithmetic fabricates; only
 its physical address is common to both, so membership is compared in physical space. The
-round-trip drops a recycled page whose image address walks elsewhere. On x86_64 freed init pages
-stay mapped in the image alias, so there only the ring test separates them, which is why both
-tests run on every architecture.
+round-trip drops a recycled page whose image address walks elsewhere or does not walk. On x86_64
+without PTI, freed init pages stay mapped in the image alias, so there only the ring test
+separates them. Both tests therefore run on every architecture.
 
 ![The window above init_task with three slots pointing at the kset named module: a ring member's kset field, a slot in a recycled page and the .bss global; the ring test drops the first, the round-trip the second](../../assets/diagrams/module-kset-slots.svg)
 
 **Pinned by.** `test_a_module_kobjects_own_kset_member_is_rejected`,
 `test_ring_membership_is_compared_in_physical_space`,
 `test_a_slot_that_fails_the_image_round_trip_is_rejected` in
-[`TestRecovery`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_kobject.py#L355).
+[`TestRecovery`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_kobject.py#L307).
 
 ### Exactly one survivor
 
@@ -223,10 +233,12 @@ tests run on every architecture.
 The survivor's runtime address is [de-shifted](../../reference/glossary.md#de-shift) and
 published.
 
-**Worked example** (illustrative). `init_task` sits at physical `0x02a0c140`; `__bss_stop -
-init_task` is 6 MiB. Three slots hold kset `0xffff888100a6e400`, whose name reads `"module"`.
-Slot 1's container is a ring member; slot 2's image address walks to another page; slot 3, at
-image address `0xffffffff83e1a2b8`, survives, and that address (not the kset's) is recorded.
+**Worked example** (illustrative). `init_task` sits at physical `0x02a0c140`. The table does not
+name `__bss_stop`, so the window is the 20 MiB default. Three slots hold kset
+`0xffff888100a6e400`, whose name reads `"module"`. Slot 1's container is a ring member; slot 2's
+image address walks to another page. Slot 3, at physical `0x02f1a2b8` (5.06 MiB above
+`init_task`) and image address `0xffffffff82f1a2b8` (image delta `0xffffffff80000000`), survives.
+That address, de-shifted, is recorded, not the kset's.
 
 **Pinned by.** `test_two_survivors_are_withheld_with_both_counts`; the binding of the step in
 [`test_symbol_synthesis_binding.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_symbol_synthesis_binding.py).
@@ -243,9 +255,13 @@ physical space, because a recycled page has a linear-map identity and a
 fabricated image identity, and only the physical address is common to both.
 
 **Image round-trip.** A slot genuinely in the kernel image satisfies
-`walk(phys + image_delta) == phys`. A recycled page resolves somewhere else.
-The code notes that x86_64 leaves freed init pages mapped in the image alias,
-so there only the ring test can tell them apart.
+`walk(phys + image_delta) == phys`. A recycled page resolves somewhere else or
+not at all. The code notes that x86_64 leaves freed init pages mapped in the
+image alias, so there only the ring test can tell them apart. The kernel does
+so only when PTI is off. With PTI,
+[`free_kernel_image_pages`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/mm/init.c#L937)
+removes that mapping with
+[`set_memory_np_noalias`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/mm/init.c#L961).
 
 A ring that does not close is a refusal, never a pass: a truncated ring
 accepts the impostors it never reached. The kset name is the only byte-level
@@ -255,8 +271,11 @@ check; no other field of the container is sniffed.
 
 - `MODULE_KSET_NO_BTF_WARNING`: BTF does not describe `kset`, `kobject` or
   `list_head` completely.
-- `MODULE_KSET_NO_WALKER_WARNING`: no verified page-table walk could be built
-  (no `swapper_pg_dir`, or the walk did not reproduce `init_task`'s mapping).
+- `MODULE_KSET_NO_WALKER_WARNING`: no verified page-table walk could be built.
+  There was no page-table root, the architecture gives no paging layout (PAE
+  x86_32 gives none), the root did not translate, or no walk reproduced
+  `init_task`'s mapping
+  ([`_build_verified_walker`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/translation.py#L209)).
 - `MODULE_KSET_NOT_FOUND_WARNING`: no slot in the window points at a kset
   named `"module"`. The message gives the window size and whether it was
   measured or the default.

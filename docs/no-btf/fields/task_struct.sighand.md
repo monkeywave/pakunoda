@@ -43,7 +43,7 @@ solver in full.
 1. `_scan_window` reads `init_task` from its base to the next kallsyms symbol, capped at
    `WINDOW_CAP` (16 KiB), and takes every pointer-sized word.
 2. Each word goes through `canonical_pointer`, which applies `arch.mask_pointer` (on aarch64 it
-   strips PAC and MTE tags by re-asserting the kernel sign extension) and keeps NULL as 0.
+   strips the `KASAN_SW_TAGS` and MTE top-byte tags by re-asserting the kernel sign extension) and keeps NULL as 0.
 3. `rule_targets` resolves `init_sighand` to kallsyms addresses, widened by the port's
    `required_symbol_aliases`.
 4. `_symbol_hits` collects every word equal to one of those addresses.
@@ -94,7 +94,7 @@ before any word is counted. No port lists `init_sighand` under `required_symbol_
 initialiser writes into the member, and the window cap is the leg's shared bound.
 
 **Pinned by.** [`test_missing_target_refuses_rather_than_pins`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L253) (the unnamed refusal,
-shown on `sched_class`) and [`test_a_symbol_rule_without_an_alias_keeps_its_own_targets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L657).
+shown on `sched_class`) and [`test_a_symbol_rule_without_an_alias_keeps_its_own_targets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L657) (shown on `fs`).
 
 ### One word equals `&init_sighand`
 
@@ -108,7 +108,7 @@ candidate offsets, and nothing is claimed.
 
 **Why this value.** `expect` is 1 because the initialiser writes `&init_sighand` into one member and no other.
 The discriminator is address equality: a word that points into `init_sighand` but not at its first byte is
-not a hit. The pointers into `init_sighand` are its own: the [`siglock`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L51) and the [`signalfd_wqh`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L52) wait queue, whose list head points at itself, inside `init_sighand`. `sighand` is declared right after `signal`, so the two hits sit one word apart, but they equal two different statics and each rule counts only its own. The decoys every window shares (words of the next object, tagged pointers,
+not a hit. The pointers into `init_sighand` are its own: the list head of the [`signalfd_wqh`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L52) wait queue points at itself, inside `init_sighand`. The [`siglock`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L51) initialiser stores no pointer into the struct. `sighand` is declared right after `signal`, so the two hits sit one word apart, but they equal two different statics and each rule counts only its own. The decoys every window shares (words of the next object, tagged pointers,
 per-CPU offsets) are on the leg A [decoys](../leg-a-anchors.md#decoys) list.
 
 **Illustration.** The `sighand` row of the figure under *What it is in the kernel*: one word, one named
@@ -165,7 +165,7 @@ but this pin stays.
 ### When it declines
 
 - *"task_struct.sighand: target(s) init_sighand not in kallsyms"*: the table names no target. A
-  text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) names no data symbols, so this is the usual outcome
+  text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) does not name `init_sighand`, so this is the usual outcome
   there.
 - *"task_struct.sighand: expected 1 symbol hit(s) in init_task, found N (…)"*: no word, or more
   than one, equals the target. The candidate offsets are listed.

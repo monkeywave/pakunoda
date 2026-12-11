@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 430" width="780" height="430" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">A raw image is one segment; a LiME or ELF core has segments and gaps</title>
-  <desc id="d">Top: a raw image. The whole file is one segment and file offset equals physical address, so a run of zero bytes in the file is read back as zeros at the same physical address. Pakunoda does not tell a hole from memory that held zeros. Bottom: a LiME file of two segments, each behind a 32-byte header. Segment A covers physical 0x0 to 0x9ffff and segment B starts at 0x100000. Physical addresses in between are not in the file: a read that starts there raises OutOfBoundsError "not mapped in this dump", a read that starts in A and runs past its end raises OutOfBoundsError "leaves the physical range", read_chunk returns the bytes up to the end of A, and read_or_empty turns a failed read into empty bytes. Nothing is zero-filled. Addresses are illustrative.</desc>
+  <desc id="d">Top: a raw image. The whole file is one segment and file offset equals physical address, so a run of zero bytes in the file is read back as zeros at the same physical address. Pakunoda does not tell a hole from memory that held zeros. Bottom: a LiME file of two segments, each behind a 32-byte header. Segment A covers physical 0x0 to 0x9ffff and segment B starts at 0x100000. Physical addresses in between are not in the file: a read that starts there raises OutOfBoundsError "not mapped in this dump", a read that starts in A and runs past its end raises OutOfBoundsError "leaves the physical range", read_chunk returns the bytes up to the end of A, and read_or_empty turns a failed read into empty bytes. Nothing is zero-filled, no header byte is spliced on, and segment B is not joined across the gap. Addresses are illustrative.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -81,6 +81,6 @@
   <text x="40" y="375" class="small">read_or_empty(…)</text>
   <text x="470" y="375" class="small">→ b"" where the read fails</text>
 
-  <text x="40" y="404" class="small">No byte is invented: a gap is never zero-filled, and a read never splices the header or segment B on.</text>
+  <text x="40" y="404" class="small">No byte is invented: a gap is never zero-filled, and no read splices on a header, or segment B across the gap.</text>
   <text x="40" y="420" class="small">Addresses are illustrative.</text>
 </svg>

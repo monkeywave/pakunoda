@@ -46,11 +46,11 @@ The rule is `AnchorRule("cred", "group_info", "init_cred", "symbol", ("init_grou
 ([anchor rules](../reference/anchor-rules.md)). The [leg A page](../leg-a-anchors.md) explains the
 solver in full.
 
-1. `_scan_window` reads `init_cred` from its base to the next kallsyms symbol, capped at
+1. `_scan_window` reads `init_cred` from its base to the next symbol in the run's symbol table, capped at
    `WINDOW_CAP`, and takes every pointer-sized word, each masked by `arch.mask_pointer`.
    On a text-only table the `init_cred` address can come from the layout leg's derivation
    (see [`init_cred`](../../no-kallsyms/symbols/init_cred.md)).
-2. `rule_targets` resolves `init_groups` to its kallsyms addresses.
+2. `rule_targets` resolves `init_groups` to its addresses in the run's symbol table.
 3. `_symbol_hits` collects every word equal to one of those addresses.
 4. `_resolve_counted` turns exactly one hit into an `EXACT` claim of pointer width at that offset,
    with the evidence `init_cred+0x… == &init_groups`.
@@ -92,10 +92,11 @@ The member is [`group_info`](https://elixir.bootlin.com/linux/v6.12/source/inclu
 a `struct group_info *`, present since `struct cred` appeared in 2.6.29
 ([`group_info`](https://elixir.bootlin.com/linux/v2.6.29/source/include/linux/cred.h#L140)). The
 initialiser writes [`group_info`](https://elixir.bootlin.com/linux/v6.12/source/kernel/cred.c#L61)
-`= &init_groups`, an empty group list whose only field set is the usage count. The target moved:
-in 2.6.29 it is a global in `kernel/sys.c`
-([`init_groups`](https://elixir.bootlin.com/linux/v2.6.29/source/kernel/sys.c#L1127)), through 5.12
-a global in `kernel/cred.c` ([`init_groups`](https://elixir.bootlin.com/linux/v5.12/source/kernel/cred.c#L36)),
+`= &init_groups`, an empty group list whose only field set is the usage count. The target moved.
+In 2.6.29 and 2.6.30 it is a global in `kernel/sys.c`
+([`init_groups`](https://elixir.bootlin.com/linux/v2.6.29/source/kernel/sys.c#L1127)), and from
+2.6.31 to 4.0 in `kernel/groups.c` ([`init_groups`](https://elixir.bootlin.com/linux/v3.10/source/kernel/groups.c#L12)).
+From 4.1 through 5.12 it is a global in `kernel/cred.c` ([`init_groups`](https://elixir.bootlin.com/linux/v5.12/source/kernel/cred.c#L36)),
 and from 5.13 a `static` there ([`init_groups`](https://elixir.bootlin.com/linux/v6.12/source/kernel/cred.c#L39)).
 
 **The check.** The rule is
@@ -107,14 +108,16 @@ stops with *"cred.group_info: target(s) init_groups not in kallsyms"*
 `init_groups` was never exported, so the [`__ksymtab`](../../reference/glossary.md#ksymtab) carve
 cannot name it, and the leg derives no `init_groups`. A `static` object is still a kallsyms entry
 when [`KALLSYMS_ALL`](../../reference/glossary.md#kallsyms-all) is set, so the rule needs that
-option and nothing more; on a text-only table it always ends in the unnamed refusal.
+option and nothing more. On a text-only table it ends in the unnamed refusal whenever `init_cred`
+has an address.
 
 **Why this value.** No threshold is tuned here. The target is the name the kernel's own
 initialiser writes into the member, and the window cap is the leg's shared bound.
 
 **Pinned by.** [`test_missing_target_refuses_rather_than_pins`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L253)
 (the unnamed refusal, shown on another member) and
-[`test_missing_instance_is_a_named_refusal`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L333).
+[`test_missing_instance_is_a_named_refusal`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L333)
+(no `init_cred`, no `cred` claim).
 
 ### One word equals `&init_groups`
 
@@ -160,8 +163,8 @@ The [order witness](../index.md#the-randstruct-check) checks only `task_struct` 
 ### When it declines
 
 - *"cred.group_info: target(s) init_groups not in kallsyms"*: kallsyms has no address for `init_groups`. A
-  text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) names no data symbols, and `init_groups` is not
-  exported, so this is the outcome there.
+  text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) does not name `init_groups`, and `init_groups` is not
+  exported, so this is the outcome there whenever `init_cred` has an address.
 - *"cred.group_info: expected 1 symbol hit(s) in init_cred, found N (…)"*: no word, or more than
   one, equals the target. The candidate offsets are listed.
 - *"init_cred: not in kallsyms"*: `init_cred` has no address, named or derived, so no `init_cred`

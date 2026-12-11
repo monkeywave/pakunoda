@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 400" width="780" height="400" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
-  <title id="t">The VMCOREINFO ELF note and the window Pakunoda reads around it</title>
-  <desc id="d">The kernel writes the note text twice: once into vmcoreinfo_data, a zeroed page, and once as the descriptor of an ELF note. The note opens with three 32-bit words, n_namesz 11, n_descsz the text length and n_type 0, followed by the name VMCOREINFO with its NUL padded to 12 bytes, then the text, then padding and a zeroed final note header. Pakunoda does not parse the header. It finds the text OSRELEASE=, reads 16 KiB starting 64 bytes before the hit, and keeps the run of bytes between the nearest NUL on each side, which is exactly the note text. Values shown are illustrative.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 466" width="780" height="466" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">The VMCOREINFO note text in the ELF note and in vmcoreinfo_data, and the run Pakunoda keeps from each</title>
+  <desc id="d">Two rows, bytes increasing to the right. Top: the ELF note that update_vmcoreinfo_note writes. It opens with the three 32-bit words of struct elf_note, n_namesz 11, n_descsz the text length and n_type 0, then the name VMCOREINFO padded to 12 bytes, the text, and padding with a zeroed final note header. Pakunoda does not parse the header. It finds the bytes OSRELEASE= at physical address p, the first line of the text, and reads 16 KiB from p - 64, which lies 40 bytes before the note header. _isolate_note keeps the run between the nearest NUL before the hit and the nearest NUL after it. In the ELF note the NUL before the hit is the name's padding, so the run is exactly the text. Bottom: vmcoreinfo_data, from v4.13 a zeroed page with the text at its start. The nearest NUL before the hit can lie in the previous page, so the run can also take up to 64 bytes of that page. Unless those bytes end in a line break, OSRELEASE= no longer starts a line and the copy is dropped. In either copy, a run with no line that starts with OSRELEASE= is dropped, and bytes past the terminator cannot add SYMBOL() lines. Up to 64 hits are parsed and the three best scores are kept. Sizes and values are illustrative.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -17,47 +17,71 @@
       <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
     </marker>
   </defs>
-  <text x="40" y="26" class="lbl">The ELF note update_vmcoreinfo_note writes (bytes increase to the right)</text>
-  <text x="40" y="42" class="small">(the same text also sits in vmcoreinfo_data, a zeroed page; schematic, not to scale)</text>
+  <text x="40" y="22" class="lbl">The note text in memory, as the scanner reads it (bytes increase to the right)</text>
+  <text x="40" y="38" class="small">(schematic, not to scale; sizes and values are illustrative)</text>
 
-  <rect class="sym" x="40" y="60" width="70" height="40"/>
-  <text x="46" y="76" class="small">n_namesz</text>
-  <text x="46" y="92">11</text>
-  <rect class="sym" x="110" y="60" width="70" height="40"/>
-  <text x="116" y="76" class="small">n_descsz</text>
-  <text x="116" y="92">0x6d4</text>
-  <rect class="sym" x="180" y="60" width="60" height="40"/>
-  <text x="186" y="76" class="small">n_type</text>
-  <text x="186" y="92">0</text>
-  <rect class="word" x="240" y="60" width="130" height="40"/>
-  <text x="246" y="76" class="small">name, 12 bytes</text>
-  <text x="246" y="92">VMCOREINFO\0\0</text>
-  <rect class="hit" x="370" y="60" width="290" height="40"/>
-  <text x="376" y="76" class="small">descriptor: the note text</text>
-  <text x="376" y="92">OSRELEASE=6.12.0\nBUILD-ID=…\n…</text>
-  <rect class="word" x="660" y="60" width="80" height="40"/>
-  <text x="666" y="76" class="small">pad + final</text>
-  <text x="666" y="92">0 0 0 …</text>
-  <text x="40" y="118" class="small">3 x 32-bit words (struct elf64_note)</text>
+  <!-- copy 1: the ELF note -->
+  <text x="40" y="62" class="lbl">ELF note copy, written by update_vmcoreinfo_note</text>
+  <rect class="word" x="40" y="70" width="56" height="40"/>
+  <text x="60" y="94">…</text>
+  <rect class="sym" x="96" y="70" width="68" height="40"/>
+  <text x="102" y="86" class="small">n_namesz</text>
+  <text x="102" y="102">11</text>
+  <rect class="sym" x="164" y="70" width="68" height="40"/>
+  <text x="170" y="86" class="small">n_descsz</text>
+  <text x="170" y="102">0x6d4</text>
+  <rect class="sym" x="232" y="70" width="56" height="40"/>
+  <text x="238" y="86" class="small">n_type</text>
+  <text x="238" y="102">0</text>
+  <rect class="word" x="288" y="70" width="124" height="40"/>
+  <text x="294" y="86" class="small">name, 12 bytes</text>
+  <text x="294" y="102">VMCOREINFO\0\0</text>
+  <rect class="hit" x="412" y="70" width="248" height="40"/>
+  <text x="418" y="86" class="small">descriptor: the note text</text>
+  <text x="418" y="102">OSRELEASE=6.12.0\nBUILD-ID=…\n…</text>
+  <rect class="word" x="660" y="70" width="80" height="40"/>
+  <text x="666" y="86" class="small">pad + final</text>
+  <text x="666" y="102">0 0 0 …</text>
+  <path class="ln" d="M96,114 L96,118 L288,118 L288,114"/>
+  <text x="96" y="131" class="small">elf_note: 3 x 32-bit words</text>
 
-  <text x="40" y="160" class="lbl">What the scanner reads</text>
-  <path class="ln" d="M376,196 L376,104" marker-end="url(#a)"/>
-  <text x="384" y="190" class="small">hit: b"OSRELEASE=" (physical address p)</text>
-  <line class="tick" x1="300" y1="214" x2="300" y2="232"/>
-  <line class="tick" x1="740" y1="214" x2="740" y2="232"/>
-  <path class="ln" d="M300,224 L738,224" marker-end="url(#a)"/>
-  <text x="200" y="250" class="small">read starts at p - 64</text>
-  <text x="560" y="250" class="small">16 KiB (_NOTE_READ_BYTES)</text>
+  <path class="ln" d="M412,150 L412,114" marker-end="url(#a)"/>
+  <text x="420" y="144" class="small">hit: b"OSRELEASE=" (physical address p)</text>
 
-  <rect class="word" x="300" y="270" width="70" height="26"/>
-  <text x="306" y="287" class="small">…\0\0</text>
-  <rect class="hit" x="370" y="270" width="290" height="26"/>
-  <text x="376" y="287" class="small">kept: nearest NUL before to nearest NUL after</text>
-  <rect class="word" x="660" y="270" width="80" height="26"/>
-  <text x="666" y="287" class="small">\0 …</text>
-  <text x="40" y="287" class="small">_isolate_note</text>
+  <line class="tick" x1="68" y1="158" x2="68" y2="178"/>
+  <line class="tick" x1="740" y1="158" x2="740" y2="178"/>
+  <path class="ln" d="M68,168 L738,168" marker-end="url(#a)"/>
+  <text x="40" y="190" class="small">read starts at p - 64, 40 bytes before the header</text>
+  <text x="740" y="190" class="small" text-anchor="end">16 KiB (_NOTE_READ_BYTES)</text>
 
-  <text x="40" y="330" class="small">The run must contain an OSRELEASE= line, or the hit is dropped. Bytes past the terminator,</text>
-  <text x="40" y="346" class="small">such as a neighbouring buffer, cannot add SYMBOL() lines. Up to 64 hits are parsed and</text>
-  <text x="40" y="362" class="small">the three with the most evidence are kept. Sizes and values are illustrative.</text>
+  <rect class="word" x="68" y="200" width="344" height="26"/>
+  <text x="76" y="217" class="small">not kept: up to the name's last NUL</text>
+  <rect class="hit" x="412" y="200" width="248" height="26"/>
+  <text x="418" y="217" class="small">kept: exactly the note text</text>
+  <rect class="word" x="660" y="200" width="80" height="26"/>
+  <text x="666" y="217" class="small">\0 …</text>
+  <text x="40" y="244" class="small">_isolate_note keeps the run from the nearest NUL before the hit to the nearest NUL after it.</text>
+
+  <!-- copy 2: vmcoreinfo_data -->
+  <text x="40" y="274" class="lbl">vmcoreinfo_data copy: from v4.13 a zeroed page, the text at its start</text>
+  <rect class="word" x="40" y="282" width="110" height="40"/>
+  <text x="46" y="298" class="small">previous page</text>
+  <text x="46" y="314">…\0</text>
+  <rect class="hit" x="150" y="282" width="62" height="40"/>
+  <text x="156" y="298" class="small">its tail</text>
+  <text x="156" y="314" class="small">≤ 64 B</text>
+  <rect class="hit" x="212" y="282" width="368" height="40"/>
+  <text x="218" y="298" class="small">the note text; the page starts at the hit p</text>
+  <text x="218" y="314">OSRELEASE=6.12.0\nBUILD-ID=…\n…</text>
+  <rect class="word" x="580" y="282" width="160" height="40"/>
+  <text x="586" y="298" class="small">rest of the page</text>
+  <text x="586" y="314">\0 \0 …</text>
+  <path class="ln" d="M150,328 L150,336 L580,336 L580,328"/>
+  <text x="156" y="352" class="small">kept run: the tail after the previous page's last NUL, then the text</text>
+  <text x="40" y="376" class="small">The tail is empty when the previous page ends in a NUL. A tail that does not end in a line break</text>
+  <text x="40" y="392" class="small">leaves no line that starts with OSRELEASE=, so this copy is dropped.</text>
+
+  <text x="40" y="420" class="small">Either copy: a run with no line that starts with OSRELEASE= is dropped. Bytes past the terminator,</text>
+  <text x="40" y="436" class="small">such as a neighbouring buffer, cannot add SYMBOL() lines. Up to 64 hits are parsed; the three</text>
+  <text x="40" y="452" class="small">best scores (0.4 + 0.1 per evidence item, at most 0.95) are kept.</text>
 </svg>

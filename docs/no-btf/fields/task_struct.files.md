@@ -47,7 +47,7 @@ solver in full.
 1. `_scan_window` reads `init_task` from its base to the next kallsyms symbol, capped at
    `WINDOW_CAP` (16 KiB), and takes every pointer-sized word.
 2. Each word goes through `canonical_pointer`, which applies `arch.mask_pointer` (on aarch64 it
-   strips PAC and MTE tags by re-asserting the kernel sign extension) and keeps NULL as 0.
+   strips the `KASAN_SW_TAGS` and MTE top-byte tags by re-asserting the kernel sign extension) and keeps NULL as 0.
 3. `rule_targets` resolves `init_files` to kallsyms addresses, widened by the port's
    `required_symbol_aliases`.
 4. `_symbol_hits` collects every word equal to one of those addresses.
@@ -92,7 +92,7 @@ This section covers what is specific to `files`.
 the kernel version is unknown. [`_resolve_rule`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L290) resolves the target through
 [`rule_targets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L235). When the run's symbol table holds no address for it, the rule stops
 with *"task_struct.files: target(s) init_files not in kallsyms"* ([`UNNAMED_TARGET_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L62))
-before any word is counted. No port lists `init_files` under `required_symbol_aliases`. Unlike the other four targets of this family, `init_files` has a second source: when the table lacks it, the derive stage runs rule E′ ([`derive_init_files`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/derived.py#L433)). It keeps the one image-placed pointee of `init_task` whose `fdt` word, at most [`FDT_REACH`](../../reference/thresholds.md#derived-fdt-reach) (64) bytes in, points at the next word, followed by `max_fds == 8 × pointer size` and an `fd` pointer less than [`FD_ARRAY_REACH`](../../reference/thresholds.md#derived-fd-array-reach) (2 KiB) past `fdt` ([`_fdtab_offset`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/derived.py#L411)). The leg merges derived names under kallsyms ([`leg.py#L375`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L375)), and the rule's evidence then reads `== &init_files (derived)`. The [`init_files` symbol page](../../no-kallsyms/symbols/init_files.md#details) walks rule E′ in full.
+before any word is counted. No port lists `init_files` under `required_symbol_aliases`. Unlike the other four targets of this family, `init_files` has a second source: when the table lacks it, the derive stage runs rule E′ ([`derive_init_files`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/derived.py#L433)). It keeps the one [image-placed](../../reference/glossary.md#image-placed) pointee of `init_task` whose `fdt` word, at most [`FDT_REACH`](../../reference/thresholds.md#derived-fdt-reach) (64) bytes in, points at the next word, followed by `max_fds == 8 × pointer size` and an `fd` pointer less than [`FD_ARRAY_REACH`](../../reference/thresholds.md#derived-fd-array-reach) (2 KiB) past `fdt` ([`_fdtab_offset`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/derived.py#L411)). The leg merges derived names under kallsyms ([`leg.py#L375`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L375)), and the rule's evidence then reads `== &init_files (derived)`. The [`init_files` symbol page](../../no-kallsyms/symbols/init_files.md#details) walks rule E′ in full.
 
 ![The fdt -> fdtab signature of init_files: fdt points at the next word, max_fds equals BITS_PER_LONG, fd points a little further in](../../assets/diagrams/files-struct-fdt-signature.svg)
 
@@ -100,7 +100,7 @@ before any word is counted. No port lists `init_files` under `required_symbol_al
 initialiser writes into the member, and the window cap is the leg's shared bound.
 
 **Pinned by.** [`test_missing_target_refuses_rather_than_pins`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L253) (the unnamed refusal,
-shown on `sched_class`) and [`test_a_symbol_rule_without_an_alias_keeps_its_own_targets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L657).
+shown on `sched_class`) and [`test_a_symbol_rule_without_an_alias_keeps_its_own_targets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L657) (shown on `fs`).
 
 ### One word equals `&init_files`
 
@@ -130,7 +130,7 @@ equal to `&init_files`, so the claim is `task_struct.files` at +0x148, 8 bytes, 
 [`test_every_claim_carries_replayable_evidence`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L137) (the `fs` evidence string
 `init_task+0x140 == &init_fs`) and
 [`test_wrong_hit_count_refuses_the_whole_set_naming_candidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L241) (a stray word breaks the
-count, shown on `cred`). The derivation is pinned by [`test_init_files_is_the_fdt_signature`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_derived.py#L515) and [`test_init_files_decoy_with_wrong_max_fds_is_not_counted`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_derived.py#L541); the `(derived)` marking by [`test_a_derived_name_is_marked_in_the_evidence`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L822).
+count, shown on `cred`). The derivation is pinned by [`test_init_files_is_the_fdt_signature`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_derived.py#L515) and [`test_init_files_decoy_with_wrong_max_fds_is_not_counted`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_derived.py#L541); the `(derived)` marking by [`test_a_derived_name_is_marked_in_the_evidence`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L822) (shown on `cred.user_ns`).
 
 ### Order witness and merge
 
@@ -173,7 +173,7 @@ On a text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) `init_files` is not named. The
 ### When it declines
 
 - *"task_struct.files: target(s) init_files not in kallsyms"*: the table names no target. A
-  text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) names no data symbols, so this is the outcome there
+  text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) does not name `init_files`, so this is the outcome there
   when `derive_init_files` also finds no unique pointee.
 - *"task_struct.files: expected 1 symbol hit(s) in init_task, found N (…)"*: no word, or more
   than one, equals the target. The candidate offsets are listed.

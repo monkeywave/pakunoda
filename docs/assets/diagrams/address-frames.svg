@@ -32,10 +32,10 @@
   <line class="rule" x1="12" y1="252" x2="790" y2="252"/>
 
   <!-- file band: LiME container -->
-  <rect class="sym" x="160" y="32" width="16" height="30"/>
+  <rect class="hit" x="160" y="32" width="16" height="30"/>
   <rect class="word" x="176" y="32" width="140" height="30"/>
   <text x="246" y="51" text-anchor="middle">segment A</text>
-  <rect class="sym" x="316" y="32" width="16" height="30"/>
+  <rect class="hit" x="316" y="32" width="16" height="30"/>
   <rect class="word" x="332" y="32" width="168" height="30"/>
   <text x="416" y="51" text-anchor="middle">segment B</text>
   <text x="160" y="25" class="small">hdr</text>
@@ -68,7 +68,7 @@
   <path class="ln" d="M425,182 C440,232 620,222 646,270" marker-end="url(#a)"/>
   <text x="186" y="206" class="small">direct map (LINEAR)</text>
   <text x="186" y="220" class="small">va = PAGE_OFFSET</text>
-  <text x="186" y="234" class="small">   + (pa - PHYS_OFFSET)</text>
+  <text x="200" y="234" class="small">+ (pa - PHYS_OFFSET)</text>
   <text x="548" y="202" class="small">kernel image (IMAGE)</text>
   <text x="548" y="216" class="small">va = pa + image_delta</text>
 

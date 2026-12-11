@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 250" width="780" height="250" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">The _stext bound on a candidate init_task</title>
-  <desc id="d">A schematic link-frame address line starting at _stext. A de-shifted init_task candidate is accepted only when it lies at or after _stext and at most 128 MiB past it. The largest init_task minus _stext in the ground-truth profiles is 51.2 MiB, on an arm64 6.8 build, and 38.1 MiB on x86_64; 128 MiB is 2.5 times the larger figure. A candidate before _stext, or one de-shifted against a second, never-booted copy of the image that lands beyond the bound, is rejected. Not to scale.</desc>
+  <desc id="d">A schematic link-frame address line starting at _stext. A de-shifted init_task candidate is accepted only when it lies at or after _stext and at most 128 MiB past it. The largest init_task minus _stext in the ground-truth profiles is 51.2 MiB, on an arm64 6.8 build, and 38.1 MiB on x86_64; 128 MiB is 2.5 times the larger figure. A candidate before _stext, or one de-shifted against a second, never-booted copy of the image that lands beyond the bound, is rejected. Without _stext or _text, the x86_64 IDT text base stands in; with no text base, only the kernel-VA test applies. Inside the window the two measured ticks are to scale; the outer boxes are not.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -36,7 +36,8 @@
   <path class="ln" d="M250,170 L250,110" marker-end="url(#a)"/>
   <text x="180" y="184" class="small">running init_task: accepted</text>
   <path class="ln" d="M690,170 L690,110" marker-end="url(#a)"/>
-  <text x="560" y="184" class="small">de-shifted against another image copy</text>
+  <text x="636" y="184" class="small">de-shifted against</text>
+  <text x="636" y="198" class="small">another image copy</text>
   <path class="ln" d="M80,170 L80,110" marker-end="url(#a)"/>
   <text x="30" y="184" class="small">precedes _stext</text>
   <text x="30" y="222" class="small">128 MiB = 2.5 x 51.2 MiB (53,648,000 bytes), the largest gap across 32 ground-truth kernels.</text>
