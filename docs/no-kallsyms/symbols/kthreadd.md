@@ -232,8 +232,9 @@ address: the anchors use it ([`_kthreadd_base`](https://github.com/monkeywave/pa
 **Why.** A count other than one is a refusal, never a pick.
 
 **Pinned by.** [`test_hop_fixes_children_sibling_tasks_and_the_parent_triple`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L351)
-and [`test_two_live_lists_without_kthreadd_refuse_the_hop_before_tasks`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L476)
-use the table's `kthreadd_task`.
+uses the table's `kthreadd_task`.
+[`test_two_live_lists_without_kthreadd_refuse_the_hop_before_tasks`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L476)
+pins the refusal when the anchors have neither `kthreadd_task` nor a derived address.
 [`test_an_explicit_kthreadd_drives_the_hop_without_kthreadd_task`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L857)
 pins the anchors' use of a derived address. No test plants two survivors for rule D.
 

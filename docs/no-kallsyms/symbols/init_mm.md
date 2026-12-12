@@ -25,7 +25,7 @@ tests:
 | | |
 |---|---|
 | Kernel object | `struct mm_struct init_mm` defined in [`init_mm`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L32) |
-| Used when | kallsyms does not name it: a `KALLSYMS_ALL=n` table holds only text symbols and, from v6.10, `__start_`/`__stop_` section markers, and a `KALLSYMS=n` kernel has no table. The `__ksymtab` carve names `init_mm` only on a kernel that exports it, such as 2.6.26. On x86 the export exists up to 2.6.28, and only with `CONFIG_UNUSED_SYMBOLS` ([`EXPORT_UNUSED_SYMBOL`](https://elixir.bootlin.com/linux/v2.6.26/source/arch/x86/kernel/init_task.c#L17)). |
+| Used when | kallsyms does not name it: a `KALLSYMS_ALL=n` table holds only text symbols and, from v6.10, `__start_`/`__stop_` section markers, and a `KALLSYMS=n` kernel has no table. The `__ksymtab` carve names `init_mm` only on a kernel that exports it, such as 2.6.26. On x86 the export exists up to 2.6.28, and from 2.6.25 only with `CONFIG_UNUSED_SYMBOLS` ([`EXPORT_UNUSED_SYMBOL`](https://elixir.bootlin.com/linux/v2.6.26/source/arch/x86/kernel/init_task.c#L17)). |
 | Architectures | x86_64, aarch64 and x86_32. The BTF route is architecture-neutral. The no-BTF route (rule F) votes with a code decoder on x86_64 and aarch64 and counts pointer immediates on x86_32. |
 | Kernel versions | No release range: the object exists on every kernel Pakunoda reads. |
 | Pakunoda function | `pointer_chains.recover_borrowed_init_mm`, settled by `init_mm.SwapperPgDirStep`; without BTF `derived.derive_init_mm` |
@@ -181,7 +181,7 @@ or a missing window sends the step to the scan.
 At run time the idle task borrows the previous task's address space. At capture it therefore
 usually names a slab `mm_struct`, or NULL while another task runs on its CPU. On x86_64 and arm64 a user
 `mm_struct`'s `pgd` is a
-[direct-map](../../reference/glossary.md#direct-map) address below the image, and `init_mm.pgd`
+[direct-map](../../reference/glossary.md#direct-map) address outside the image, and `init_mm.pgd`
 is `swapper_pg_dir`, inside it. There the window tells them apart with no threshold. The x86_32
 window lies inside the direct map, so there a user `pgd` can fall inside it and stand.
 
@@ -406,7 +406,7 @@ half as many.
 - Rule F: the root is unknown (`INIT_MM_NO_DTB_REFUSAL`): nothing names it and the walker derived
   none, and the walker report gives the reason. On buildroot 4.19.91 i386
   [PAE](../../reference/glossary.md#pae), which has no
-  vmcoreinfo note, that reason ends "0 pass the init_task self-test". The 2-level walk cannot
+  vmcoreinfo note, that reason contains "0 pass the init_task self-test". The 2-level walk cannot
   read a PAE root (roadmap OD-2).
   Rule F also declines when `_stext`/`_text` or `_etext` is not in kallsyms
   (`INIT_MM_NO_TEXT_REFUSAL`) or when not exactly one root word has `_etext` near it

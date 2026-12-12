@@ -39,7 +39,7 @@ when it mounts the root filesystem.
 through [`fs`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L125), the
 [`task_struct.fs`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1141)
 member. Pakunoda relies on that one member. Older kernels define the object elsewhere: up to
-v2.6.28 each architecture's `init_task.c` declares it `static`, as 2.6.26's x86
+v2.6.28 each architecture declares it `static` in its own file, as 2.6.26's x86
 [`init_fs`](https://elixir.bootlin.com/linux/v2.6.26/source/arch/x86/kernel/init_task.c#L13) shows.
 From v2.6.29 generic code defines it. Up to v4.15 the `INIT_TASK` macro wires it in through its
 [`fs`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/init_task.h#L159) line. The

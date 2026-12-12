@@ -259,7 +259,7 @@ Every `struct super_block` comes from the slab, so it lands in the direct map. T
 `net_namespace_list`, there is no static member to exclude, and the start node is never the
 answer. The rule is a statement about how the kernel allocates, not a ranking by address. Checking
 `prev` at every hop tests each step against the list's redundancy, so a chain of `next` pointers
-that leads back is not accepted. Only a few disagreeing back-pointers,
+that leads back only by chance is not accepted. Only a few disagreeing back-pointers,
 of the kinds a smear explains, are tolerated.
 
 ### When it declines

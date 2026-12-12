@@ -343,7 +343,7 @@ tables walks.
 - A named root that fails the self-test is reported with `SELF_TEST_FAILED_REASON`, "the
   {levels}-level walk from {name} did not reproduce init_task's mapping". A 32-bit x86 PAE image
   whose release names PAE gets no walk. Its report is `NO_DTB_REASON`, or *"x86_32 states no
-  paging format at these parameters"* when a root is placed. When the release does not name PAE,
+  paging format at these parameters"* when a root is placed. When Pakunoda does not identify PAE,
   the 2-level walk runs and fails. A named root ends here, and a derived one reports zero passing
   roots (see [page tables](../../how-it-works/page-tables.md)).
 

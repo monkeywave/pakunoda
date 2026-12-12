@@ -139,9 +139,9 @@ exists but lacks a getter, the read returns nothing and the name is refused with
 *"no candidate: log_buf_addr_get: not present"*. The reader never looks up a name it is meant to
 derive, so it cannot read `log_buf` itself out of the table.
 
-**Why this value.** 512 bytes is the read length that every code-anchored decoder shares. The
-code's comment states that it covers an inlined `lookup_mountpoint` in `get_mountpoint`, and the
-getters are a few bytes long. Too small a read would cut a body before its return, and the decode would report
+**Why this value.** 512 bytes is the read length that every code-anchored decoder shares when it
+reads a fixed span from a function's start. The code's comment states that it covers an inlined
+`lookup_mountpoint` in `get_mountpoint`, and the getters are a few bytes long. Too small a read would cut a body before its return, and the decode would report
 itself incomplete. Too large a read only costs bytes, because the decode stops at the return.
 
 **Pinned by.** [`TestLogBufIsWired`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_static_recoveries.py#L303)

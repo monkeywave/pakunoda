@@ -402,9 +402,9 @@ independent of the walk: it is read from the image, not from the `/proc/net` ent
 means `__init`, so the kernel frees these bodies after boot. Pakunoda does not test for this: it
 reads the freed address like any other body.
 
-**Why 512 bytes.** Every [code-anchored](../../reference/glossary.md#code-anchored) decoder shares
-this read limit. The code's comment states that it covers an inlined `lookup_mountpoint` in
-`get_mountpoint`. If it were too small, the read would end before a late `proc_create_net_data`
+**Why 512 bytes.** Every [code-anchored](../../reference/glossary.md#code-anchored) decoder that
+reads a fixed span from a function's start shares this read limit. The code's comment states that
+it covers an inlined `lookup_mountpoint` in `get_mountpoint`. If it were too small, the read would end before a late `proc_create_net_data`
 call. That decode is incomplete and nominates nothing, so the walk stands alone. Too large costs
 only reads.
 

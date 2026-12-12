@@ -162,10 +162,10 @@ relies on the same identity, and the [`_stext` bound on `init_task`](../../how-i
 reads either name.
 
 **Pinned by.** [`test_text_from_stext.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/arch/test_text_from_stext.py#L61)
-(`test_x86_64_returns_stext`, whose reader raises on any read, so the hook reads nothing and the
-tier never builds the reader) and `test_x86_64_adopts_without_building_reads` in
+(`test_x86_64_returns_stext`, whose reader raises on any read, so the hook reads nothing) and
+`test_x86_64_adopts_without_building_reads` in
 [`test_text_symbol_gap.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_text_symbol_gap.py#L141),
-which pins the adoption and its record.
+which pins the adoption, its record, and that the tier never builds the reader.
 
 ### aarch64: one 64 KiB step, checked against the Image header
 

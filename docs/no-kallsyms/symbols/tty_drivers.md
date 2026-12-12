@@ -58,7 +58,8 @@ never names the head.
 !!! note "What decoding a function means here"
     Pakunoda reads a function's machine code out of the image and walks it one instruction at a
     time. It does not run the code. For each instruction it records the data address the
-    instruction touches, the kind of access, and which register receives the address. The kind is
+    instruction touches, the kind of access, and which register receives the value or the address.
+    The kind is
     a load, a store, or an address that is only built (x86 `lea` or `mov r64, imm32`, arm64
     `adrp`+`add`). Here the whole body is decoded, past early returns. The decoders are
     [`arch/decode_x86_64.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/decode_x86_64.py)

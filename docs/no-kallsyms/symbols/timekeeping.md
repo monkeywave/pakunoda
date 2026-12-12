@@ -131,7 +131,7 @@ Every offset comes from BTF
    and the shared clock, mask, shift and `cycle_last` of both readers (g). Then come
    `xtime_interval` (h) and `raw_interval` (i) as `cycle_interval` times `mult`, and a non-negative
    `offs_boot` (j). Last, `tkr_mono.clock` must name a clocksource with a printable name and the
-   same mask, whose `read` callback points into kernel or module text (k).
+   same mask, whose `read` callback lies in the image or in module space (k).
 4. **Publish.** Pakunoda publishes the name only when Route 1 has at least two votes, Route 2 names the
    same base, and Route 3 holds there. On 6.17 and later the published name is
    `timekeeper_data`, at `B - TIMEKEEPER_CORE * sizeof(struct tk_data)`.
