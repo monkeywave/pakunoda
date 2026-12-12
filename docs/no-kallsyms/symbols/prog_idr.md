@@ -26,9 +26,9 @@ tests:
 | | |
 |---|---|
 | Kernel object | `static struct idr prog_idr` defined by [`prog_idr`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/syscall.c#L54) |
-| Used when | the symbol table does not name `prog_idr`: `KALLSYMS_ALL=n` or `KALLSYMS=n`. BTF is required. |
-| Architectures | The structural route reads BTF offsets only, so it is architecture-neutral. The code route, which alone can name an empty table, needs the x86_64 or aarch64 decoder. |
-| Kernel versions | From 4.13, when `DEFINE_IDR(prog_idr)` was added (noted in `core/vol3_contract.py`). The name is sought only when BTF defines `struct bpf_prog_aux` (`config_gate._CONFIG_WITNESSES`). |
+| Used when | the symbol table does not name `prog_idr`: `KALLSYMS_ALL=n` or `KALLSYMS=n`. BTF, or the research table under `--research`, is required. |
+| Architectures | The structural route needs no decoder: it takes its offsets from BTF, so it is architecture-neutral. The code route, which alone can name an empty table, needs the x86_64 or aarch64 decoder. |
+| Kernel versions | From 4.13, when `DEFINE_IDR(prog_idr)` was added (noted in `core/vol3_contract.py`). Pakunoda reads the XArray root of 4.20 and later ([`radix_tree_root`](https://elixir.bootlin.com/linux/v4.20/source/include/linux/radix-tree.h#L34)). Before 4.20 the root has no `xa_flags`, and the BTF check refuses. The name is sought only when BTF defines `struct bpf_prog_aux` (`config_gate._CONFIG_WITNESSES`). |
 | Pakunoda function | `recovery.prog_idr.recover_prog_idr`, run by `symbol_synthesis.static_objects.StaticObjectsStep` |
 
 ## What it is in the kernel
@@ -60,10 +60,12 @@ adds a program, and
 [`bpf_prog_free_id`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/syscall.c#L2174)
 removes it.
 
-The same shape is used three more times:
+BPF uses the same shape three more times, for
 [`map_idr`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/syscall.c#L56),
 [`link_idr`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/syscall.c#L58) and
-[`btf_idr`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/btf.c#L204). Two functions
+[`btf_idr`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/btf.c#L204). Every other
+`DEFINE_IDR` in the kernel has it too, such as
+[`cgroup_hierarchy_idr`](https://elixir.bootlin.com/linux/v6.12/source/kernel/cgroup/cgroup.c#L190). Two functions
 look programs up in `prog_idr` by ID:
 [`bpf_prog_by_id`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/syscall.c#L4340) and
 [`bpf_prog_get_curr_or_next`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/syscall.c#L4319).
@@ -82,14 +84,16 @@ reaches `bpf_prog_free_id`, and its `idr_remove(&prog_idr, ...)`, through direct
     and
     [`arch/decode_aarch64.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/decode_aarch64.py).
 
-Every offset comes from BTF. Two routes run, and both are optional.
+Every offset comes from BTF, or from the research table under `--research`. Two routes run, and
+both are optional.
 
-1. **Shape.** A candidate is unlocked (`xa_lock` reads 0), its `xa_flags` is 4 plus one bit from
-   20 to 31, `idr_base` is 0, and `xa_head` is NULL, a node pointer or a direct leaf.
-2. **Structural route.** Scan the image's data window for aligned addresses whose `xa_flags`
-   bytes match, keep those with the shape, and test the closure: the IDR holds at least one
-   entry, and every entry `P` at index `i` has `P->aux->prog == P` and `P->aux->id == i`. A root
-   node must also name the IDR as its `array`. Exactly one closed candidate may remain.
+1. **Shape.** A candidate is unlocked (`xa_lock` reads 0), and its `xa_flags` is 4 plus one bit
+   from 20 to 31. Its `idr_base` is 0, and `xa_head` is NULL, a node pointer or a direct leaf.
+2. **Structural route.** Scan the image's [data window](../../reference/glossary.md#data-window)
+   for aligned addresses whose `xa_flags` bytes match, and keep those with the shape. Then test
+   the closure: the IDR must hold at least one entry, and every entry `P` at index `i` must have
+   `P->aux->prog == P` and `P->aux->id == i`. A root node must also name the IDR as its `array`.
+   Exactly one closed candidate must remain.
 3. **Code route.** Decode `bpf_prog_by_id` and `bpf_prog_get_curr_or_next` when the dump names
    them. Otherwise (`KALLSYMS=n`) decode the exported `bpf_prog_put` and the bodies it reaches by
    direct calls, at most 3 deep and 32 bodies besides the root. Every address the bodies build is a candidate if it
@@ -116,36 +120,38 @@ flowchart TD
 
 ## Details
 
-The five subsections follow the chart: the gate and the BTF layout, the shape both routes
-share, the structural route with its closure, the code route, and the decision
-([`recover_prog_idr`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/prog_idr.py#L170)). The code route reuses the shared
+The five subsections follow the chart
+([`recover_prog_idr`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/prog_idr.py#L170)). They cover the gate and the
+BTF layout, the shape both routes share, the structural route with its closure, the code route
+and the decision. The code route reuses the shared
 decode step that [`modules`](modules.md#details) explains. Constants link to their rows in
 [Thresholds](../../reference/thresholds.md).
 
-![A candidate struct idr with the static IDR's shape, its xa_node whose array names it, and two bpf_prog entries whose aux points back at them with the slot index as id](../../assets/diagrams/prog-idr-closure.svg)
+![A candidate struct idr with the static IDR's shape, its xa_node whose array names the idr, and the bpf_prog in slot 1, whose aux has a prog pointer back to it and the slot index as id](../../assets/diagrams/prog-idr-closure.svg)
 
 ### The gate and the layout from BTF
 
 **What is read.** BTF only. The step runs inside `StaticObjectsStep`, and only while
 `prog_idr` is unnamed and BTF defines `struct bpf_prog_aux`
-([`static_objects_missing`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/config_gate.py#L68), witness in
-[`families.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/families.py#L191)). `prog_idr` lives in
+([`static_objects_missing`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/config_gate.py#L68),
+[config witness](../../reference/glossary.md#config-witness) in
+[`families.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/families.py#L195)). `prog_idr` lives in
 `kernel/bpf/syscall.c`, which is built only with
 [`BPF_SYSCALL`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/Kconfig#L27)
-([`syscall.o`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/Makefile#L9)). A BTF without `bpf_prog_aux` is taken to come from
-a build without it, and the name is not sought there. Then
+([`syscall.o`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/Makefile#L9)). Pakunoda takes a BTF without `bpf_prog_aux` to come
+from a build without `BPF_SYSCALL`, and does not seek the name there. Then
 [`_idr_layout`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/prog_idr.py#L192) resolves the offsets of
 [`idr.idr_rt`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/idr.h#L20)`.xa_lock`/`.xa_flags`/`.xa_head`,
 [`idr.idr_base`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/idr.h#L21), [`bpf_prog.aux`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/bpf.h#L1586),
 [`bpf_prog_aux.prog`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/bpf.h#L1513) and
-[`bpf_prog_aux.id`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/bpf.h#L1469), and the
+[`bpf_prog_aux.id`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/bpf.h#L1469). It also resolves the
 [`xa_node`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/xarray.h#L1162) layout: `shift`, `array`, `slots`, the slot count
 and the slot width ([`XaNodeLayout.from_btf`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/xarray.py#L86)).
 
 **The check.** Every one of those must resolve, or the name is refused with
 `PROG_IDR_NO_BTF_WARNING`. The slot count must be a power of two of at least 2. The slot width
-is the BTF `unsigned long` under either spelling GCC or Clang gives it, else half of
-`list_head`, because BTF records no size for a pointer.
+is the BTF `unsigned long`, under either spelling that GCC or Clang gives it. Without it, the
+width is half of `list_head`, because BTF records no size for a pointer.
 [`idr.idr_next`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/idr.h#L22) is not read.
 
 **Why.** The shape and the closure below are tests on member values, so the members' offsets
@@ -162,29 +168,34 @@ must be the build's own. The slot count is
 **What is read.** Four values at a candidate address: the `u32`s `xa_lock`, `xa_flags` and
 `idr_base`, and the pointer `xa_head`.
 
-**The check** ([`_has_shape`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/prog_idr.py#L313)). `xa_lock == 0`; `xa_flags` is
-4 plus exactly one bit from 20 to 31 ([`_IDR_FLAGS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/prog_idr.py#L66));
-`idr_base == 0`; `xa_head` is readable and is NULL, a node entry (low two bits `2` and above
-4096) or a leaf entry (non-NULL, low two bits `0`)
-([`is_node_entry`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/xarray.py#L136), [`is_leaf_entry`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/xarray.py#L141)).
+**The check** ([`_has_shape`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/prog_idr.py#L313)). `xa_lock` must read 0, and
+`xa_flags` must be 4 plus exactly one bit from 20 to 31
+([`_IDR_FLAGS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/prog_idr.py#L66)). `idr_base` must read 0. `xa_head` must
+be readable and be NULL, a node entry or a leaf entry
+([`is_node_entry`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/xarray.py#L136), [`is_leaf_entry`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/xarray.py#L141)). A node entry has
+low two bits `2` and lies above 4096; a leaf entry is non-NULL with low two bits `0`.
 
 **Why these values.** [`DEFINE_IDR`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/idr.h#L56) initialises the root with
 [`IDR_RT_MARKER`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/idr.h#L32), which is
 [`ROOT_IS_IDR`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/radix-tree.h#L75) (4) plus
 [`XA_FLAGS_MARK`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/xarray.h#L277)`(IDR_FREE)`, that is
-`1 << __GFP_BITS_SHIFT`. That shift moves between releases: 27 on 6.1 without lockdep
-([`__GFP_BITS_SHIFT`](https://elixir.bootlin.com/linux/v6.1/source/include/linux/gfp_types.h#L259)),
-and on 6.12 it is the number of GFP flag bits
-([`__GFP_BITS_SHIFT`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/gfp_types.h#L303)), 26 on 6.8 per the module's
-comment. The range 20 to 31
+`1 << __GFP_BITS_SHIFT`. That shift moves between releases. Without lockdep it is 27 on 6.1
+([`__GFP_BITS_SHIFT`](https://elixir.bootlin.com/linux/v6.1/source/include/linux/gfp_types.h#L259))
+and 26 on 6.8
+([`__GFP_BITS_SHIFT`](https://elixir.bootlin.com/linux/v6.8/source/include/linux/gfp_types.h#L252)).
+On 6.12 it is the number of GFP flag bits
+([`__GFP_BITS_SHIFT`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/gfp_types.h#L303)),
+from 24 to 28 by configuration. The range 20 to 31
 ([`_FREE_MARK_BITS`](../../reference/thresholds.md#prog-idr-free-mark-low-bit)) is a heuristic
-margin around those values, not calibrated: a
-narrower range would miss a future release, and a wider one admits more data words to the
-shape test, which only costs closure checks. `idr_base` is 0 because
+margin around those values, not calibrated. A narrower range would miss a future release; a
+wider one admits more data words to the shape test, which only costs closure checks.
+
+`idr_base` is 0 because
 [`IDR_INIT`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/idr.h#L47) passes base 0. A static lock that was never taken
 reads 0. The node test is the kernel's own [`xa_is_node`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/xarray.h#L1262):
-an internal entry above 4096. The shape matches `map_idr`, `link_idr` and `btf_idr` as well, so
-it never decides on its own. It does reject `prog_idr_lock`, a bare spinlock next to it.
+an internal entry above 4096. The shape matches `map_idr`, `link_idr`, `btf_idr` and every other
+`DEFINE_IDR`, so it never decides on its own. It does reject `prog_idr_lock`, a bare spinlock
+declared next to it.
 
 **Worked example** (illustrative). On a 6.1 kernel without lockdep, `xa_flags` reads
 `0x08000004` = 4 + `1 << 27`. A word reading `0x08000005` fails (bit 0 is set as well), and a root
@@ -202,35 +213,36 @@ further than the step
 A chunk is read up to its first unreadable page, and the rest of that chunk is not scanned. A
 chunk whose first page does not read is skipped whole. The
 scan looks for the `xa_flags` values as four-byte strings in both byte orders, at 4-aligned
-offsets, and steps back by the offset of `xa_flags` to the candidate's start
+offsets. From each hit it steps back by the offset of `xa_flags` to the candidate's start
 ([`_flag_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/prog_idr.py#L365)). A candidate must start at or above the window start, be
 pointer-aligned and pass the shape test ([`_shaped_candidates`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/prog_idr.py#L351)).
 
-For each shaped candidate the xarray under `xa_head` is walked
-([`walk_xarray`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/xarray.py#L205)): from each node, every slot; a node entry
-descends, a leaf entry is recorded with its index, the sum over its path of
-`slot << node.shift`. Then, for each entry `P`, the pointer at `P + aux` and, behind it, the
-`prog` pointer and the `id`.
+For each shaped candidate, Pakunoda walks the xarray under `xa_head`
+([`walk_xarray`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/xarray.py#L205)). From each node it reads every slot. It
+descends into a node entry and records a leaf entry with its index, the sum over its path of
+`slot << node.shift`. Then, for each entry `P`, it reads the pointer at `P + aux` and, behind it,
+the `prog` pointer and the `id`.
 
 **The check.** The closure ([`_closure`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/prog_idr.py#L325)): the IDR holds at
 least one entry, and every entry `P` at index `i` has `P->aux->prog == P` and
 `P->aux->id == i` ([`_is_prog_at`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/prog_idr.py#L343)). When `xa_head` is a node,
 that node's `array` must name the candidate
 ([`_node_names_owner`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/prog_idr.py#L336)). The walk refuses the whole candidate
-on an unreadable node or slot, a node seen twice, a node below a leaf level, or more than
-[`_MAX_PROGS`](../../reference/thresholds.md#prog-idr-max-progs) (65,536) entries. It also
-refuses a node whose `shift` is not a multiple of the chunk bits, not below the word width in
-bits, or not the one its depth implies
-([`xarray.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/xarray.py#L166-L195)). At most one
-candidate may close; two or more give `PROG_IDR_AMBIGUOUS_WARNING`.
+on an unreadable node or slot, on a node seen twice, or on a node below a leaf level. It also
+refuses a candidate with more than
+[`_MAX_PROGS`](../../reference/thresholds.md#prog-idr-max-progs) (65,536) entries. A node's
+`shift` must be a multiple of the chunk bits, below the word width in bits, and the one its
+depth implies
+([`xarray.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/xarray.py#L166-L195)). Two or more
+closing candidates give `PROG_IDR_AMBIGUOUS_WARNING`.
 
 **Why it works.** [`bpf_prog_alloc_id`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/syscall.c#L2155-L2161) stores the program
-under the id it allocates, and the id is kept in the program's `aux`. So the index and
+under the id it allocates and writes that id into the program's `aux`. So the index and
 `aux->id` agree, and `aux->prog` points back, for every entry of `prog_idr` and of no other
-IDR: a `map_idr` entry is a `bpf_map`, and its words at the `aux` offset do not lead back to
+IDR. A `map_idr` entry is a `bpf_map`, and its words at the `aux` offset do not lead back to
 it. The `array` check holds for every populated xarray, so it validates the walk but does not
-discriminate. 65,536 entries is a heuristic bound, not calibrated: too few would refuse a host
-with many programs, too many would walk a corrupt tree for longer.
+discriminate. 65,536 entries is a heuristic bound, not calibrated. Too few would refuse a host
+with many programs; too many would walk a corrupt tree for longer.
 
 **Worked example** (illustrative). `xa_head` reads `0xffff888004a3c002`: low bits `2`, so a node
 at `0xffff888004a3c000`. Its `shift` is 0 and its `array` names the candidate. Slots 1 and 2
@@ -245,37 +257,41 @@ closes. If its `id` read 3, the whole candidate would fail.
 ### The code route: anchors, or the walk from `bpf_prog_put`
 
 **What is read.** Whole function bodies, swept past early returns
-([`swept_bodies.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/swept_bodies.py#L1)): a body is read through
-`ArchDefinition.sweep_data_references`, bounded by the next known text symbol where one is
-known and by the decoder's own end detection otherwise. No body is read past
+([`swept_bodies.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/swept_bodies.py#L1)). Pakunoda reads a body through
+`ArchDefinition.sweep_data_references`. The next known text symbol bounds the body where one is
+known, and the decoder's own end detection bounds it otherwise. No body is read past
 [`MAX_SWEEP_BYTES`](../../reference/thresholds.md#data-ref-sweep-bytes) (4 KiB). A plain decode would stop at the first
 `return` of [`bpf_prog_by_id`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/syscall.c#L4340) and miss the references after
-it. The bodies are the two non-exported anchors `bpf_prog_by_id` and
+it.
+
+The bodies are the two non-exported anchors `bpf_prog_by_id` and
 [`bpf_prog_get_curr_or_next`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/syscall.c#L4319) when the dump names either
 ([`PROG_IDR_CODE_ANCHORS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/prog_idr.py#L81)). Otherwise, as under `KALLSYMS=n`,
-the exported [`bpf_prog_put`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/syscall.c#L2251) and every body it reaches by
-direct calls, depth first, at most
-[`_EXPORT_WALK_DEPTH`](../../reference/thresholds.md#prog-idr-walk-depth) (3) calls deep and
+they are the exported [`bpf_prog_put`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/syscall.c#L2251) and every body it reaches
+by direct calls, depth first
+([`reachable_bodies`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/swept_bodies.py#L64)). The walk goes at most
+[`_EXPORT_WALK_DEPTH`](../../reference/thresholds.md#prog-idr-walk-depth) (3) calls deep and decodes at most
 [`_EXPORT_WALK_BUDGET`](../../reference/thresholds.md#prog-idr-walk-budget) (32) bodies besides
-`bpf_prog_put` itself
-([`reachable_bodies`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/swept_bodies.py#L64)).
+`bpf_prog_put` itself.
 
 **The check** ([`_code_route`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/prog_idr.py#L240)). Every address a body
-materialises is a candidate. A candidate survives when it has the shape and its IDR is either
+builds is a candidate. A candidate survives when it has the shape and its IDR is either
 empty or closes ([`_code_candidate_ok`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/prog_idr.py#L303)). When several survive
 and exactly one of them is populated, that one is kept
 ([`_populated_if_unique`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/prog_idr.py#L264)). Two or more left give
 `PROG_IDR_CODE_AMBIGUOUS_WARNING` (anchors) or `PROG_IDR_EXPORT_AMBIGUOUS_WARNING` (the walk).
 
-**Why these values.** The depth is the kernel's call chain:
+**Why these values.** The depth is the kernel's call chain.
 [`bpf_prog_put`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/syscall.c#L2251) calls [`__bpf_prog_put`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/syscall.c#L2253), which calls
-[`bpf_prog_put_deferred`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/syscall.c#L2246) directly when interrupts are on,
-which calls [`bpf_prog_free_id`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/syscall.c#L2233), whose body holds
-[`idr_remove(&prog_idr, …)`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/syscall.c#L2187). That is three calls. The budget
-of 32 bodies is a heuristic bound, not calibrated: too small and the referencing body is not
-reached, too large and more bodies are decoded per run. `map_idr` is not reached, because the
-map release runs from deferred work through an indirect call, which a direct-call walk does not
-follow. The empty `btf_idr` can be reached, and then the populated, closing `prog_idr` is kept.
+[`bpf_prog_put_deferred`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/syscall.c#L2246) directly when interrupts are on.
+That function calls [`bpf_prog_free_id`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/syscall.c#L2233), whose body holds
+[`idr_remove(&prog_idr, …)`](https://elixir.bootlin.com/linux/v6.12/source/kernel/bpf/syscall.c#L2187). That is three calls.
+
+The budget of 32 bodies is a heuristic bound, not calibrated. Too small, and the referencing
+body is not reached; too large, and more bodies are decoded per run. `map_idr` is not reached,
+because the map release runs from deferred work through an indirect call, which a direct-call
+walk does not follow. The empty `btf_idr` can be reached, and then the populated, closing
+`prog_idr` is kept.
 
 **Pinned by.** `test_code_route_agreeing_with_structure`, `test_empty_idr_named_by_code_route`,
 `test_export_route_names_empty_prog_idr`, `test_export_route_reaching_map_idr_is_refused`,
@@ -294,9 +310,9 @@ answer is published, [de-shifted](../../reference/glossary.md#de-shift). With no
 candidates but no code route give `PROG_IDR_EMPTY_UNDECIDABLE_WARNING`, and anything else gives
 `PROG_IDR_NOT_FOUND_WARNING`.
 
-**Why.** An empty IDR shows nothing to close, and the data window holds several empty
-IDR-shaped slots, so an empty `prog_idr` can be named only on the code's word. A populated one
-is named by its closure, with or without code.
+**Why.** An empty IDR shows nothing to close, and the data window can hold several empty
+IDR-shaped slots. So only the code's word can name an empty `prog_idr`. A populated one is
+named by its closure, with or without code.
 
 **Pinned by.** `test_code_and_structure_disagreeing_are_refused`,
 `test_empty_idr_without_code_route_is_undecidable` and `test_nothing_shaped_is_not_found` in
@@ -304,13 +320,14 @@ is named by its closure, with or without code.
 
 ## Why the answer is unique
 
-The shape is shared by four IDRs, so shape never decides. The closure does. Only `prog_idr`
+Every `DEFINE_IDR` shares the shape, so shape never decides. The closure does. Only `prog_idr`
 holds `bpf_prog` objects whose `aux` points back at them with the entry's own index. The
 `xa_node.array` check holds for every populated xarray, so it validates but never discriminates.
-An empty IDR shows nothing to test, and the data window can hold several empty IDR-shaped slots,
-so an empty `prog_idr` is named only on the code's word. The module docstring explains why the
-`bpf_prog_put` walk does not reach `map_idr`: the map release runs from deferred work through an
-indirect call, which a direct-call walk does not follow. When that walk also names the empty
+
+An empty IDR shows nothing to test, and the data window can hold several empty IDR-shaped slots.
+So Pakunoda names an empty `prog_idr` only on the code's word. The module docstring explains why
+the `bpf_prog_put` walk does not reach `map_idr`. The map release runs from deferred work through
+an indirect call, which a direct-call walk does not follow. When that walk also names the empty
 `btf_idr`, the populated `prog_idr` is the one that closes.
 
 ### When it declines

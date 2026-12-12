@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 400" width="780" height="400" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">Rule D: kthreadd two hops along init_task.tasks</title>
-  <desc id="d">init_task holds two live list heads whose words both point into the slab: tasks and children. From tasks at offset X, the first hop reaches PID 1's tasks node and the second reaches kthreadd's tasks node; kthreadd's tasks.prev equals the first node, so the ring closes, and the task base is the second node minus X. At the comm offset pinned in init_task, that base reads kthreadd followed by a NUL, so the hop survives. From children at offset Y, the hops reach PID 1's sibling node and then kthreadd's sibling node, and the back-link also holds, but the second node minus Y is not kthreadd's base: it sits two words off, so the comm read misses the name and the hop is dropped. Exactly one hop must survive. Offsets are illustrative.</desc>
+  <desc id="d">Two of init_task's live list heads, tasks and children, have both words pointing into the slab. From tasks at offset X, the first hop reaches PID 1's tasks node and the second reaches kthreadd's tasks node; kthreadd's tasks.prev equals the first node, so the ring closes, and the task base is the second node minus X. At the comm offset pinned in init_task, that base reads kthreadd followed by a NUL, so the hop survives. From children at offset Y, the hops reach PID 1's sibling node and then kthreadd's sibling node, and the back-link also holds, but the second node minus Y is not kthreadd's base: it sits two words off, so the comm read misses the name and the hop is dropped. Exactly one hop must survive. Each hop is read through the page tables (Tier B). Tier A reads only image-placed addresses, so through Tier A every hop is unreadable. init_task's comm reads "swapper/0" on an SMP kernel from v3.2 and bare "swapper" otherwise. Offsets are illustrative.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -55,6 +55,7 @@
   <text x="20" y="292" class="lbl">children:</text>
   <text x="90" y="292" class="small">base = second node - Y = kthreadd + 16; comm read lands 16 bytes late: dropped</text>
   <text x="20" y="330" class="small">Candidates: every init_task word pair whose two words are kernel VAs the image does not place (slab).</text>
-  <text x="20" y="348" class="small">Each hop is read through the page tables (Tier B); Tier A cannot read slab, so every hop is unreadable.</text>
+  <text x="20" y="348" class="small">Each hop is read through the page tables (Tier B); Tier A reads only image-placed VAs, so every hop is unreadable.</text>
   <text x="20" y="366" class="small">Solid: the tasks ring. Dashed: the children list. Offsets for a 64-bit kernel, illustrative.</text>
+  <text x="20" y="384" class="small">init_task.comm reads "swapper/0" on SMP kernels from v3.2, and bare "swapper" otherwise.</text>
 </svg>

@@ -30,7 +30,7 @@ without it.
 |---|---|
 | Kernel object | `extern char _etext[]` declared in [`_etext`](https://elixir.bootlin.com/linux/v6.12/source/include/asm-generic/sections.h#L35), set by the linker script |
 | Used when | the symbol table names `_stext` but not `_etext`. A `CONFIG_KALLSYMS_ALL=n` table keeps `_etext`; a `CONFIG_KALLSYMS=n` kernel has no table to keep it in |
-| Architectures | x86_64 and aarch64. It needs an instruction decoder, BTF to anchor the reader, and a page-table text extent, which needs a declared text ceiling and a page format that states execute permission |
+| Architectures | x86_64 and aarch64. It needs an instruction decoder, [BTF](../../reference/glossary.md#btf) to anchor the reader, and a page-table [text extent](../../reference/glossary.md#text-extent). The extent needs a declared text ceiling and a page format that states execute permission |
 | Kernel versions | every release where `core_kernel_text` compares against `_stext` and `_etext` |
 | Pakunoda function | `etext.recover_etext`, through `text_bounds.recover_etext_symbol` |
 
@@ -57,10 +57,10 @@ same call.
 
 ## How Pakunoda finds it
 
-The post-merge tier runs on the BTF leg, right after the [`_text`](_text.md) tier
+The [post-merge tier](../../reference/glossary.md#post-merge-tier) runs on the BTF leg, right after the [`_text`](_text.md) tier
 ([`pipeline.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline.py#L446)),
 and only when `_etext` is missing and `_stext` is present (`text_bound_gap`). It needs a
-function reader, built from an `init_task` anchor, which in turn needs the kernel's BTF.
+function reader, built from an [`init_task`](../../reference/glossary.md#init-task) anchor, which in turn needs the kernel's BTF.
 
 1. **Measure the text extent.** The verified page-table walker steps up from `_stext` until the
    first page the kernel may not execute. That end is the hint. On x86_64 it is `_etext`
@@ -74,7 +74,7 @@ function reader, built from an `init_task` anchor, which in turn needs the kerne
    arm64).
 4. **Pick `_etext`.** Exactly one value above `_stext` must fall in `(hint − 2 MiB, hint]`
    (`TEXT_END_HINT_SLACK`). The init-text bounds lie elsewhere and fall out.
-5. **De-shift and adopt** with provenance `etext-from-core_kernel_text`. The tier records its
+5. **[De-shift](../../reference/glossary.md#de-shift) and adopt** with provenance `etext-from-core_kernel_text`. The tier records its
    outcome under `etext_tier`.
 
 ```mermaid
@@ -105,8 +105,8 @@ number comes from, and which test pins it. The constants link to their rows in
 
 ### The reader and the frames
 
-**What is read.** The merged table's link-frame `_stext`, moved into the runtime frame by the
-measured [slide](../../reference/glossary.md#slide), and the run's `PostMergeContext`: the
+**What is read.** The merged table's [link-frame](../../reference/glossary.md#link-frame) `_stext`,
+moved into the live frame by the measured [slide](../../reference/glossary.md#slide), and the run's `PostMergeContext`: the
 function reader and the verified page-table walker, both anchored on `init_task`.
 
 **The check.** [`_merge_etext_symbol`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/merged_tiers.py#L113)
@@ -115,7 +115,7 @@ gap test passes, then asks for the context. The context is built only from a `BT
 an `init_task` anchor
 ([`_post_merge_context`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/synthesis_stage.py#L399)).
 That table is the real `.BTF` one, or the research table under `--research`. Without either, the
-refusal is *"no init_task anchor could be computed to read core_kernel_text"*. A context without a
+[refusal](../../reference/glossary.md#decline-refusal) is *"no init_task anchor could be computed to read core_kernel_text"*. A context without a
 body reader gives *"'_etext' was not recovered: no function reader could be built."*
 ([`recover_etext_symbol`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/text_bounds.py#L60)).
 Only a hand-built context lacks one: the pipeline's context always has a body reader.
@@ -160,7 +160,7 @@ in order:
    else *"… pages stay executable for … bytes or more above _stext …"*;
 6. the end must be page-aligned, else *"… the measured end … is not page-aligned."*
 
-The result is `[_stext, end)`. The `__ksymtab` cross-checks that `kernel_text_extent` can apply
+The result is `[_stext, end)`. The [`__ksymtab`](../../reference/glossary.md#ksymtab) cross-checks that `kernel_text_extent` can apply
 are not passed on this route
 ([`_page_table_text_end`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/translation.py#L120)).
 With no walker, or any refusal above, the hint is None and the tier refuses with *"'_etext' was
@@ -178,23 +178,32 @@ as `PFN_ALIGN(_etext)` and marks everything from there non-executable with
 [`set_memory_nx`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/mm/init_64.c#L1397). It
 also frees the gap up to `.rodata` with
 [`free_kernel_image_pages`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/mm/init_64.c#L1409),
-which unmaps it only when page-table isolation (PTI) is on. So the walk stops at the first non-executable page:
-`PFN_ALIGN(_etext)`, not `_etext`. On
-arm64 the linker aligns to
+which unmaps it only when page-table isolation (PTI) or `debug_pagealloc` is on. So the walk stops
+at the first non-executable page: `PFN_ALIGN(_etext)`, not `_etext`.
+
+Older x86_64 kernels differ in two ways. `free_kernel_image_pages` exists from v4.19. Up to v4.18,
+[`free_init_pages`](https://elixir.bootlin.com/linux/v4.18/source/arch/x86/mm/init_64.c#L1286)
+frees the gap by its direct-map address, and only `debug_pagealloc` unmaps it. Up to v5.4 the
+`.notes` section and the exception table still follow `.text`. There
+[`text_end`](https://elixir.bootlin.com/linux/v5.4/source/arch/x86/mm/init_64.c#L1304) is
+`PFN_ALIGN(&__stop___ex_table)`, so the extent also covers those two sections.
+
+On arm64 the linker aligns to
 [`SEGMENT_ALIGN`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/kernel/vmlinux.lds.S#L186)
 before it sets [`_etext`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/kernel/vmlinux.lds.S#L187),
 and everything from there is mapped read-only and execute-never
 ([`RO_DATA`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/kernel/vmlinux.lds.S#L189-L190)),
-so the extent ends at `_etext` exactly. That is why the extent is never published as `_etext`:
-on x86_64 it is off by up to a page. It is the [text extent](../../reference/glossary.md#text-extent)
-other recoveries use to place `.rodata`, for example [`vdso_mapping`](vdso_mapping.md#details).
+so the extent ends at `_etext` exactly. That is why the extent is never published as `_etext`. On
+x86_64 it is off by up to a page, and up to v5.4 also by the `.notes` section and the exception
+table. It is the [text extent](../../reference/glossary.md#text-extent) other recoveries use to
+place `.rodata`, for example [`vdso_mapping`](vdso_mapping.md#details).
 
 **Why the ceiling.** [`_X86_64_MAX_KERNEL_TEXT_SPAN`](../../reference/thresholds.md#x86-64-max-text-span)
 and [`_AARCH64_MAX_KERNEL_TEXT_SPAN`](../../reference/thresholds.md#arm64-max-text-span) are both
 64 MiB, twice the largest kernel `.text` seen. A smaller ceiling would refuse a large build; a
 larger one would let a walk that ran into module space or through a misread table pass.
 
-**Architectures.** x86_32 declares no ceiling, so the first check refuses. Its non-PAE format
+**Architectures.** [x86_32](../../reference/glossary.md#x86-32) declares no ceiling, so the first check refuses. Its non-PAE format
 has no no-execute bit to declare either, and it has no instruction decoder for the next step.
 
 **Pinned by.** [`test_text_extent.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_text_extent.py#L110)
@@ -240,7 +249,7 @@ derivation for it. A `core_kernel_text` that is not inlined is a direct callee o
 because `symbol_put_addr` calls `core_kernel_text` before anything else and the walk is depth
 first.
 
-**Worked example** (illustrative, runtime frame). `symbol_put_addr` at `0xffffffff8113c2a0` calls
+**Worked example** (illustrative, live frame). `symbol_put_addr` at `0xffffffff8113c2a0` calls
 `0xffffffff81118e40`. That body holds `cmp rdi, -0x7f000000` (wraps to `0xffffffff81000000`, the
 runtime `_stext`), `cmp rdi, -0x7dffd06f` (`0xffffffff82002f91`), and compares against
 `0xffffffff8355a000` and `0xffffffff835d71e5`. It carries `_stext`, so its four values are
@@ -263,13 +272,16 @@ kept).
 fills the gap through `_adopt_gap_symbols`; the record's `symbols` becomes `["_etext"]`.
 
 **Why this value.** [`TEXT_END_HINT_SLACK`](../../reference/thresholds.md#etext-hint-slack) is
-2 MiB. The extent is `PFN_ALIGN(_etext)` on x86_64 and `_etext` on arm64, so one page of slack
-would do; 2 MiB also admits a walk that ends on a 2 MiB leaf. The upper bound is inclusive
-because on arm64, and on an x86_64 build whose `_etext` is page-aligned, `_etext` equals the
-hint. The init-text bounds fall out at the top: `_sinittext` and `_einittext` bound `.init.text`,
+2 MiB. From v5.5 the extent is `PFN_ALIGN(_etext)` on x86_64, and it is `_etext` on arm64, so one
+page of slack would do there. The 2 MiB slack also admits a walk that ends on a 2 MiB leaf. Up to
+v5.4 the x86_64 extent also covers the `.notes` section and the exception table, so `_etext` lies
+further below the hint by their size. The upper bound is inclusive because on arm64, and on an
+x86_64 build from v5.5 whose `_etext` is page-aligned, `_etext` equals the hint.
+
+The init-text bounds fall out at the top: `_sinittext` and `_einittext` bound `.init.text`,
 which both linker scripts place after `.rodata`, so both lie above the first non-executable page
 and therefore above `hint`. The 2 MiB floor keeps out any lower address a body happens to
-materialise. If two values ever share the window, the uniqueness rule refuses rather than
+build. If two values ever share the window, the uniqueness rule refuses rather than
 guesses.
 
 **Worked example** (illustrative, continued). The extent ends at `hint = 0xffffffff82003000`, so

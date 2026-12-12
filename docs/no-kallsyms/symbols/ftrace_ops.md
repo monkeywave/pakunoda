@@ -28,7 +28,7 @@ Pakunoda publishes the pair whole or refuses it whole.
 | Kernel object | `struct ftrace_ops __rcu *ftrace_ops_list` ([`ftrace_ops_list`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L125)) and `struct ftrace_ops ftrace_list_end` ([`ftrace_list_end`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L88)) |
 | Used when | `KALLSYMS_ALL=n`: the table names the list walker and the registration function but not the two objects |
 | Architectures | x86_64 and aarch64, the architectures with an instruction decoder |
-| Kernel versions | Kernels built with `CONFIG_FUNCTION_TRACER` and `CONFIG_DYNAMIC_FTRACE`. The sentinel's flags differ before 5.11, and both forms are accepted. |
+| Kernel versions | Kernels built with `CONFIG_FUNCTION_TRACER` and `CONFIG_DYNAMIC_FTRACE`, and on aarch64 before 5.16 also with `CONFIG_DYNAMIC_FTRACE_WITH_REGS`. The sentinel's flags differ before 5.11, and both forms are accepted. |
 | Pakunoda function | `recovery.ftrace_ops.recover_ftrace_pair` |
 
 ## What it is in the kernel
@@ -38,7 +38,7 @@ is a global
 [`struct ftrace_ops`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/ftrace.h#L326)
 whose initialiser sets `.func = ftrace_stub`, `.flags = FTRACE_OPS_FL_STUB` and
 `INIT_OPS_HASH(ftrace_list_end)`, which points its `func_hash` at its own
-`local_hash`. In 5.10 and earlier the flags were
+`local_hash`. From 3.9 to 5.10 the flags were
 [`ftrace_list_end`](https://elixir.bootlin.com/linux/v5.10/source/kernel/trace/ftrace.c#L81)
 `FTRACE_OPS_FL_RECURSION_SAFE | FTRACE_OPS_FL_STUB`.
 
@@ -51,7 +51,12 @@ which loads the head and stores a new one. The list walker
 [`arch_ftrace_ops_list_func`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7920)
 loads the head and stops at the sentinel through
 [`while_for_each_ftrace_op`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/ftrace.h#L367).
-Before 5.16 the walker was named `ftrace_ops_list_func`.
+Before 5.16 the walker was named `ftrace_ops_list_func`. An aarch64 build before 5.16 without
+`CONFIG_DYNAMIC_FTRACE_WITH_REGS` has no such function: it lacks
+[`ARCH_SUPPORTS_FTRACE_OPS`](https://elixir.bootlin.com/linux/v5.15/source/arch/arm64/include/asm/ftrace.h#L16)
+and walks with
+[`ftrace_ops_no_ops`](https://elixir.bootlin.com/linux/v5.15/source/kernel/trace/ftrace.c#L7038).
+Pakunoda does not read that function, so it refuses such a build with `FTRACE_NO_CODE_ROUTE_WARNING`.
 
 Pakunoda reads these `struct ftrace_ops` members from BTF:
 [`func`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/ftrace.h#L327),
@@ -59,9 +64,9 @@ Pakunoda reads these `struct ftrace_ops` members from BTF:
 [`flags`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/ftrace.h#L329),
 [`local_hash`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/ftrace.h#L333) and
 [`func_hash`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/ftrace.h#L334).
-The value of
+Pakunoda reads the value of
 [`FTRACE_OPS_FL_STUB`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/ftrace.h#L238)
-is read from the BTF enum, never hard-coded.
+from the BTF enum and never hard-codes it.
 
 ## How Pakunoda finds it
 
@@ -71,9 +76,9 @@ is read from the BTF enum, never hard-coded.
    `ftrace_ops_list_func`) and `__register_ftrace_function`.
 3. **Head.** Take the addresses that `__register_ftrace_function` both loads
    and stores and that the walker loads. Exactly one must remain.
-4. **Sentinel.** Take the addresses the walker refers to other than the head:
-   every address it builds and every upper-half compare immediate (in practice
-   a sign-extended immediate on x86_64, an `adrp`+`add` pair on AArch64). Keep
+4. **Sentinel.** Take the addresses the walker refers to other than the head.
+   These are every address it builds and every upper-half compare immediate: in
+   practice a sign-extended immediate on x86_64, an `adrp`+`add` pair on aarch64. Keep
    those with the static initialiser's shape: `next == NULL`, `func_hash`
    pointing at the candidate's own `local_hash`, `func` set, and `flags`
    exactly `STUB` (or `STUB | RECURSION_SAFE` when BTF still defines
@@ -106,8 +111,8 @@ The [config witness](tty_drivers.md#config-witness) runs first: a kernel whose B
 `struct ftrace_ops` was built without
 [`FUNCTION_TRACER`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/Kconfig#L200), and
 both names are not applicable. How a body is read and decoded is explained once under
-[Decoding the function that names the object](tty_drivers.md#code-anchored-step). Every refusal
-below is filed under both names
+[Decoding the function that names the object](tty_drivers.md#code-anchored-step). The recovery
+files every refusal below under both names
 ([`_refuse_both`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/ftrace_ops.py#L184)).
 
 ### The BTF layout and the stub flag
@@ -128,10 +133,10 @@ All five members must resolve, and `flags` must be 4 bytes or one pointer wide, 
 `FTRACE_NO_BTF_LAYOUT_WARNING` refuses. Across all BTF enums, named or not, `FTRACE_OPS_FL_STUB`
 must have exactly one value
 ([`_enumerator_value`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/ftrace_ops.py#L218)),
-or `FTRACE_NO_STUB_FLAG_WARNING` refuses. `FTRACE_OPS_FL_RECURSION_SAFE` is read the same way and
-may be absent.
+or `FTRACE_NO_STUB_FLAG_WARNING` refuses. Pakunoda reads `FTRACE_OPS_FL_RECURSION_SAFE` the same
+way. It can be absent, as it is from 5.11 on.
 
-**Why these.** The offsets are the build's own statement, so no layout is assumed. `local_hash`
+**Why these.** The offsets are the build's own statement, so Pakunoda assumes no layout. `local_hash`
 and `func_hash` are declared only under `CONFIG_DYNAMIC_FTRACE`, so a tracer built without it
 refuses here. `flags` is `unsigned long` at v6.12, a word, and the width test reads it either way.
 
@@ -154,9 +159,11 @@ and writes it ([`rcu_assign_pointer`](https://elixir.bootlin.com/linux/v6.12/sou
 The walker's inlined
 [`__ftrace_ops_list_func`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7863)
 starts with [`do_for_each_ftrace_op`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/ftrace.c#L7879)`(op, ftrace_ops_list)`,
-a load of the head. Neither function is exported: under `CONFIG_KALLSYMS=n` no body reads and
-`FTRACE_NO_CODE_ROUTE_WARNING` refuses. That regime cannot carry a tracer anyway, because
-`FUNCTION_TRACER` does [`select KALLSYMS`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/Kconfig#L203).
+a load of the head. Neither function is exported, so the [`__ksymtab`](../../reference/glossary.md#ksymtab) carve cannot name them.
+A `CONFIG_KALLSYMS=n` kernel has no function tracer, because `FUNCTION_TRACER` does
+[`select KALLSYMS`](https://elixir.bootlin.com/linux/v6.12/source/kernel/trace/Kconfig#L203).
+Its BTF then has no `struct ftrace_ops` definition, and the config witness marks both names not
+applicable.
 
 **The check** ([`_list_head`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/ftrace_ops.py#L232)).
 The candidates are `loaded_and_stored(register) ∩ LOAD targets(walker)`. Exactly one must remain,
@@ -181,16 +188,17 @@ witness: it removes any other address that registration loads and stores.
 loop runs while `op != &ftrace_list_end`
 ([`while_for_each_ftrace_op`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/ftrace.h#L367)).
 On x86_64 that address is usually a sign-extended 32-bit compare immediate; on aarch64 it is built
-by `adrp`+`add`. For each candidate the words at `next`, `func_hash`, `flags` and `func` are read.
+by `adrp`+`add`. For each candidate, Pakunoda reads the words at `next`, `func_hash`, `flags`
+and `func`.
 
 **The check.** [`compared_addresses`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/code_anchored.py#L266)
-returns the walker's address-building references plus every compare immediate that, wrapped
-modulo 2^(8 × pointer size), lies in the upper half of the address space.
+returns the walker's address-building references. It adds every compare immediate that lies in
+the upper half of the address space once wrapped modulo 2^(8 × pointer size).
 [`_is_list_end`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/ftrace_ops.py#L255)
 keeps a candidate when all four hold: `next == 0`; `func_hash == candidate + offsetof(local_hash)`;
 `flags` is in the exact set `{STUB}`, or `{STUB, STUB | RECURSION_SAFE}` when BTF still defines
-`FTRACE_OPS_FL_RECURSION_SAFE`; and `func` reads as a non-NULL kernel pointer. A 4-byte `flags`
-is read as a `u32`, a word-wide one as a plain word, not as a pointer
+`FTRACE_OPS_FL_RECURSION_SAFE`; and `func` reads as a non-NULL kernel pointer. Pakunoda reads a
+4-byte `flags` as a `u32` and a word-wide one as a plain word, not as a pointer
 ([`_flags`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/ftrace_ops.py#L265)).
 Exactly one candidate must pass, or `FTRACE_LIST_END_NOT_UNIQUE_WARNING` refuses.
 
@@ -207,11 +215,11 @@ points `func_hash` at itself but carries `INITIALIZED | PID`. Reading a word-wid
 pointer would turn the small value `0x20` into "unreadable". The upper-half rule keeps a 32-bit
 compare of a small count out of the candidates. No calibrated number is involved.
 
-![The head as the one address loaded and stored by __register_ftrace_function and loaded by the walker; the sentinel candidate's next, func, flags and self-pointing func_hash; the next chain from the head reaching the sentinel](../../assets/diagrams/ftrace-ops-head-sentinel.svg)
+![The head as the one address that __register_ftrace_function loads and stores and the walker loads; the sentinel candidate's func, next and flags words and its func_hash at +0x58 pointing at its own local_hash at +0x28; the next chain from the head reaching the sentinel](../../assets/diagrams/ftrace-ops-head-sentinel.svg)
 
 **Worked example** (illustrative). The x86_64 walker holds `cmp rax, -0x7c9b73c0`. Wrapped modulo
-2^64 that is `0xffffffff83648c40`. There `next` reads 0, `func` reads `0xffffffff810c2e10`,
-`flags` reads `0x20` (`FTRACE_OPS_FL_STUB`), and `func_hash` reads `0xffffffff83648c68`, the
+2^64 that is `0xffffffff83648c40`. There `next` reads 0, `func` reads `0xffffffff810c2e10` and
+`flags` reads `0x20` (`FTRACE_OPS_FL_STUB`). `func_hash` reads `0xffffffff83648c68`: the
 candidate plus `0x28`, the offset of `local_hash` at v6.12 on x86_64.
 
 **Pinned by.** [`test_ftrace_ops.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_ftrace_ops.py#L176):
@@ -236,13 +244,13 @@ arrival, refuses with `FTRACE_CHAIN_BROKEN_WARNING`. With no tracer registered `
 sentinel and the chain has zero steps.
 
 **Why 256.** A heuristic bound, not calibrated. It counts registered `ftrace_ops`, which are few
-on a running system. Too small would refuse a genuine pair on a host with many tracers; too large
-only lengthens the walk before a loop is refused. The check proves that head and sentinel belong
+on a running system. A smaller bound would refuse a genuine pair on a host with many tracers. A
+larger one only makes the walk follow a loop longer before it refuses. The check proves that head and sentinel belong
 to one list, which neither code test shows alone.
 
 **Worked example** (illustrative). `*head` reads `0xffff888103a2f000`, a registered ops in the
-heap; its `next` reads `0xffffffff83648c40`, the sentinel. Both names are published under the
-route `recovery.ftrace_ops`.
+heap; its `next` reads `0xffffffff83648c40`, the sentinel. Pakunoda publishes both names under
+the route `recovery.ftrace_ops`.
 
 **Pinned by.** [`test_ftrace_ops.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_ftrace_ops.py#L184):
 `test_head_pointing_straight_at_sentinel_is_accepted` and
@@ -256,10 +264,10 @@ the `function_trace_op` decoy as the head. The real head can also already point
 at a heap `ftrace_ops`. Requiring a load and a store in the registration path and a load
 in the walker leaves the single list head.
 
-The sentinel test is an exact match on the initialiser. The flags are compared
-against an exact set, not a "STUB bit set" test, so `global_ops`, which also
-passes the self-hash test, is rejected by its flags. A word-wide `flags` is
-read as a plain word, because a pointer read would reject a small value such
+The sentinel test is an exact match on the initialiser. The check compares the
+flags against an exact set, not a "STUB bit set" test. So `global_ops`, which
+also passes the self-hash test, fails on its flags. The check reads a word-wide
+`flags` as a plain word, because a pointer read would reject a small value such
 as `FTRACE_OPS_FL_STUB`. The final chain check proves the head and the
 sentinel belong to one list.
 
@@ -271,9 +279,12 @@ Both names always carry the same refusal.
   names are not applicable (`config_gate.py`). `recover_ftrace_pair` returns
   `FTRACE_ABSENT_BY_CONFIG_WARNING` for this case only when it is called
   directly. A pipeline run never files it.
-- `FTRACE_NO_CODE_ROUTE_WARNING`: neither walker or no
-  `__register_ftrace_function` could be read. `CONFIG_FUNCTION_TRACER` selects
-  `CONFIG_KALLSYMS`, so a `KALLSYMS=n` kernel has no ftrace names to read.
+- `FTRACE_NO_CODE_ROUTE_WARNING`: Pakunoda found no body for either list walker, or no
+  body for `__register_ftrace_function`. An aarch64 build before 5.16 without
+  `CONFIG_DYNAMIC_FTRACE_WITH_REGS` gets this refusal, because its walker is
+  `ftrace_ops_no_ops`. A `KALLSYMS=n` kernel never reaches it:
+  `CONFIG_FUNCTION_TRACER` selects `CONFIG_KALLSYMS`, so such a kernel has no
+  function tracer.
 - `FTRACE_NO_BTF_LAYOUT_WARNING`: a member is missing, or `flags` has an
   unexpected width.
 - `FTRACE_NO_STUB_FLAG_WARNING`: the BTF enums give `FTRACE_OPS_FL_STUB` no

@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 378" width="780" height="378" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 396" width="780" height="396" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">The task ring through task_struct.tasks</title>
-  <desc id="d">Every task_struct embeds a list_head called tasks. The next and prev pointers point at the embedded list_head of the neighbouring task, not at its start, so the task base is the node address minus the offset of tasks (container_of). The ring starts at init_task, runs through PID 1 and kthreadd, and closes back at init_task. kthreadd's prev equals init_task's next: kthreadd is two hops along. Only thread-group leaders join the ring; the other threads of a process are linked through thread_node on their signal_struct's thread_head instead.</desc>
+  <desc id="d">Every task_struct embeds a list_head called tasks. The next and prev pointers point at the embedded list_head of the neighbouring task, not at its start, so the task base is the node address minus the offset of tasks (container_of). The ring starts at init_task, runs through PID 1 and kthreadd, and closes back at init_task. kthreadd's prev equals init_task's next: kthreadd is two hops along. Only thread-group leaders join the ring; the other threads of a process are linked through thread_node on their signal_struct's thread_head instead. init_task's comm reads swapper/0 only on SMP kernels from v3.2; a CONFIG_SMP=n build or an older kernel keeps bare swapper.</desc>
   <style>
     svg { color: #1f2328; }
     .task { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -53,7 +53,7 @@
 
   <!-- comm and pid -->
   <text x="40"  y="182" class="small">pid  = 0</text>
-  <text x="40"  y="200" class="small">comm = "swapper/0"</text>
+  <text x="40"  y="200" class="small">comm = "swapper/0"*</text>
   <text x="235" y="182" class="small">pid  = 1</text>
   <text x="235" y="200" class="small">first child</text>
   <text x="430" y="182" class="small">pid  = 2</text>
@@ -80,4 +80,5 @@
   <text x="20" y="324" class="small">Each pointer names the neighbour's list_head, not its base. container_of: task = node − offsetof(task_struct, tasks).</text>
   <text x="20" y="342" class="small">The walk starts at init_task, follows tasks.next, and stops when it is back at &amp;init_task.tasks.</text>
   <text x="20" y="360" class="small">Only thread-group leaders join the ring (copy_process); a process's other threads are not on it.</text>
+  <text x="20" y="378" class="small">* "swapper/0" on SMP kernels from v3.2; a CONFIG_SMP=n build or an older kernel keeps bare "swapper".</text>
 </svg>

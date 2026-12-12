@@ -26,7 +26,7 @@ every key event; `linux.keyboard_notifiers` walks it to find callbacks outside k
 | | |
 |---|---|
 | Kernel object | `static struct atomic_notifier_head keyboard_notifier_list` defined by [`keyboard_notifier_list`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/vt/keyboard.c#L161) |
-| Used when | the symbol table does not name it: `KALLSYMS_ALL=n`, or `KALLSYMS=n`, where the two exported wrappers still have names. BTF is required. |
+| Used when | the symbol table does not name it: `KALLSYMS_ALL=n`, or `KALLSYMS=n`, where the two exported wrappers still have names. BTF, or the research table under `--research`, is required. |
 | Architectures | x86_64 and aarch64. The route decodes code, and only these two architectures have a decoder. |
 | Kernel versions | Any kernel whose BTF defines `struct keyboard_notifier_param`. Without it the build has no VT keyboard and the name is not sought (`config_gate._CONFIG_WITNESSES`). |
 | Pakunoda function | `recovery.notifier_heads.recover_keyboard_notifier_list`, run by `symbol_synthesis.static_objects.StaticObjectsStep` |
@@ -44,7 +44,9 @@ of a chain of
 [`struct notifier_block`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/notifier.h#L54),
 each with a
 [`notifier_call`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/notifier.h#L55)
-callback. The keyboard driver calls every callback on the chain for each key event.
+callback. For each key event, the keyboard driver calls the callbacks on the chain in order, until
+one of them stops the chain
+([`NOTIFY_STOP_MASK`](https://elixir.bootlin.com/linux/v6.12/source/kernel/notifier.c#L98)).
 
 The module docstring notes that the object sits in `.bss` with a NULL `head` as a rule, so there
 is no structure to scan for. Two exported one-line wrappers name it:
@@ -72,7 +74,7 @@ one call.
 3. Each wrapper must pass exactly one address. When both are readable, they must pass the same
    one.
 4. BTF gives the offsets of the lock word, `head` and `notifier_call`. The candidate must look
-   like an idle head: its spinlock word reads 0, and `head` is NULL or points at a
+   like an idle head: its spinlock word reads 0. Its `head` is NULL or points at a
    `notifier_block` whose `notifier_call` is non-zero and a kernel text address.
 
 ```mermaid
@@ -84,21 +86,21 @@ config:
 flowchart TD
     A(sweep both wrappers) --> B(argument-0 address of each)
     B --> C{one, and agree?}
-    C -->|yes| D(lock word reads 0)
+    C -->|yes| D(BTF layout, lock word reads 0)
     D -->|yes| E{head NULL or text?}
     E -->|yes| P[keyboard_notifier_list named]
     A -->|none readable| X[withheld or not recovered]
     C -->|no| X
-    D -->|no| X
+    D -->|no layout, or not 0| X
     E -->|no| X
 ```
 
 ## Details
 
-The [config witness](tty_drivers.md#config-witness) runs first: a kernel whose BTF has no
+The [config witness](tty_drivers.md#config-witness) runs first. A kernel whose BTF has no
 [`struct keyboard_notifier_param`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/keyboard.h#L11)
 was built without [`CONFIG_VT`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/vt/Makefile#L7),
-the option that compiles `keyboard.c`, and the name is not applicable. How a body is
+the option that compiles `keyboard.c`, so the name is not applicable. How a body is
 read and decoded is explained once under
 [Decoding the function that names the object](tty_drivers.md#code-anchored-step).
 
@@ -110,7 +112,7 @@ and [`unregister_keyboard_notifier`](https://elixir.bootlin.com/linux/v6.12/sour
 Each is one call,
 [`atomic_notifier_chain_register`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/vt/keyboard.c#L165)`(&keyboard_notifier_list, nb)`
 and [`atomic_notifier_chain_unregister`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/vt/keyboard.c#L171)`(&keyboard_notifier_list, nb)`.
-Both are exported, so both read by name under `CONFIG_KALLSYMS=n` too.
+Both are exported, so Pakunoda reads both by name under `CONFIG_KALLSYMS=n` too.
 
 **The check** ([`_wrapper_argument`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/notifier_heads.py#L134)).
 For each wrapper the dump names,
@@ -151,19 +153,19 @@ its [`lock`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/notifie
 word. When that path is absent or its type has size 0, the route uses the whole `lock` instead
 ([`_LOCK_WORD_PATHS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/notifier_heads.py#L55),
 [`_head_layout`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/notifier_heads.py#L153)).
-Without a lock word of non-zero size, `atomic_notifier_head.head` and
-`notifier_block.notifier_call` in BTF the route refuses with
-`KEYBOARD_NOTIFIER_LIST_NO_BTF_WARNING`.
+The route refuses with `KEYBOARD_NOTIFIER_LIST_NO_BTF_WARNING` when BTF lacks a lock word of
+non-zero size, `atomic_notifier_head.head` or `notifier_block.notifier_call`.
 
 **The check** ([`_shape_refusal`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/notifier_heads.py#L168)).
 All bytes of the lock word must read and be zero. Otherwise
 `KEYBOARD_NOTIFIER_LIST_LOCKED_WARNING` refuses.
 
 **Why zero, and why the inner word first.** An unlocked spinlock is all zero bits, and the head is
-locked only while a notifier is being added or removed. The inner word is tried first because
-`CONFIG_DEBUG_SPINLOCK` initialises `magic` and `owner_cpu` beside the lock word to non-zero
-values, so a whole-`lock` test would refuse an idle head on a debug kernel. No threshold is
-involved.
+locked only while a notifier is being added or removed. The route tries the inner word first.
+`CONFIG_DEBUG_SPINLOCK` initialises `magic`, `owner_cpu` and `owner` beside the lock word to
+non-zero values
+([`SPIN_DEBUG_INIT`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/spinlock_types_raw.h#L54)).
+A whole-`lock` test would refuse an idle head on such a debug kernel. No threshold is involved.
 
 **Pinned by.** [`test_notifier_heads.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_notifier_heads.py#L182):
 `test_locked_lock_is_refused`, `test_unreadable_lock_is_refused`, `test_missing_btf_is_refused`.
@@ -182,13 +184,13 @@ must be non-zero and accepted by the run's kernel-text predicate. Anything else 
 `KEYBOARD_NOTIFIER_LIST_BAD_HEAD_WARNING`. Only the first block is read; the chain is not walked.
 
 **Why this test.** The module docstring records that the object sits in `.bss` with a NULL
-`head` as a rule, so an empty chain is the expected state, not a weak one. A registered notifier
-is a `notifier_block` whose callback is code. The test separates the head from a neighbouring
+`head` as a rule. An empty chain is therefore the expected state, not a weak one. A registered
+notifier is a `notifier_block` whose callback is code. The test separates the head from a neighbouring
 static that happens to hold a pointer, without asking which callback it is.
 
 **Worked example** (illustrative). `0xffff800082a4f3c8` holds a zero lock word and a NULL `head`:
-`keyboard_notifier_list` is published under the route `recovery.notifier_heads`. Had `head` read
-`0xffff0000c1d2e000`, the word at its `notifier_call` offset would have to be a text address such
+`keyboard_notifier_list` is published under the route `recovery.notifier_heads`. If `head` reads
+`0xffff0000c1d2e000` instead, the word at its `notifier_call` offset must be a text address, such
 as `0xffff8000809a1b20`.
 
 **Pinned by.** [`test_notifier_heads.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_notifier_heads.py#L194):
@@ -198,8 +200,8 @@ and `test_unreadable_head_member_is_refused`.
 ## Why the answer is unique
 
 Each wrapper is a single call whose first argument is the head, so the code names exactly one
-address, and two independent bodies must agree on it. The value checks then confirm the type: an
-unlocked spinlock and a chain that is empty or starts with a real callback. The lock word is read
+address. When both bodies are readable, they must agree on it. The value checks then confirm the
+type: an unlocked spinlock and a chain that is empty or starts with a real callback. The lock word is read
 at `lock.rlock.raw_lock` first, because `CONFIG_DEBUG_SPINLOCK` sets non-zero debug fields next to
 an unlocked lock word.
 
@@ -209,8 +211,8 @@ an unlocked lock word.
 - `KEYBOARD_NOTIFIER_LIST_AMBIGUOUS_WARNING`: a wrapper passes zero or several addresses as its
   first argument.
 - `KEYBOARD_NOTIFIER_LIST_DISAGREE_WARNING`: the two wrappers name different addresses.
-- `KEYBOARD_NOTIFIER_LIST_NO_BTF_WARNING`: BTF does not describe `atomic_notifier_head.lock`,
-  `atomic_notifier_head.head` and `notifier_block.notifier_call`.
+- `KEYBOARD_NOTIFIER_LIST_NO_BTF_WARNING`: BTF lacks a lock word of non-zero size in
+  `atomic_notifier_head.lock`, or `atomic_notifier_head.head`, or `notifier_block.notifier_call`.
 - `KEYBOARD_NOTIFIER_LIST_LOCKED_WARNING`: the spinlock word is unreadable or non-zero.
 - `KEYBOARD_NOTIFIER_LIST_BAD_HEAD_WARNING`: `head` is unreadable, or names a block whose
   `notifier_call` is not a kernel text address.

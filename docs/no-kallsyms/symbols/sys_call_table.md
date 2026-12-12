@@ -28,26 +28,33 @@ for the profile's sake.
 | Kernel object | `const sys_call_ptr_t sys_call_table[]` defined in [`sys_call_table`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/entry/syscall_64.c#L24) (x86_64) and `const syscall_fn_t sys_call_table[__NR_syscalls]` in [`sys_call_table`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/kernel/sys.c#L60) (aarch64) |
 | Used when | kallsyms does not name the table: it is data, so a `CONFIG_KALLSYMS_ALL=n` table drops it, and a `CONFIG_KALLSYMS=n` kernel has no table at all |
 | Architectures | x86_64 and aarch64. The two compat tables are x86_64 only. x86_32 has no signature row |
-| Kernel versions | the named route spans the 4.17 handler rename (`sys_read` and `__x64_sys_read` are both accepted). The name-free route has measured floors: x86_64 5.4, aarch64 5.15 |
+| Kernel versions | the named route spans the `pt_regs` handler rename (4.17 on x86_64, 4.19 on aarch64) and accepts both `sys_read` and `__x64_sys_read`. The name-free route has measured floors: x86_64 5.4, aarch64 5.15 |
 | Pakunoda function | `fingerprints.recover_array_symbols`, `sys_call_table_name_free.with_name_free_tables` |
 
 ## What it is in the kernel
 
 Each slot of the array holds the handler for one system-call number. The numbers are the
-userspace ABI, so `read` is slot 0 on x86_64 and slot 63 on aarch64 for good. Numbers that were
-never assigned, or were retired, point at the not-implemented stub. On x86_64 the table generator
-fills every gap with
+userspace ABI, so `read` is slot 0 on x86_64 and slot 63 on aarch64 for good.
+
+Numbers that were [never assigned](../../reference/glossary.md#never-assigned-slot), or were
+retired, point at the not-implemented stub. On x86_64 the table generator fills every gap with
 [`sys_ni_syscall`](https://elixir.bootlin.com/linux/v6.12/source/scripts/syscalltbl.sh#L65).
 On aarch64 the initialiser first sets every slot to
 [`__arm64_sys_ni_syscall`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/kernel/sys.c#L61)
-and then overwrites the assigned ones. The stub ends in
-[`sys_ni_syscall`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sys_ni.c#L20), which
-returns `-ENOSYS`.
+and then overwrites the assigned ones. Every stub returns `-ENOSYS`. The aarch64 stub calls
+[`sys_ni_syscall`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sys_ni.c#L20) for it. On
+x86_64 the slot holds `__x64_sys_ni_syscall`, which
+[`SYSCALL_DEFINE0(ni_syscall)`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/entry/common.c#L453)
+defines to return `-ENOSYS` itself.
 
-On x86_64 the array is no longer the dispatch path. Since mainline 6.9 the 64-bit entry path calls the switch
-function [`x64_sys_call`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/entry/syscall_64.c#L30),
-and the kernel keeps `sys_call_table` only for the syscall tracer (the comment above its
-definition says so). The same change replaced the compat *arrays* with functions. At v6.12 there
+On x86_64 the array is no longer the dispatch path. Up to v6.8 the 64-bit entry path called
+through [`sys_call_table`](https://elixir.bootlin.com/linux/v6.8/source/arch/x86/entry/common.c#L52).
+Since mainline 6.9 it calls the switch function
+[`x64_sys_call`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/entry/syscall_64.c#L30).
+The kernel keeps `sys_call_table` only for the syscall tracer, as the comment above its
+definition says.
+
+The same change replaced the compat *arrays* with functions. At v6.12 there
 is no `ia32_sys_call_table` and no `x32_sys_call_table`, only
 [`ia32_sys_call`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/entry/syscall_32.c#L38)
 and [`x32_sys_call`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/entry/syscall_x32.c#L19).
@@ -55,9 +62,10 @@ The `sys_call_table` that `syscall_32.c` still defines at v6.12 is the native 32
 only under `CONFIG_X86_32`. The last release with the compat arrays is v6.8:
 [`ia32_sys_call_table`](https://elixir.bootlin.com/linux/v6.8/source/arch/x86/entry/syscall_32.c#L23)
 and [`x32_sys_call_table`](https://elixir.bootlin.com/linux/v6.8/source/arch/x86/entry/syscall_x32.c#L16).
-The change (commit `1e3ad78334a6`) was also backported to the stable trees from 5.15.154, 6.1.85,
-6.6.26 and 6.8.5; 5.10.y and 5.4.y lack it (checked at 5.10.240 and 5.4.294). So the release number alone does not tell
-whether a kernel has the arrays.
+
+The stable trees received the change (commit `1e3ad78334a6`) from 5.15.154, 6.1.85, 6.6.26 and
+6.8.5. The 5.10.y and 5.4.y trees lack it (checked at 5.10.276 and 5.4.302). So the release
+number alone does not tell whether a kernel has the arrays.
 
 On aarch64 the array is still the dispatch path:
 [`el0_svc_common`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/kernel/syscall.c#L73)
@@ -67,20 +75,20 @@ receives it together with
 ## How Pakunoda finds it
 
 Two routes run inside the `function_tables` synthesis step. The step needs a symbol table; without
-one it refuses every fingerprinted name.
+one it refuses every [fingerprinted](../../reference/glossary.md#fingerprint) name.
 
 **Named route (`recover_array_symbols`).** It needs the handler names, which a
 `CONFIG_KALLSYMS_ALL=n` table keeps because they are text.
 
 1. **Open the window.** The search covers the 32 MiB after `_etext` (`TABLE_SEARCH_SPAN`), cut at
    `_end` when that is known. Both ends must translate, and their physical distance must equal the
-   virtual one, so the window is one linear image.
+   virtual one: the window must be a [linear window](../../reference/glossary.md#linear-window).
 2. **Resolve the rows.** Each row (`SYS_CALL_TABLE_X86_64`, `SYS_CALL_TABLE_AARCH64`) names twelve
    handlers at their ABI numbers, for example x86_64 `read`, `write`, `open`, `close` at 0 to 3.
-   An entry whose handler this kernel does not export drops out. A row stays searchable with at
-   least eight entries and one anchor.
-3. **Find anchors.** The address of an anchor handler is searched for verbatim. 64 or more hits
-   mean the value is not rare, and that anchor is skipped.
+   An entry whose handler the symbol table does not name drops out. A row stays searchable with at
+   least eight entries and one anchor, an entry whose address the search looks for verbatim.
+3. **Find anchors.** The search looks for each anchor handler's address in the window. An address
+   with 64 or more hits is not rare, so the search skips that anchor.
 4. **Score candidates.** A base is accepted when at least eight entries hold their handler's
    address at `index × pointer size`.
 5. **Break an x32 tie.** On a `CONFIG_X86_X32` kernel the x32 table matches all twelve entries
@@ -88,17 +96,19 @@ one it refuses every fingerprinted name.
    all hold something other than `__x64_sys_ni_syscall` wins (`X86_64_NATIVE_ONLY_SLOTS`).
 
 **Name-free route (`with_name_free_tables`).** It opens only when a required row's symbol is
-still missing and a page-table text extent exists, which happens when `_etext` is unknown.
+still missing and a page-table [text extent](../../reference/glossary.md#text-extent) exists.
+Pakunoda measures that extent only when `_etext` is unknown.
 
 1. **Choose the slot layout.** The kernel release selects the measured never-assigned slots
    (`NEVER_ASSIGNED_SIGNATURES`). For x86_64 `sys_call_table` that is 103 slots on 5.4, plus 156
    from 5.10 and 212 from 6.8.
 2. **Prefilter.** In the 32 MiB after the text extent, look for runs of at least 64 identical
-   words that point into text (shorter for `ia32_sys_call_table`, whose longest hole is six slots).
-3. **Score.** For every base that puts the row's longest pinned block inside a run: every pinned
-   slot holds the same value N, N's code returns `-ENOSYS` (directly or through one wrapper call),
-   no native-only slot holds N, the table is longer than its highest pinned slot, and at least
-   90 % of the other slots are distinct.
+   words that point into text. The `ia32_sys_call_table` row accepts shorter runs, because its
+   longest pinned block is six slots.
+3. **Score.** Score every base that puts the row's longest pinned block inside a run. Every pinned
+   slot must hold the same value N, and N's code must return `-ENOSYS`, directly or through one
+   wrapper call. The native-only slots must not hold N. The table must be longer than its highest
+   pinned slot, and at least 90 % of the other slots must be distinct.
 4. **Publish.** A find replaces the named route's refusal.
 
 ```mermaid
@@ -121,8 +131,8 @@ flowchart TD
     G -->|0 or 2+| X
 ```
 
-Both routes return a runtime address. The step de-shifts it into the link frame before it is
-published.
+Both routes return a runtime address. The step [de-shifts](../../reference/glossary.md#de-shift)
+it into the [link frame](../../reference/glossary.md#link-frame) before it is published.
 
 ## Details
 
@@ -144,22 +154,26 @@ builds `[_etext, _etext + span)`. The span is the smaller of
 [`TABLE_SEARCH_SPAN`](../../reference/thresholds.md#table-search-span), 32 MiB, and `_end - _etext`.
 The second value applies only when `_end` is known and lies above `_etext`
 ([`_image_data_span`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L1112)).
+
 The first and the last byte of the window must both translate, and their physical distance must be
 exactly `span - 1`. That licenses one subtraction for every hit: a physical hit `p` is the virtual
-address `_etext + (p - phys(_etext))`. If `_etext` is absent or the check fails, every array and
-table name is refused with `FINGERPRINT_NO_WINDOW_WARNING`. Only the two ends are tested, not every
-page between them.
+address `_etext + (p - phys(_etext))`. If `_etext` is absent or the check fails, Pakunoda refuses
+every array and table name with `FINGERPRINT_NO_WINDOW_WARNING`. The check tests only the two ends,
+not every page between them.
 
 **Why this value.** `sys_call_table` is `const`, so the linker puts it in `.rodata`, which follows
-`.text`. The measured distance `sys_call_table - _etext` is at most 2,098,639 bytes (2.0 MiB, an
-x86_64 5.4 build) across 32 kernels: 23 x86_64, 6 arm64 and 3 x86_32 (`etext_to_sys_call_table` in
-`docs/_tools/measurements.json`). On arm64 it never exceeds 8,448 bytes. The same window serves
-`socket_file_ops`, whose largest distance is 3.3 MiB (`etext_to_socket_file_ops`), so the shared
-span has about 9.7 times headroom over the worst case of either. A smaller span would miss a table
-on a build with a large `.rodata` head, and the fingerprint would report "no candidate". A larger
-span reaches past the image when `_end` is unknown: module pages or unmapped addresses there can
-fail the linearity test and refuse the whole step, and every extra megabyte holds more copies of an
-anchor value, which pushes the anchor toward its hit cap.
+`.text`. Across 32 kernels (23 x86_64, 6 arm64 and 3 x86_32), the measured distance
+`sys_call_table - _etext` is at most 2,098,639 bytes. That maximum, 2.0 MiB, comes from an x86_64
+5.4 build (`etext_to_sys_call_table` in `docs/_tools/measurements.json`). On arm64 it never exceeds
+8,448 bytes. The same window serves `socket_file_ops`, whose largest distance is 3.3 MiB
+(`etext_to_socket_file_ops`). So the shared span has about 9.7 times headroom over the worst case
+of either.
+
+A smaller span would miss a table on a build with a large `.rodata` head, and the
+fingerprint would report "no candidate". A larger span
+reaches past the image when `_end` is unknown. Module pages or unmapped addresses there can fail
+the linearity test, and then the whole step refuses. Every extra megabyte also holds more copies of
+an anchor value, which pushes the anchor toward its hit cap.
 
 **Worked example** (illustrative). `_etext` is `0xffffffff82000000` in the live frame and
 translates to physical `0x3e00000`. With `_end` at `0xffffffff83400000` the span is cut to
@@ -176,8 +190,16 @@ translates to physical `0x3e00000`. With `_end` at `0xffffffff83400000` the span
 **What is read.** Nothing from the dump. A row is data: one
 [`ArraySignature`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L207)
 per ABI numbering, listing twelve entries as (system-call number, handler names). Each name has two
-spellings, the 4.17 `pt_regs` wrapper first and the bare `sys_` name second
+spellings, the `pt_regs` wrapper first and the bare `sys_` name second
 ([`_syscall`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L331)).
+The x86_64 wrappers came in 4.17: v4.16 lists
+[`sys_read`](https://elixir.bootlin.com/linux/v4.16/source/arch/x86/entry/syscalls/syscall_64.tbl#L9)
+where v4.17 lists
+[`__x64_sys_read`](https://elixir.bootlin.com/linux/v4.17/source/arch/x86/entry/syscalls/syscall_64.tbl#L11).
+The aarch64 wrappers came in 4.19
+([`__arm64_sys_`](https://elixir.bootlin.com/linux/v4.19/source/arch/arm64/include/asm/syscall_wrapper.h#L67)),
+and v4.18 still fills the table with bare names such as
+[`sys_ni_syscall`](https://elixir.bootlin.com/linux/v4.18/source/arch/arm64/kernel/sys.c#L63).
 The symbol table supplies each handler's address, re-shifted into the live frame.
 
 | Row | Anchors (slot: call) | Other entries (slot: call) |
@@ -201,9 +223,13 @@ When no row is searchable the name is refused with `FINGERPRINT_NO_ABI_WARNING`.
 **Why these entries.** The numbers are the userspace ABI. On x86_64 they come from
 [`read`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/entry/syscalls/syscall_64.tbl#L12),
 [`write`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/entry/syscalls/syscall_64.tbl#L13)
-and the rest of `syscall_64.tbl`; on aarch64 from the generic table, where
-[`__NR_read`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/asm-generic/unistd.h#L172)
-is 63 and there is no `fork`, so `clone` and `openat` stand in. A number never moves once assigned,
+and the rest of `syscall_64.tbl`. On aarch64 they come from the generic table, where
+[`read`](https://elixir.bootlin.com/linux/v6.12/source/scripts/syscall.tbl#L82) is 63. Before
+v6.11, arm64 took the same numbers from `include/uapi/asm-generic/unistd.h`
+([`__NR_read`](https://elixir.bootlin.com/linux/v6.10/source/include/uapi/asm-generic/unistd.h#L172)).
+The generic table has no `fork`, so `clone` and `openat` stand in.
+
+A number never moves once assigned,
 so the offsets cannot drift between releases. On x86_64 the anchors are the four lowest-numbered
 calls, which every kernel builds. On aarch64 they are `openat`, `close`, `read` and `write`. The
 twelve are a choice, not a derivation.
@@ -224,6 +250,7 @@ the hit's virtual address minus the anchor's offset.
 counts the resolved entries whose word equals the expected address exactly; an unreadable word
 counts as disagreement. A base passes at 8 or more
 ([`ArraySignature.min_agreeing`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L220)).
+
 Within one row, the first anchor that yields any passing base ends that row's search
 ([`_passing_candidates`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L1015)).
 [`_candidates_across_rows`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L815)
@@ -234,7 +261,7 @@ refused with `FINGERPRINT_ARRAY_AMBIGUOUS_WARNING`. None is `FINGERPRINT_ARRAY_N
 
 **Why these values.** Both are heuristic bounds, not calibrated. Eight of twelve tolerates a kernel
 built without up to four of the handlers, which then are not named. Set higher, such a kernel is
-refused; set lower, another table of handler pointers could pass. The syscall metadata beside the
+refused; set lower, another table of handler pointers can pass. The syscall metadata beside the
 table also holds handler addresses, which is why agreement only counts at the ABI offsets. The hit
 cap of 64 bounds the work per anchor. Set lower, a common anchor value is abandoned before the real
 table is scored; set higher, more bases are scored for the same answer.
@@ -268,8 +295,9 @@ refused. The aarch64 row has no discriminator.
 [`execve`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/entry/syscalls/syscall_64.tbl#L71) (59)
 carry the ABI `64`, not `common`, because x32 calls them at
 [`rt_sigaction`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/entry/syscalls/syscall_64.tbl#L396)
-512 and up. The x32 table is generated from the `common` and `x32` lines only, and the generator
-fills every number it skips with
+512 and up. Up to v6.8 the build generates the x32 table from the `common` and
+[`x32`](https://elixir.bootlin.com/linux/v6.8/source/arch/x86/entry/syscalls/Makefile#L56) lines
+only. The generator fills every number it skips with
 [`sys_ni_syscall`](https://elixir.bootlin.com/linux/v6.12/source/scripts/syscalltbl.sh#L65). So the
 x32 twin matches all twelve fingerprint entries, which are `common`, and holds the stub in these
 seven slots. `ia32_sys_call_table` cannot tie: its slot 0 is `restart_syscall`, so the `read`
@@ -283,9 +311,10 @@ among them `test_native_table_chosen_over_x32_sibling` and `test_missing_stub_na
 
 **What is read.** Without `_etext` the named route refuses, and with `CONFIG_KALLSYMS=n` no handler
 is named at all. [`with_name_free_tables`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sys_call_table_name_free.py#L170)
-then opens if a required row's symbol is still missing and a page-table text extent exists. The
-extent is measured only when the symbol table lacks `_etext`, from the VMCOREINFO `_stext` through a
-verified walker
+then opens if a required row's symbol is still missing and a page-table text extent exists.
+Pakunoda measures the extent only when the symbol table lacks `_etext`. It walks up from the
+VMCOREINFO `_stext` with a page-table walker that passed its
+[self-test](../../reference/glossary.md#self-test)
 ([`_measure_text_extent`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/translation.py#L27);
 see [`_etext`](_etext.md) and [Page tables](../../how-it-works/page-tables.md)). The route reads
 the 32 MiB after the extent's end once, as pointer-width words, and shares that read between all
@@ -294,24 +323,25 @@ symbols. The kernel release selects the slots each row pins.
 **The check.** Three stages, all in the live frame.
 
 1. **Prefilter** ([`_stub_runs`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sys_call_table_name_free.py#L436)).
-   Find every run of identical words that point into the text extent and are at least
-   [`MIN_STUB_RUN`](../../reference/thresholds.md#sys-call-table-min-stub-run) = 64 long, or the
-   group's longest pinned block when that is shorter
+   Find every run of identical words that point into the text extent. A run must be at least
+   [`MIN_STUB_RUN`](../../reference/thresholds.md#sys-call-table-min-stub-run) = 64 words long, or
+   as long as the group's longest pinned block when that is shorter
    ([`_min_run`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sys_call_table_name_free.py#L405)).
-   It samples every `min_run // 2`-th word, so a long enough run always holds two equal samples.
+   The prefilter samples every `min_run // 2`-th word, so a long enough run always holds two equal
+   samples.
 2. **The stub returns `-ENOSYS`** ([`returns_constant`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sys_call_table_name_free.py#L112)).
-   [`STUB_READ_BYTES`](../../reference/thresholds.md#sys-call-table-stub-read) = 64 bytes of the run's
-   value N are decoded. Either they return a constant, or they decode completely with exactly one
-   callee (one call, or no call and a tail jump) and that callee returns it. The constant must be the
-   row's `stub_return`, -38.
+   Pakunoda decodes [`STUB_READ_BYTES`](../../reference/thresholds.md#sys-call-table-stub-read) = 64
+   bytes of code at the run's value N. Either they return a constant, or they decode completely with
+   exactly one callee that returns it. That callee is the target of the one call, or of a tail jump
+   when there is no call. The constant must be the row's `stub_return`, -38.
 3. **Score every base that puts the row's longest pinned block inside the run**
    ([`_bases_for_run`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sys_call_table_name_free.py#L475),
    [`_accepted_length`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sys_call_table_name_free.py#L490)).
-   Every pinned slot holds N. No native-only slot holds N. The length, the index of the first word
-   that is not a text pointer, is read within
+   Every pinned slot holds N, and no native-only slot holds N. The length is the index of the first
+   word that is not a text pointer. Pakunoda looks for that word within
    [`MAX_TABLE_SLOTS`](../../reference/thresholds.md#sys-call-table-max-slots) = 1024 words (or the
-   row's own `max_slots`), and must lie above the highest pinned slot. Among the slots below the
-   length that do not hold N, at least
+   row's own `max_slots`), and the length must lie above the highest pinned slot. Among the slots
+   below the length that do not hold N, at least
    [`MIN_DISTINCT_FRACTION`](../../reference/thresholds.md#sys-call-table-distinct-fraction) = 90 %
    must be distinct values.
 
@@ -326,13 +356,24 @@ does a number whose line names no entry point, such as
 (134) or [`lookup_dcookie`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/entry/syscalls/syscall_64.tbl#L224)
 (212) ([`sys_ni_syscall`](https://elixir.bootlin.com/linux/v6.12/source/scripts/syscalltbl.sh#L88)).
 On aarch64 the generic table maps retired numbers such as
-[`__NR_nfsservctl`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/asm-generic/unistd.h#L127)
+[`nfsservctl`](https://elixir.bootlin.com/linux/v6.12/source/scripts/syscall.tbl#L56)
 (42) to the stub directly. The function
 [`sys_ni_syscall`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sys_ni.c#L20) returns
 `-ENOSYS`, and [`ENOSYS`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/asm-generic/errno.h#L18)
-is 38. The arm64 slot holds
+is 38.
+
+The arm64 slot holds
 [`__arm64_sys_ni_syscall`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/kernel/sys.c#L41),
-a wrapper that calls it, which is why one level of call is followed. The longest pinned x86_64
+a wrapper that calls it, which is why one level of call is followed. The x86_64 stub
+`__x64_sys_ni_syscall` returns `-ENOSYS` itself from v5.7
+([`ni_syscall`](https://elixir.bootlin.com/linux/v5.7/source/arch/x86/entry/common.c#L430)). In
+v5.5 and v5.6 it was a wrapper that called `sys_ni_syscall`
+([`ni_syscall`](https://elixir.bootlin.com/linux/v5.5/source/arch/x86/entry/syscall_64.c#L13)).
+The 5.4 table holds
+[`sys_ni_syscall`](https://elixir.bootlin.com/linux/v5.4/source/arch/x86/entry/syscall_64.c#L26)
+itself.
+
+The longest pinned x86_64
 block runs from slot 336 up to
 [`pidfd_send_signal`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/entry/syscalls/syscall_64.tbl#L350)
 at 424: 88 slots, so a run of 64 cannot miss it. The distinct-fraction and table-size bounds are
@@ -350,7 +391,7 @@ table with aliased handlers is refused.
 | | 5.10 | 156 ([`_sysctl`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/entry/syscalls/syscall_64.tbl#L168)) |
 | | 6.8 | 212 (`lookup_dcookie`) |
 | aarch64 `sys_call_table` | 5.15 | 42, 244–259, 295–423 |
-| | 6.8 | 18 ([`__NR_lookup_dcookie`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/asm-generic/unistd.h#L74)) |
+| | 6.8 | 18 ([`lookup_dcookie`](https://elixir.bootlin.com/linux/v6.12/source/scripts/syscall.tbl#L30)) |
 
 The floor is the first generation's release. It is where the slot lists were measured from: the
 comment on the x86_64 row records kernels 5.4 to 6.11. Below it there is no data to test against,
@@ -359,10 +400,21 @@ and the route abstains with `NAME_FREE_BELOW_FLOOR_WARNING`; with no release it 
 [`uretprobe`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/entry/syscalls/syscall_64.tbl#L347)
 took it in 6.11.
 
+The two later generations start one release after the kernel change. The kernel retired `_sysctl`
+in v5.9, where v5.8 still lists
+[`sys_sysctl`](https://elixir.bootlin.com/linux/v5.8/source/arch/x86/entry/syscalls/syscall_64.tbl#L167),
+and `lookup_dcookie` in v6.7, where v6.6 still lists
+[`sys_lookup_dcookie`](https://elixir.bootlin.com/linux/v6.6/source/arch/x86/entry/syscalls/syscall_64.tbl#L223).
+The aarch64 slot 18 also became the stub in v6.7
+([`__NR_lookup_dcookie`](https://elixir.bootlin.com/linux/v6.7/source/include/uapi/asm-generic/unistd.h#L74)).
+So a 5.9 or a 6.7 kernel has one hole that the route does not test.
+
 **Worked example** (illustrative). On a 6.8 x86_64 kernel, slot 335 is still unassigned. So the
 prefilter finds one 89-word run of `0xffffffff81091c40` (slots 335–423) at word index 1,401 of the
 window. Its code is `mov rax, -38; ret`. Two bases put slots 336–423 inside the run: index 1,065
-and index 1,066. Base 1,065 fails, because its slot 134 is the real slot 133, which holds a
+and index 1,066.
+
+Base 1,065 fails, because its slot 134 is the real slot 133, which holds a
 handler. At base 1,066 all 105 pinned slots hold the stub, and the seven native-only slots do not.
 The first non-text word is slot 462, and the slots without the stub are all distinct. That base
 is published.
@@ -379,15 +431,18 @@ and [`test_sys_call_table_name_free_rows.py`](https://github.com/monkeywave/paku
 and [`NI_X32_SYS_CALL_TABLE`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/fingerprints.py#L587).
 Both are 64-bit only (`word_bytes=8`) and both have the floor 5.4.
 
-**The check.** These rows are *optional*. They never open the name-free route on their own; they
-are scored only once a required row has opened it. A miss is logged and never filed as a refusal,
-and a find is published only when unique. The ia32 row's longest pinned block is slots 387–392,
+**The check.** These rows are *optional*. They never open the name-free route on their own.
+Pakunoda scores them only once a required row has opened the route. A miss is logged and never
+filed as a refusal, and a find is published only when unique.
+
+The ia32 row's longest pinned block is slots 387–392,
 six slots, so its prefilter accepts runs of six. Its native-only list is every slot that ia32
-assigns while the native or the x32 table leaves it to the stub. The x32 row is capped at `max_slots` = 548:
-x32-only calls fill 512–547, and on 5.4 the linker places `sys_call_table` right after it, so
-without the cap the two would read as one table. Because the route needs a page-table text extent,
-which is only measured when `_etext` is unknown, a kernel whose symbol table names `_etext` never
-gets a compat table from Pakunoda.
+assigns while the native or the x32 table leaves it to the stub. The x32 row is capped at
+`max_slots` = 548, because x32-only calls fill 512–547. On a measured 5.4 build the linker places
+`sys_call_table` right after the x32 table, so without the cap the two would read as one table.
+
+The route needs a page-table text extent, and Pakunoda measures one only when `_etext` is unknown.
+So a kernel whose symbol table names `_etext` never gets a compat table from Pakunoda.
 
 **Why it behaves this way.** At v6.12 the arrays do not exist. The 64-bit entry path calls
 [`x64_sys_call`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/entry/syscall_64.c#L30),
@@ -398,8 +453,9 @@ only because the syscall tracer reads it
 The compat entries became the functions `ia32_sys_call` and `x32_sys_call`, and the arrays
 `ia32_sys_call_table` and `x32_sys_call_table` last exist in v6.8. The change reached the stable
 trees 5.15.154, 6.1.85, 6.6.26 and 6.8.5, so the release cannot tell whether a kernel has them.
-Making the rows optional is the answer: a kernel without the arrays simply yields nothing, and a
-kernel with them yields them only on a unique match. Volatility 3 reads `ia32_sys_call_table` when
+
+The rows are optional for that reason. A kernel without the arrays yields nothing, and a kernel
+with them yields them only on a unique match. Volatility 3 reads `ia32_sys_call_table` when
 the profile names it and skips it otherwise.
 
 **Pinned by.** [`test_sys_call_table_compat_rows.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_sys_call_table_compat_rows.py):
@@ -418,13 +474,15 @@ tag it requires an Intel kernel layer
 so it does not run on arm64 at all. It first disassembles six bytes of `system_call_fastpath`
 (64-bit) or `sysenter_do_call` (32-bit) for a `CMP` immediate
 ([`_get_table_info_disassembly`](https://github.com/volatilityfoundation/volatility3/blob/v2.28.0/volatility3/framework/plugins/linux/malware/check_syscall.py#L87)).
-The pointer size selects the function, so Volatility tries only one of the two. If that gives no
-size, for example because the profile does not name the function, it falls back to two counts. It
-takes the smaller positive value of them
-([`_get_table_info_other`](https://github.com/volatilityfoundation/volatility3/blob/v2.28.0/volatility3/framework/plugins/linux/malware/check_syscall.py#L77)):
-the number of `__syscall_meta__*` symbols
-([`_get_table_size_meta`](https://github.com/volatilityfoundation/volatility3/blob/v2.28.0/volatility3/framework/plugins/linux/malware/check_syscall.py#L64)),
-and the distance to the next symbol above the table divided by the pointer size
+The pointer size selects the function, so Volatility tries only one of the two.
+
+If that gives no
+size, for example because the profile does not name the function, Volatility falls back to two
+counts. It takes the smaller positive value of the two
+([`_get_table_info_other`](https://github.com/volatilityfoundation/volatility3/blob/v2.28.0/volatility3/framework/plugins/linux/malware/check_syscall.py#L77)).
+The first is the number of `__syscall_meta__*` symbols
+([`_get_table_size_meta`](https://github.com/volatilityfoundation/volatility3/blob/v2.28.0/volatility3/framework/plugins/linux/malware/check_syscall.py#L64)).
+The second is the distance to the next symbol above the table, divided by the pointer size
 ([`_get_table_size_next_symbol`](https://github.com/volatilityfoundation/volatility3/blob/v2.28.0/volatility3/framework/plugins/linux/malware/check_syscall.py#L41)).
 `ia32_sys_call_table` is sized the same way
 ([the ia32 branch](https://github.com/volatilityfoundation/volatility3/blob/v2.28.0/volatility3/framework/plugins/linux/malware/check_syscall.py#L160-L167)).
@@ -438,14 +496,14 @@ come next, which is why the end symbol matters.
 A system-call number is fixed by the ABI, so eight known handler addresses at eight exact
 offsets do not repeat by accident. A single matching slot is common, though: the syscall
 metadata the kernel keeps beside the table also holds handler addresses. That is why only
-agreement at the ABI's offsets counts, and why a second agreeing base is a refusal rather than
-a tie to break by address.
+agreement at the ABI's offsets counts. It is also why a second agreeing base leads to the
+tie-break or a refusal, never to a choice by address.
 
 Without names, the holes are the signature. Every never-assigned slot of a table holds one value,
 and that value is code that returns `-ENOSYS`. The native table and its x32 twin share most holes,
-so each row also lists slots that must *not* hold the stub. The x32 row is capped at 548 slots,
-because on 5.4 the linker places `sys_call_table` directly after it, and without the cap the two
-would read as one table. Rows for one symbol compete, and the group must agree on a single base.
+so each row also lists slots that must *not* hold the stub. The x32 row is capped at 548 slots.
+On a measured 5.4 build the linker places `sys_call_table` directly after the x32 table, and
+without the cap the two would read as one table. Rows for one symbol compete, and the group must agree on a single base.
 
 ### When it declines
 
@@ -457,9 +515,9 @@ would read as one table. Rows for one symbol compete, and the group must agree o
 - The search ran and no base carried eight entries (`FINGERPRINT_ARRAY_NO_MATCH_WARNING`), or
   several did and the native-only slots did not single one out
   (`FINGERPRINT_ARRAY_AMBIGUOUS_WARNING`).
-- The name-free route abstains when the release is unknown (`NAME_FREE_NO_RELEASE_WARNING`), below
-  every measured floor (`NAME_FREE_BELOW_FLOOR_WARNING`), or when the window after the text extent
-  is not linear (`NAME_FREE_NO_WINDOW_WARNING`). It refuses when nothing passes
+- The name-free route abstains when the release is unknown (`NAME_FREE_NO_RELEASE_WARNING`) or
+  below every measured floor (`NAME_FREE_BELOW_FLOOR_WARNING`). It also abstains when the window
+  after the text extent is not linear (`NAME_FREE_NO_WINDOW_WARNING`). It refuses when nothing passes
   (`NAME_FREE_NO_MATCH_WARNING`) or several bases do (`NAME_FREE_AMBIGUOUS_WARNING`). Its reason is
   appended to the named route's.
 - `ia32_sys_call_table` and `x32_sys_call_table` are *optional*: a kernel built without them, or

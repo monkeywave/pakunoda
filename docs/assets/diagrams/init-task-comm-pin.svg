@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 470" width="780" height="470" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 486" width="780" height="486" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">Rule C: pinning comm, then the one counter pair below it</title>
-  <desc id="d">init_task's window is read from its base up to the next kallsyms symbol or 16 KiB. The idle comm, "swapper/0" followed by a NUL, occurs exactly once and fixes the upper bound. Below it, words that are zero, that point into init_task itself, or that the image cannot place, such as slab pointers, are not candidates. Two candidate pairs of adjacent equal image-placed words remain. The thread_node pair points at init_signals.thread_head, whose first word is a pointer back into init_task, so it is rejected. The real_cred and cred pair points at init_cred, whose first word is the reference count usage, a small number rather than a kernel address, so it survives. A pair past comm, from a static that follows init_task inside the window, is ignored. Offsets and addresses are illustrative.</desc>
+  <desc id="d">init_task's window is read from its base up to the next symbol in the run's symbol table, at most 16 KiB. The idle comm with its NUL occurs exactly once and fixes the upper bound. It reads "swapper/0" on an SMP kernel from v3.2 and bare "swapper" otherwise. Below it, words that are zero, that point to init_task or into the window, or that the image cannot place, such as slab pointers, are not candidates. Two candidate pairs of adjacent equal image-placed words remain. The first word of each pointee is read through Tier B, or through Tier A when no page-table walk proved itself. The thread_node pair points at init_signals.thread_head, whose first word is a pointer back into init_task, so it is rejected. The real_cred and cred pair points at init_cred, whose first word is the reference count usage, a small number rather than a kernel address, so it survives. A pair past comm, from a static that follows init_task inside the window, is ignored. Offsets and addresses are illustrative.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -18,9 +18,9 @@
     </marker>
   </defs>
   <text x="40" y="24" class="lbl">init_task window, one word per row</text>
-  <text x="40" y="40" class="small">(base to next kallsyms symbol, ≤ 16 KiB)</text>
+  <text x="40" y="40" class="small">(base to next symbol in the run's table, ≤ 16 KiB)</text>
   <text x="380" y="24" class="lbl">first word of the pointee</text>
-  <text x="380" y="40" class="small">(read through the image)</text>
+  <text x="380" y="40" class="small">(read via Tier B, else Tier A)</text>
   <text x="640" y="24" class="lbl">verdict</text>
 
   <text x="40" y="66" class="small">⋮</text>
@@ -84,9 +84,10 @@
   <text x="380" y="344" class="small">a static after init_task, in the window</text>
   <text x="640" y="344" class="small">past comm: ignored</text>
   <text x="40" y="380" class="small">+0x4000</text>
-  <text x="108" y="380" class="small">window end (16 KiB cap; a text-only kallsyms names no closer symbol)</text>
+  <text x="108" y="380" class="small">window end (16 KiB cap: no symbol in the run's table lies closer)</text>
 
-  <text x="40" y="414" class="small">Candidate pair: two adjacent equal words, non-zero, a kernel VA, placed by the image, not pointing</text>
-  <text x="40" y="430" class="small">into init_task, below comm. It survives when the pointee's first word is not a kernel VA.</text>
-  <text x="40" y="446" class="small">Exactly one pair must survive. Offsets and addresses are illustrative.</text>
+  <text x="40" y="414" class="small">Candidate pair: two adjacent equal words, non-zero, a kernel VA, placed by the image, neither</text>
+  <text x="40" y="430" class="small">&amp;init_task nor inside the window, and below comm. It survives when its pointee's first word reads</text>
+  <text x="40" y="446" class="small">and is not a kernel VA. Exactly one pair must survive. Offsets and addresses are illustrative.</text>
+  <text x="40" y="462" class="small">The idle comm reads "swapper/0" on SMP kernels from v3.2, and bare "swapper" otherwise.</text>
 </svg>

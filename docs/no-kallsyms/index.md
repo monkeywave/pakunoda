@@ -2,10 +2,10 @@
 
 How Pakunoda names the data symbols that a kernel without a full symbol table leaves unnamed.
 
-Volatility 3 reads a Linux kernel through named globals. It needs the address of `init_task` to
-list processes, the address of `linux_banner` to match a profile, and a page-table root to build
-its address space. A kernel built without a full kallsyms table does not name these addresses
-anywhere Pakunoda would normally look. This page explains where Pakunoda gets them instead and
+Volatility 3 reads a Linux kernel through named globals. It needs the address of [`init_task`](../reference/glossary.md#init-task) to
+list processes, of [`linux_banner`](../reference/glossary.md#banner-linux-banner) to match a profile, and of a page-table root to build
+its address space. A kernel built without a full [kallsyms](../reference/glossary.md#kallsyms) table does not name these addresses
+anywhere Pakunoda normally looks. This page explains where Pakunoda gets them instead and
 which rules every recovery follows. The [symbol pages](symbols/index.md) then document each
 symbol one at a time.
 
@@ -15,31 +15,38 @@ Two build options decide what kallsyms holds.
 
 [`KALLSYMS`](https://elixir.bootlin.com/linux/v6.12/source/init/Kconfig#L1810) builds the
 compressed symbol table into the kernel image at all. Without it there is no table to decode, and
-the vmcoreinfo note also loses its `kallsyms_*` lines.
+the [vmcoreinfo](../reference/glossary.md#vmcoreinfo) note has no `kallsyms_*` lines. Kernels from v6.0 add those lines only when the
+table exists
+([`kallsyms_names`](https://elixir.bootlin.com/linux/v6.12/source/kernel/vmcore_info.c#L214-L215);
+[`kallsyms_names`](https://elixir.bootlin.com/linux/v6.0/source/kernel/crash_core.c#L495-L496) at
+v6.0), and older kernels never add them.
 
 [`KALLSYMS_ALL`](https://elixir.bootlin.com/linux/v6.12/source/init/Kconfig#L1831) decides whether
 the table names data as well as code. When it is off, the build tool's
 [`symbol_valid`](https://elixir.bootlin.com/linux/v6.12/source/scripts/kallsyms.c#L204) drops every
 symbol outside the text and init-text ranges, unless
 [`all_symbols`](https://elixir.bootlin.com/linux/v6.12/source/scripts/kallsyms.c#L210) is set.
-Only names beginning with `__start_` or `__stop_` survive as section markers. The table then names
-functions and nothing else: `init_task`, `init_mm`, `init_files`, `linux_banner` and the
-page-table root are all absent.
+From v6.10, names beginning with
+[`__start_`](https://elixir.bootlin.com/linux/v6.12/source/scripts/kallsyms.c#L215) or `__stop_`
+survive as section markers; v6.9 drops them too
+([`symbol_valid`](https://elixir.bootlin.com/linux/v6.9/source/scripts/kallsyms.c#L207)). The table
+then names text symbols and, from v6.10, those markers: `init_task`, `init_mm`, `init_files`,
+`linux_banner` and the page-table root are all absent.
 
 | Regime | What kallsyms holds | What is missing |
 |---|---|---|
 | `KALLSYMS_ALL=y` | every symbol | nothing, apart from a few aliases |
-| `KALLSYMS_ALL=n` | text symbols only | every data symbol |
-| `KALLSYMS=n` | nothing | every symbol, and the KASLR slide kallsyms would give |
+| [`KALLSYMS_ALL=n`](../reference/glossary.md#kallsyms-all) | text symbols, plus the `__start_`/`__stop_` section markers from v6.10 | every other data symbol |
+| `KALLSYMS=n` | nothing | every symbol, and the [KASLR](../reference/glossary.md#kaslr) [slide](../reference/glossary.md#slide) that kallsyms gives |
 
-See [Kernel regimes](../how-it-works/regimes.md) for how Pakunoda decides which regime a dump is
+See [Kernel regimes](../how-it-works/regimes.md) for how Pakunoda decides which [regime](../reference/glossary.md#regime) a dump is
 in, and [kallsyms](../how-it-works/kallsyms.md) for how a full table is decoded.
 
 ## What Volatility 3 needs
 
 The contract lives in
 [`core/vol3_contract.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vol3_contract.py).
-`SYMBOL_REQUIREMENTS` lists every global Pakunoda knows how to type, with the ISF type descriptor
+`SYMBOL_REQUIREMENTS` lists every global Pakunoda knows how to type, with the [ISF](../reference/glossary.md#isf) type descriptor
 dwarf2json emits for it. `PLUGIN_CONTRACTS` states, per plugin, which of those symbols must be
 present.
 
@@ -57,7 +64,7 @@ decides whether Volatility loads the profile at all.
 The converse holds too. Most recoveries are expensive, so each costly tier sits behind a
 [demand gate](../reference/glossary.md#demand-gate): it runs only while a name on its list is
 still missing. On a dump whose kallsyms already names everything, those tiers do not run. The
-vmcoreinfo merge and the BTF per-CPU and DATASEC adoption have no demand gate.
+vmcoreinfo merge and the [BTF](../reference/glossary.md#btf) per-CPU and DATASEC adoption have no demand gate.
 [The demand gate](#demand-gate) in Details states exactly which list each gate reads.
 
 ## Where names come from
@@ -75,20 +82,23 @@ Five sources can supply a name without knowing anything about the object behind 
 | `__ksymtab` carve | every exported symbol, `init_task` included | `recovery/ksymtab.py` |
 | BTF per-CPU and DATASEC variables | per-CPU offsets such as `runqueues`, and globals BTF places | `pipeline_stages/percpu.py` |
 | `System.map` in the page cache | lines of a map file someone once read | `recovery/system_map.py`, `recovery/system_map_residue.py` |
-| Donor profile | a related build's link address, proven against the dump | `donor_data_symbols.py` |
+| [Donor](../reference/glossary.md#donor) profile | a related build's link address, proven against the dump | `donor_data_symbols.py` |
 
 **vmcoreinfo.** The note's
 [`VMCOREINFO_SYMBOL`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/vmcore_info.h#L51)
 lines carry runtime addresses. Pakunoda accepts a note only when it describes the running kernel,
 then gap-fills its names and records them under `vmcoreinfo_adopted`. The note is merged before
-the `__ksymtab` carve, because the carve needs the note's image delta and the vet below needs the
+the `__ksymtab` carve, because the carve needs the note's [image delta](../reference/glossary.md#image-delta) and the vet below needs the
 note's names. See [vmcoreinfo](../how-it-works/vmcoreinfo.md).
 
 **The [`__ksymtab`](../reference/glossary.md#ksymtab) carve.** Exports survive a kernel built without kallsyms, because
 [`EXPORT_SYMBOL`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/export.h#L68) depends
-on module support, not on kallsyms.
+on module support, not on kallsyms. The final link adds the object that holds the exports only
+with [`CONFIG_MODULES`](https://elixir.bootlin.com/linux/v6.12/source/scripts/link-vmlinux.sh#L71).
 [`init_task`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L223) is one of the
-exports. Each export becomes a
+exports.
+
+Each export becomes a
 [`struct kernel_symbol`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/internal.h#L35)
 in the
 [`__ksymtab`](https://elixir.bootlin.com/linux/v6.12/source/include/asm-generic/vmlinux.lds.h#L483)
@@ -110,20 +120,25 @@ The entry holds
 ![An array of struct kernel_symbol entries in __ksymtab, with illustrative names. Entry i holds three signed 32-bit offsets, each relative to its own field: value_offset leads to the function kfree in .text, name_offset to the string kfree in __ksymtab_strings, and namespace_offset to the one shared empty string that means no namespace. Notes below list the three layouts Pakunoda decodes and the one it does not.](../assets/diagrams/ksymtab-entry.svg)
 
 `carve_ksymtab` decodes three layouts and keeps the one with the longest run of valid entries:
-`abs64` (before 4.19, two absolute pointers), `prel32_v2` (4.19 to 5.3, two offsets) and
-`prel32_v3` (5.4 on, three offsets). It works on physical dump offsets. The kernel image is
-physically contiguous, so a self-relative offset gives the same answer on physical offsets as on
-virtual addresses. That lets the carve *locate* a relative table without any address translation.
+`abs64` (two absolute pointers), `prel32_v2` (two offsets) and `prel32_v3` (three offsets). On x86
+and arm64 these are the layouts before 4.19, from 4.19 to 5.3, and from 5.4 (see
+[The `__ksymtab` carve](#ksymtab-carve)). The carve works on physical addresses. The kernel image is
+physically contiguous, so a self-relative offset gives the same answer on physical addresses as
+on virtual addresses. That lets the carve *locate* a relative table without any address translation.
 To *name* a virtual address it needs the image delta, the distance between kernel virtual and
 physical addresses.
 
 Finding the right strings blob is the hard part. A dump also holds every process's shared
 libraries, whose `.dynstr` has the same shape, and BTF's string section is denser still. The carve
 ranks candidates by density and then keeps the one that actually has an export table in front of
-it. It also uses the linker's
+it. From v3.0 it also uses the linker's
 [`SORT`](https://elixir.bootlin.com/linux/v6.12/source/include/asm-generic/vmlinux.lds.h#L485)
-order: `__ksymtab` and `__ksymtab_gpl` are each laid down in ascending name order, which lets the
-carve extend a run across per-CPU exports that the value check had to break at.
+order ([`SORT`](https://elixir.bootlin.com/linux/v3.0/source/include/asm-generic/vmlinux.lds.h#L279)
+at v3.0). `__ksymtab` and `__ksymtab_gpl` are each laid down in ascending name order, which lets
+the carve extend a run across per-CPU exports that the value check had to break at. Before v3.0
+the tables keep link order
+([`__ksymtab`](https://elixir.bootlin.com/linux/v2.6.39/source/include/asm-generic/vmlinux.lds.h#L277)
+at v2.6.39).
 
 When the carve cannot name what it found, it returns a reason for the case: no
 `__ksymtab_strings` blob, no `__ksymtab` array before it, a relative table located with no delta
@@ -138,28 +153,31 @@ come out) are in [The `__ksymtab` carve](#ksymtab-carve) under Details.
 `_vetted_carve_image_delta`
 ([`pipeline_stages/kernel_tables.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/kernel_tables.py))
 reads that delta back. The delta comes from the vmcoreinfo note or, on 32-bit x86, from the fixed
-`PAGE_OFFSET`. The vet translates `init_task`, and `init_uts_ns` and `linux_proc_banner` when the
-release is known, and checks what it reads there. Three outcomes are recorded under
-`ksymtab_delta_vet`:
+[`PAGE_OFFSET`](../reference/glossary.md#page-offset). The vet translates `init_task`, and `init_uts_ns` and `linux_proc_banner` when the
+release is known, and checks what it reads there
+([The vetted carve delta](../how-it-works/kaslr.md#the-vetted-carve-delta) gives each check). Three
+outcomes are recorded under `ksymtab_delta_vet`:
 
 - `agreed`: at least one name reads back, so the delta is used.
 - `withheld`: names were checkable and none read back. The carve then runs with no delta: a
-  PREL32 table is only located, and an `abs64` table derives its own. The
+  [PREL32](../reference/glossary.md#prel32) table is only located, and an `abs64` table derives its own. The
   warning `__ksymtab: image delta … withheld: nothing reads back at …` says so.
 - `unchecked`: there was no name to check, so the delta is used unvetted.
 
-**Per-CPU and DATASEC variables.** When BTF is present, its `.data..percpu` DATASEC names every
-per-CPU variable declared with
+**Per-CPU and DATASEC variables.** When BTF carries a `.data..percpu` DATASEC, it names every
+[per-CPU variable](../reference/glossary.md#per-cpu-variable) declared with
 [`DEFINE_PER_CPU`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/percpu-defs.h#L114)
-and gives its offset. `_merge_percpu_datasec` adopts those names. What they become depends on the
+and gives its offset. Not every BTF build has one: see
+[Per-CPU symbols, what BTF says](../how-it-works/percpu.md#what-btf-says-about-them).
+`_merge_percpu_datasec` adopts those names. What they become depends on the
 run's [per-CPU convention](../reference/glossary.md#per-cpu-convention), which
 [`_percpu_convention`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/percpu.py#L123)
 decides once per run:
 
 | Convention | When | Per-CPU offsets |
 |---|---|---|
-| ZERO | x86_64, and the table holds no `__per_cpu_start` at a kernel address | published unchanged, as offsets; nothing is rebased |
-| LINK | arm64 and x86_32 | rebased to an established [`__per_cpu_start`](https://elixir.bootlin.com/linux/v6.12/source/include/asm-generic/vmlinux.lds.h#L1036) plus the offset, or all dropped under one warning |
+| ZERO | x86_64 (zero-based on SMP kernels from v2.6.30 to v6.14), and the table holds no `__per_cpu_start` at a kernel address | published unchanged, as offsets; nothing is rebased |
+| LINK | arm64 and [x86_32](../reference/glossary.md#x86-32) | rebased to an established [`__per_cpu_start`](https://elixir.bootlin.com/linux/v6.12/source/include/asm-generic/vmlinux.lds.h#L1036) plus the offset, or all dropped under one warning |
 | DECLINE | x86_64, but the table states `__per_cpu_start` at a kernel address | the BTF tier adopts nothing |
 
 The frame step,
@@ -172,24 +190,31 @@ also places whole-image DATASEC globals.
 **`System.map` in the page cache.** Distributions leave `/boot/System.map` on disk, and anything
 that reads it leaves a copy in the page cache. That text is in the link frame, the frame the ISF
 wants, so a line needs no KASLR arithmetic. `recovery/system_map.py` scores candidate windows and
-leaves out a repeated name unless exactly one of its lines is globally linked. It refuses a map
+leaves out a repeated name unless exactly one of its lines is globally linked. It [refuses](../reference/glossary.md#decline-refusal) a map
 unless the table recovered so far holds at least 100 names and shares at least 100 with the map.
 Of the shared names, 99 % must agree. `recovery/system_map_residue.py` judges the map page by page
-instead, because a cached file is scattered across memory and `/boot` may hold another kernel's
+instead, because a cached file is scattered across memory and `/boot` can hold another kernel's
 map. A page is adopted only when its own lines agree with an independent oracle. A data-only page
 must instead be sorted, contradict nothing, and sit between validated pages or oracle addresses in
 one frame. The residue tier offers only data lines. Both tiers run on the BTF leg only, after every other tier
-except the post-merge tiers.
+except the [post-merge tiers](../reference/glossary.md#post-merge-tier).
 
 **Donor link address, proven against the dump.** On the no-BTF donor leg, a donor profile states
 where a related build linked `linux_banner`, `init_task`, `init_mm`, `init_files` and
 `swapper_pg_dir`. `derive_donor_data_symbols` places each link address in the dump through the
 banner, `phys = banner_phys + (link − banner_link)`, so the slide cancels. It then proves each
 address by reading the dump there. The banner bytes must match, and `init_task.comm` must name the
-idle task (`swapper/0`, or bare `swapper` on 2.6.26). `init_mm.mmlist` must be an empty list,
-`init_files.fdt` must point at its own `fdtab`, and `init_mm.pgd` must name the root. The two self-references also measure the slide. The
-donor's link address is published unchanged, because Volatility adds the slide itself. See
-[Donors](../usage/donors.md) and the [donor ladder](../no-btf/donor-ladder.md).
+idle task (`swapper/0`, or bare `swapper` before v3.2 or without `CONFIG_SMP`). The `init_mm` check
+assumes that `init_mm.mmlist` is an empty list, so its `next` points at itself. `init_files.fdt` must
+point at its own `fdtab`, and `init_mm.pgd` must name the root. The two self-references also measure
+the slide. The donor's link address is published unchanged, because Volatility adds the slide itself.
+See [Donors](../usage/donors.md) and the [donor ladder](../no-btf/donor-ladder.md).
+
+The `init_mm` self-reference can fail on a kernel that uses swap. When the kernel swaps out an
+anonymous page, it links the `mm_struct` of each process that maps the page onto
+[`init_mm.mmlist`](https://elixir.bootlin.com/linux/v6.12/source/mm/rmap.c#L1910). The
+self-reference then measures a wrong slide. When that slide disagrees with the `init_files` slide,
+or is negative or not page-aligned, the step adopts none of the five symbols.
 
 ### Symbol synthesis
 
@@ -211,10 +236,10 @@ The recoveries fall into a few families:
 |---|---|---|
 | Anchor | an object found by its own signature | `init_task`, `linux_banner` |
 | Pointer chain | follow pointers out of `init_task` to a static global | `init_files`, `init_nsproxy`, `init_net`, `init_pid_ns` |
-| Data scan | scan the image's data window for an object only one candidate fits | `iomem_resource`, `module_kset`, `sysctl_table_root` |
-| List walk | walk a ring from a known member to its static sentinel | `net_namespace_list`, `super_blocks`, `sched_classes` |
-| Fingerprint | identify a table by the function addresses it holds | `socket_file_ops`, `sys_call_table` |
-| Code-anchored | decode a function that touches the object and read its address operand | `log_buf`, `tty_drivers`, `ftrace_ops_list` |
+| Data scan | scan the image's data, either the [data window](../reference/glossary.md#data-window) or a window near `init_task`, for an object only one candidate fits | `iomem_resource`, `module_kset`, `sysctl_table_root` |
+| List walk | walk a ring from a known member to its static [sentinel](../reference/glossary.md#sentinel) | `net_namespace_list`, `super_blocks`, `sched_classes` |
+| [Fingerprint](../reference/glossary.md#fingerprint) | identify a table by the function addresses it holds | `socket_file_ops`, `sys_call_table` |
+| [Code-anchored](../reference/glossary.md#code-anchored) | decode a function that touches the object and read its address operand | `log_buf`, `tty_drivers`, `ftrace_ops_list` |
 | Post-merge | a cheap tier that runs on the merged table, after the synthesis | `_text`, `_etext`, the `*_seq_ops`, `tk_core` |
 
 Code-anchored recovery needs an instruction decoder, and only x86_64 and aarch64 have one
@@ -257,9 +282,10 @@ flowchart LR
 | backstop | records every demanded absence no step explained |
 
 The order carries data. The image phase reads only the kernel image, through arithmetic
-translation, because `init_task` and the globals one pointer away from it are image-resident. The
+translation, because `init_task` and the globals one pointer away from it lie inside the
+[kernel-image window](../reference/glossary.md#kernel-image-window). The
 namespace steps and everything after them read slab objects, so they wait for a verified
-page-table walk: on a `CONFIG_RANDOMIZE_MEMORY` or LA57 kernel the linear map's base is otherwise
+page-table walk: on a `CONFIG_RANDOMIZE_MEMORY` or [LA57](../reference/glossary.md#la57) kernel the linear map's base is otherwise
 unproven. `modules` hands `mod_tree` its head, and the `sys_call_table` end comes last so it sees
 every address the synthesis published.
 
@@ -280,7 +306,7 @@ disagreement.
 
 A recovery publishes an address only when exactly one candidate survives its checks. Two
 survivors, or none, is a refusal. A wrong address under a well-known name is worse than no
-address: Volatility would dereference it and print something that looks like an answer. Each
+address: Volatility dereferences it and prints something that looks like an answer. Each
 symbol page has a section on why its answer is unique and when it declines. Two recoveries
 publish with less checking than their siblings; [What is not checked](#validation-gaps) names them.
 
@@ -335,7 +361,7 @@ runs and can never be checked. Two switches open that [gate](#demand-gate).
 `pakunoda extract --force-recovery` runs named tiers even when nothing they supply is missing:
 `synthesis`, `hardware`, `residue`, `page-cache-map`, `ksymtab`, `tracepoints` and `proc-net`, or
 `all` (`forced_recovery.py`). Nothing is hidden and the merge stays gap-fill, so kallsyms still wins
-every name. What the switch adds is a per-tier cross-check against the emitted table, under
+every name. What the switch adds is a per-tier [cross-check](../reference/glossary.md#cross-check) against the emitted table, under
 `forced_recovery_crosscheck_provenance`: per name, whether the tier agreed, disagreed, was the only
 answer, or refused. A disagreement is also a warning.
 
@@ -387,8 +413,13 @@ that tuple.
 
 **The check.** A name counts as missing only where the kernel can have it. Both lists excuse a
 name the architecture cannot hold (`ArchDefinition.inapplicable_required_symbols`: arm64 has no
-`idt_table`) and a name outside its release window (`SYMBOL_RELEASE_RANGES`: the `*_seq_afinfo`
-tables end at 4.18). The synthesis also drops a name whose BTF
+`idt_table`). They also excuse a name outside its release window (`SYMBOL_RELEASE_RANGES`). The
+`*_seq_afinfo` window ends at 4.18, where those objects lose
+[`seq_fops`](https://elixir.bootlin.com/linux/v4.17/source/include/net/tcp.h#L1755) (v4.17) and
+Volatility reads the `*_seq_ops` instead. The objects themselves remain
+([`tcp4_seq_afinfo`](https://elixir.bootlin.com/linux/v6.12/source/net/ipv4/tcp_ipv4.c#L3296)).
+
+The synthesis also drops a name whose BTF
 [config witness](../reference/glossary.md#config-witness) is absent, so `mod_tree` is demanded
 only where BTF defines `struct mod_tree_root`
 ([`_synthesizable_here`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/synthesis.py#L71)).
@@ -402,7 +433,7 @@ answers for the `log_first_idx` trio, `init_top_pgt` for `init_level4_pgt`.
 | `__tracepoints_ptrs` carve (no-BTF leg) | an unsatisfied required name is in [`TRACEPOINTS_SUPPLIABLE`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/constants.py#L194) ([`_tracepoints_gate_open`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/kernel_tables.py#L390)) | `tracepoints` only |
 | `System.map` page-cache map | any required name is unsatisfied ([`_page_cache_map_wanted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/post_merge.py#L239)) | `page-cache-map` only |
 | `System.map` residue | an unsatisfied required name is one the residue can supply | `residue` |
-| post-merge object tiers (`/proc/net`, timekeeping, static objects) | a BTF table is present (real BTF for the static objects), the synthesis did not run, and a name of the tier's optional set is missing ([`_tier_demand`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/post_merge_tiers.py#L263)) | `proc-net` for the `/proc/net` tier; the timekeeping and static-object tiers have no flag |
+| post-merge object tiers (`/proc/net`, timekeeping, static objects) | a `BTFTypeTable` is present (the real `.BTF` one, or the research table under `--research`), the synthesis did not run, and a name of the tier's optional set is missing ([`_tier_demand`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/post_merge_tiers.py#L263)) | `proc-net` for the `/proc/net` tier; the timekeeping and static-object tiers have no flag |
 | `_text` and `_etext` tiers | the name is missing and `_stext` is present, whether or not the synthesis ran ([`_merge_text_bound`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/post_merge.py#L94)) | no flag |
 
 `TRACEPOINTS_SUPPLIABLE` holds the two table bounds, `__start___tracepoints_ptrs` and
@@ -428,14 +459,14 @@ exception. Its closed gate is recorded through
 a `tracepoints` timing of 0.0 and the warning *"__tracepoints_ptrs skipped: no unsatisfied
 Vol3-required symbol is one the carve supplies (--force-recovery tracepoints runs it)"*.
 
-**Why this rule.** Cost, not correctness. The merge is gap-only in every case, so a tier that ran
-needlessly could not change a name kallsyms supplied. The gates exist because the tiers scan the
+**Why this rule.** Cost, not correctness. The merge is [gap-only](../reference/glossary.md#gap-only) in every case, so a tier that ran
+needlessly cannot change a name kallsyms supplied. The gates exist because the tiers scan the
 dump; the tracepoints carve sweeps the whole dump. A gate that opens on a name the tier cannot
-supply would pay that cost for nothing. That is why the tracepoints carve, and the `__ksymtab`
+supply pays that cost for nothing. That is why the tracepoints carve, and the `__ksymtab`
 carve on the BTF leg, ask for a *suppliable* name rather than any missing one.
 
 **Worked example** (illustrative). An x86_64 BTF kernel built with `KALLSYMS_ALL=n`: kallsyms
-names functions only, so `init_task`, `init_mm` and most demanded names are absent. The
+does not name `init_task`, `init_mm` or the other demanded names, which are all data objects. The
 synthesis gate opens. `init_task` is in `KSYMTAB_SUPPLIABLE`, so the `__ksymtab` gate opens too.
 The same kernel with `KALLSYMS_ALL=y`: every demanded name is present, `init_task` is known,
 and no required name is unsatisfied. Neither gate opens, and the run metadata holds no
@@ -457,7 +488,7 @@ entry layout depends on the kernel:
 
 | Layout | Kernels | Entry | Source |
 |---|---|---|---|
-| `abs64` | before 4.19 | two pointers, value then name | [`kernel_symbol.value`](https://elixir.bootlin.com/linux/v4.18/source/include/linux/export.h#L23), [`kernel_symbol.name`](https://elixir.bootlin.com/linux/v4.18/source/include/linux/export.h#L24) (v4.18) |
+| `abs64` | before 4.19 on x86 and arm64; up to 5.3 without PREL32 | two pointers, value then name | [`kernel_symbol.value`](https://elixir.bootlin.com/linux/v4.18/source/include/linux/export.h#L23), [`kernel_symbol.name`](https://elixir.bootlin.com/linux/v4.18/source/include/linux/export.h#L24) (v4.18) |
 | `prel32_v2` | 4.19 to 5.3 | two `s32` self-relative offsets, 8 bytes | [`value_offset`](https://elixir.bootlin.com/linux/v4.19/source/include/linux/export.h#L62), [`name_offset`](https://elixir.bootlin.com/linux/v4.19/source/include/linux/export.h#L63) (v4.19) |
 | `prel32_v3` | 5.4 on | three `s32` offsets, 12 bytes, the third a namespace | [`namespace_offset`](https://elixir.bootlin.com/linux/v5.4/source/include/linux/export.h#L72) (v5.4), [`namespace_offset`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/internal.h#L39) (v6.12) |
 
@@ -466,8 +497,11 @@ The relative layouts exist only under
 which arrived in 4.19. x86 (both widths) and arm64 select it unconditionally
 ([`HAVE_ARCH_PREL32_RELOCATIONS`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/Kconfig#L199),
 [`HAVE_ARCH_PREL32_RELOCATIONS`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/Kconfig#L184)).
-So on the architectures Pakunoda supports, the release alone picks the layout. The carve does not
-trust a release, though. It decodes all three and keeps the longest run.
+So on x86 and arm64 the release alone picks the layout. An architecture without PREL32 keeps
+absolute pointers, two up to 5.3 and three from 5.4
+([`namespace`](https://elixir.bootlin.com/linux/v5.4/source/include/linux/export.h#L90)); no layout
+decodes the three-pointer form. The carve does not trust a release, though. It decodes all three
+layouts and keeps the longest run.
 
 ![The __ksymtab carve on a physical address line, labelled with the five steps: the strings blob on the right, a search window of at most 16 MiB before it that holds __ksymtab and __ksymtab_gpl, a located run of eight entries, the naming floor under an image delta, and the extension while names ascend with one reset at the gpl boundary. One prel32_v3 entry is enlarged: its name offset lands in the blob, and its value offset lands in the image segment outside the blob.](../assets/diagrams/ksymtab-carve-window.svg)
 
@@ -498,7 +532,7 @@ trust a release, though. It decodes all three and keeps the longest run.
    inside the dump segment that holds the image, outside the strings blob, and, once a delta makes
    its virtual address known, inside the runtime
    [kernel-image window](../reference/glossary.md#kernel-image-window). A PREL32 field resolves
-   as its own address plus the stored offset, so this works on physical offsets with no
+   as its own address plus the stored offset, so this works on physical addresses with no
    translation. Only `prel32_v3` admits a name that is the tail of a longer one, because the
    mergeable strings section came with it
    ([`_kernels_merge_name_tails`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/ksymtab.py#L1306)).
@@ -528,12 +562,14 @@ proposes one, in this order:
   because its runtime addresses could not be [de-shifted](../reference/glossary.md#de-shift)
   ([`_usable_note_image_delta`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/kaslr.py#L186)).
   Both legs merge the note before the carve runs, so the delta is there in one pass.
-- **A build-time constant.** Only x86_32 has one: the image lives in the direct map, so the
+- **A build-time constant.** Only x86_32 has one: the image lives in the [direct map](../reference/glossary.md#direct-map), so the
   [image delta](../reference/glossary.md#image-delta) is `PAGE_OFFSET`, `0xc0000000`, at every
   load base
   ([`fixed_image_delta`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_32.py#L348)).
-  A `CONFIG_VMSPLIT_2G` or `_1G` kernel would differ, which the vet below catches when it has a
-  name to check. x86_64 and
+  Any other `VMSPLIT` option sets another
+  [`PAGE_OFFSET`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/Kconfig#L1482-L1488), and
+  the delta vet catches that when it has a name to check (see
+  [KASLR](../how-it-works/kaslr.md#the-vetted-carve-delta)). x86_64 and
   arm64 have no such constant: their delta is a boot fact, so without a usable note the carve
   only locates.
 
@@ -543,19 +579,25 @@ from a bounded sample. The sample holds at most [`_MAX_DELTA_PROBES`](../referen
 probes and [`_MAX_DELTA_HYPOTHESES`](../reference/thresholds.md#ksymtab-delta-hypotheses) = 4
 distinct deltas.
 
-**Why these values.** `_MAX_NAME_RESETS` is a kernel fact: the linker emits each of `__ksymtab`
-and `__ksymtab_gpl` from
+**Why these values.** `_MAX_NAME_RESETS` is a kernel fact from v3.0. The linker emits each of
+`__ksymtab` and `__ksymtab_gpl` from
 [`___ksymtab`](https://elixir.bootlin.com/linux/v6.12/source/include/asm-generic/vmlinux.lds.h#L485)
-input sections under `SORT`, and the two are contiguous, so one read across both drops in order
-exactly once. `_MIN_ANCHORS` is 2 because a real table can carry only two or three anchors,
-while userspace blobs can carry four. `module_layout` needs `CONFIG_MODVERSIONS`,
-`__stack_chk_fail` needs `CONFIG_STACKPROTECTOR`, and `printk` and `_printk` exclude each other
-across the 5.15 rename. The majority half of the naming floor follows
-from the decoding: a genuine table under the correct delta names nearly every entry, while an
-`abs64` name resolves through the delta, so a wrong delta folds many entries onto one token. A
-PREL32 name does not depend on the delta at all. There a constant delta error would name every
-export at a wrong address, and the floor cannot see it; the delta vet is what catches that case. `_MIN_NAMED_EXPORTS`, `_MIN_TOKENS` and
-`_TABLE_SEARCH_BACK` are heuristic bounds, not calibrated; their rows in the
+input sections under `SORT`. The two are contiguous, so one read across both drops in order
+exactly once. Before v3.0 the tables keep link order, so the extension stops at the second drop.
+`_MIN_ANCHORS` is 2 because a real table can carry only two or three anchors, while userspace
+blobs can carry four. `module_layout` needs `CONFIG_MODVERSIONS`, `__stack_chk_fail` needs
+[`CONFIG_STACKPROTECTOR`](https://elixir.bootlin.com/linux/v6.12/source/kernel/panic.c#L827)
+([`CONFIG_CC_STACKPROTECTOR`](https://elixir.bootlin.com/linux/v4.17/source/kernel/panic.c#L626)
+up to v4.17), and `printk` and `_printk` exclude each other across the 5.15 rename.
+
+The majority half of the naming floor follows from the decoding. A genuine table under the
+correct delta names nearly every entry. An `abs64` name resolves through the delta, so a wrong
+delta folds many entries onto one token. A PREL32 name does not depend on the delta at all. There
+a constant delta error names every export at a wrong address, and the floor cannot see it.
+The delta vet catches that case.
+
+`_MIN_NAMED_EXPORTS`, `_MIN_TOKENS` and `_TABLE_SEARCH_BACK` are heuristic bounds, not
+calibrated. Their rows in the
 [thresholds registry](../reference/thresholds.md#export-crc-and-bug-tables) state what breaks if
 each is too small or too large.
 
@@ -571,7 +613,7 @@ address; reading `init_task` back through that delta is what withholds it.
 
 The `__kcrctab` carve
 ([`recovery/kcrctab.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/kcrctab.py))
-runs on the no-BTF leg after the `__ksymtab` rung and pairs CRC *i* with export *i* of its run.
+runs on the no-BTF leg after the `__ksymtab` carve and pairs CRC *i* with export *i* of its run.
 Its names come from the carve or from `__ksymtab_<name>` symbols. It is gated by its own
 thresholds in the same registry group; see
 [Modversions CRC](../reference/glossary.md#modversions-crc).
@@ -598,8 +640,8 @@ gate and without reading anything at the pointee; a unit test publishes a direct
 way. `init_net` is reached through `init_task.nsproxy` and then `nsproxy.net_ns`, with no
 residency gate on either hop, and the `nsproxy` word is followed before the `init_nsproxy` step
 tests it. Both answers are right whenever `init_task` is the boot task, because the kernel
-initialises those fields to `&init_files` and `&init_net`. They have no check of their own that
-would catch a wrong `init_task`. The no-BTF layout leg's rule E′ and the donor route for
+initialises those fields to `&init_files` and `&init_net`. No check of their own
+catches a wrong `init_task`. The no-BTF layout leg's rule E′ and the donor route for
 `init_files` do read the pointee. See [`init_files` Details](symbols/init_files.md#details) and
 [`init_net` Details](symbols/init_net.md#details).
 

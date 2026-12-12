@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 440" width="780" height="440" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 470" width="780" height="470" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">mod_tree: climbing a module's latch-tree nodes to the two roots and finding the one slot that holds both</title>
-  <desc id="d">Left: a loaded struct module holds a mod_tree_node in each mem[] entry, with node[0] for latch copy 0 and node[1] for copy 1, adjacent. Following __rb_parent_color with the two colour bits masked climbs each node to a parentless black root, R0 in copy 0 and R1 in copy 1. Because both copies receive the same insertions in the same order, R1 must equal R0 plus sizeof(struct rb_node). Right: the image data window is searched for the one aligned slot holding R0 followed, one rb_root later, by R1. That slot is mod_tree.root.tree[0]; mod_tree starts at the slot minus offsetof(root.tree). The object then needs an even seqcount and bounds that contain every module region. Addresses and offsets are illustrative, x86_64.</desc>
+  <desc id="d">Left: a seed struct module from the modules ring holds a mod_tree_node in each mem[] entry, with node[0] for latch copy 0 and node[1] for copy 1, adjacent. Following __rb_parent_color with the two colour bits masked climbs each node to a parentless black root whose word is exactly 1: R0 at 0xffffffffc0a41158 in copy 0 and R1 at 0xffffffffc0a41170 in copy 1. A climb reads at most 64 nodes, so a root can be at most 63 links up. Because both copies receive the same insertions in the same order, R1 must equal R0 plus sizeof(struct rb_node); a copy caught mid-update can fail this. Right: the image data window is searched for the one aligned slot that holds R0, with R1 one rb_root later: R0 at 0xffffffff82b1c348 and R1 at 0xffffffff82b1c350. That slot is mod_tree.root.tree[0], so mod_tree is the slot minus offsetof(root.tree), 0xffffffff82b1c340. The object then needs an even seqcount, bounds inside the module window that contain every module region, and a finite tree whose nodes belong to the seed modules. A note says that on a pipeline run the reader refuses a root's colour word 1 as no kernel pointer, so no climb reaches a root and _code_fallback validates the code route's answer instead. Addresses and offsets are illustrative, x86_64 at v6.12.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -16,48 +16,57 @@
       <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
     </marker>
   </defs>
-  <text x="20" y="22" class="lbl">a seed module (from the modules ring)</text>
-  <rect class="word" x="20" y="34" width="300" height="118"/>
-  <text x="28" y="50" class="small">struct module @ 0xffffffffc0a41000</text>
+  <text x="20" y="22" class="lbl">a seed module (modules ring)</text>
+  <rect class="word" x="20" y="34" width="232" height="118"/>
+  <text x="28" y="50" class="small">struct module @ 0xffffffffc06f2000</text>
   <text x="28" y="68" class="small">mem[MOD_TEXT].mtn</text>
-  <text x="40" y="84" class="small">.mod = 0xffffffffc0a41000</text>
-  <rect class="sym" x="40" y="92" width="270" height="22"/>
+  <text x="40" y="84" class="small">.mod = 0xffffffffc06f2000</text>
+  <rect class="sym" x="40" y="92" width="200" height="22"/>
   <text x="48" y="107" class="small">.node.node[0] parent_color</text>
-  <rect class="sym" x="40" y="118" width="270" height="22"/>
+  <rect class="sym" x="40" y="118" width="200" height="22"/>
   <text x="48" y="133" class="small">.node.node[1] = node[0] + 24</text>
 
-  <text x="20" y="186" class="lbl">climb: parent = parent_color &amp; ~3</text>
-  <rect class="hit" x="20" y="200" width="140" height="40"/>
-  <text x="28" y="216" class="small">R0 (copy 0)</text>
-  <text x="28" y="231" class="small">parent_color = 1</text>
-  <rect class="hit" x="180" y="200" width="140" height="40"/>
-  <text x="188" y="216" class="small">R1 (copy 1)</text>
-  <text x="188" y="231" class="small">parent_color = 1</text>
-  <path class="ln" d="M60,140 L60,198" marker-end="url(#a)"/>
-  <path class="ln" d="M240,140 L240,198" marker-end="url(#a)"/>
-  <text x="68" y="172" class="small">≤ 64 links</text>
-  <text x="20" y="262" class="small">accept only if R1 == R0 + sizeof(struct rb_node)</text>
-  <text x="20" y="278" class="small">(a copy caught mid-update fails this)</text>
+  <text x="290" y="22" class="lbl">latch roots</text>
+  <rect class="hit" x="290" y="78" width="130" height="50"/>
+  <text x="298" y="94" class="small">R0 (copy 0)</text>
+  <text x="298" y="108" class="small">0xffffffffc0a41158</text>
+  <text x="298" y="122" class="small">parent_color = 1</text>
+  <rect class="hit" x="290" y="136" width="130" height="50"/>
+  <text x="298" y="152" class="small">R1 (copy 1)</text>
+  <text x="298" y="166" class="small">0xffffffffc0a41170</text>
+  <text x="298" y="180" class="small">parent_color = 1</text>
+  <path class="ln" d="M240,103 L288,103" marker-end="url(#a)"/>
+  <path class="ln" d="M240,129 L288,152" marker-end="url(#a)"/>
 
-  <text x="400" y="22" class="lbl">image data window, aligned words</text>
-  <rect class="word" x="400" y="34" width="250" height="22"/><text x="408" y="49" class="small">…</text>
-  <rect class="word" x="400" y="60" width="250" height="22"/><text x="408" y="75" class="small">root.seq          = 2 (even)</text>
-  <rect class="hit" x="400" y="86" width="250" height="22"/><text x="408" y="101" class="small">root.tree[0]      = R0</text>
-  <rect class="hit" x="400" y="112" width="250" height="22"/><text x="408" y="127" class="small">root.tree[1]      = R1</text>
-  <rect class="word" x="400" y="138" width="250" height="22"/><text x="408" y="153" class="small">addr_min ≤ every region base</text>
-  <rect class="word" x="400" y="164" width="250" height="22"/><text x="408" y="179" class="small">addr_max ≥ every region end</text>
-  <rect class="word" x="400" y="190" width="250" height="22"/><text x="408" y="205" class="small">…</text>
-  <text x="660" y="101" class="small">the one slot</text>
-  <text x="660" y="127" class="small">+ sizeof(rb_root)</text>
-  <text x="660" y="75" class="small">mod_tree =</text>
-  <text x="660" y="88" class="small">slot - offsetof(</text>
-  <text x="660" y="140" class="small">root.tree)</text>
-  <path class="ln" d="M160,220 L398,97" marker-end="url(#a)"/>
-  <path class="ln" d="M320,225 L398,123" marker-end="url(#a)"/>
+  <text x="20" y="176" class="lbl">climb: ≤ 63 links</text>
+  <text x="20" y="192" class="small">parent = parent_color &amp; ~3,</text>
+  <text x="20" y="206" class="small">up to the node whose word is 1</text>
+  <text x="20" y="232" class="small">accept only if R1 == R0 + sizeof(struct rb_node)</text>
+  <text x="20" y="246" class="small">(a copy caught mid-update can fail this)</text>
 
-  <text x="20" y="330" class="lbl">validation of the slot found</text>
-  <text x="20" y="348" class="small">seqcount even; tree pointers NULL or in the module window; [addr_min, addr_max] contains every module region;</text>
-  <text x="20" y="364" class="small">an in-order walk of tree[0] is finite, every node's mtn.mod is a seed module, and there are at least as many</text>
-  <text x="20" y="380" class="small">nodes as seed modules. A second slot holding R0, R1 is a refusal, not a choice.</text>
-  <text x="20" y="420" class="small">Addresses and offsets are illustrative (x86_64: sizeof(rb_node) = 24, sizeof(rb_root) = 8).</text>
+  <text x="460" y="22" class="lbl">image data window, aligned words</text>
+  <rect class="word" x="460" y="34" width="310" height="22"/><text x="468" y="49" class="small">…</text>
+  <rect class="word" x="460" y="60" width="310" height="22"/><text x="468" y="75" class="small">0xffffffff82b1c340</text><text x="592" y="75" class="small">root.seq = 2 (even)</text>
+  <rect class="hit" x="460" y="86" width="310" height="22"/><text x="468" y="101" class="small">0xffffffff82b1c348</text><text x="592" y="101" class="small">root.tree[0] = R0</text>
+  <rect class="hit" x="460" y="112" width="310" height="22"/><text x="468" y="127" class="small">0xffffffff82b1c350</text><text x="592" y="127" class="small">root.tree[1] = R1</text>
+  <rect class="word" x="460" y="138" width="310" height="22"/><text x="468" y="153" class="small">0xffffffff82b1c358</text><text x="592" y="153" class="small">addr_min ≤ region bases</text>
+  <rect class="word" x="460" y="164" width="310" height="22"/><text x="468" y="179" class="small">0xffffffff82b1c360</text><text x="592" y="179" class="small">addr_max ≥ region ends</text>
+  <rect class="word" x="460" y="190" width="310" height="22"/><text x="468" y="205" class="small">…</text>
+  <path class="ln" d="M420,97 L458,97" marker-end="url(#a)"/>
+  <path class="ln" d="M420,161 L458,124" marker-end="url(#a)"/>
+  <text x="460" y="232" class="small">the one slot holds R0; R1 sits one rb_root later</text>
+  <text x="460" y="246" class="small">mod_tree = slot - offsetof(root.tree)</text>
+  <text x="517" y="260" class="small">= 0xffffffff82b1c348 - 8</text>
+  <text x="517" y="274" class="small">= 0xffffffff82b1c340</text>
+
+  <text x="20" y="302" class="lbl">on a pipeline run</text>
+  <text x="20" y="320" class="small">The reader refuses a root's colour word (1) as no kernel pointer. No climb then reaches a root,</text>
+  <text x="20" y="336" class="small">and _code_fallback validates the code route's answer instead.</text>
+
+  <text x="20" y="364" class="lbl">validation of the slot found</text>
+  <text x="20" y="382" class="small">seqcount even; tree pointers NULL or in the module window; addr_min ≤ addr_max, both in that window;</text>
+  <text x="20" y="398" class="small">[addr_min, addr_max] contains every non-empty module region; an in-order walk of tree[0] ends within</text>
+  <text x="20" y="414" class="small">65536 nodes, every node's mtn.mod is a seed module, and there are at least as many nodes as seed modules.</text>
+  <text x="20" y="430" class="small">A second slot holding R0, R1 is a refusal, not a choice.</text>
+  <text x="20" y="458" class="small">Addresses and offsets are illustrative (x86_64, v6.12: sizeof(rb_node) = 24, sizeof(rb_root) = 8).</text>
 </svg>

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 440" width="780" height="440" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">Carving __tracepoints_ptrs: element, struct tracepoint, name</title>
-  <desc id="d">Illustrative physical addresses. The __tracepoints_ptrs table in .rodata is a run of 4-byte PREL32 elements starting at physical 0x2a01000, which becomes __start___tracepoints_ptrs once the image delta is added. One element holds the displacement 0x7bf0c8; its target, 0x2a01000 plus 0x7bf0c8, is 0x31c00c8, a pointer-aligned, mapped struct tracepoint in .data. That struct's first word, name, is the kernel-image address 0xffffffff8261d3a0, which passes the locate check. Subtracting the image delta 0xffffffff80000000 gives physical 0x261d3a0 in __tracepoints_strings, where the bytes sched_switch followed by NUL read as a C identifier of at most 128 characters, so the element names __tracepoint_sched_switch. The run must hold at least 32 such elements; __stop___tracepoints_ptrs is the start plus 4 bytes times the entry count. Before 4.19, or without PREL32 relocations, each element is instead an absolute pointer to the struct, and the struct's physical address is that pointer minus the delta.</desc>
+  <desc id="d">Illustrative physical addresses. The __tracepoints_ptrs table in .rodata is a run of 4-byte PREL32 elements starting at physical 0x2a01000, which becomes __start___tracepoints_ptrs once the image delta is added. One element holds the displacement 0x7bf0c8; its target, 0x2a01000 plus 0x7bf0c8, is 0x31c00c8, a pointer-aligned, mapped struct tracepoint in .data. That struct's first word, name, is the kernel-image address 0xffffffff82a073a0, which passes the locate check. Subtracting the image delta 0xffffffff80000000 gives physical 0x2a073a0 in __tracepoints_strings, which follows the table in .rodata. There the bytes sched_switch followed by NUL read as a C identifier of at most 128 characters, so the element names __tracepoint_sched_switch. The run must hold at least 32 such elements; __stop___tracepoints_ptrs is the start plus 4 bytes times the entry count. Before 4.19, or without PREL32 relocations, each element is instead an absolute pointer to the struct, and the struct's physical address is that pointer minus the delta.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -49,11 +49,11 @@
   <text x="206" y="226" class="small">key</text>
   <rect class="word" x="290" y="208" width="230" height="28"/>
   <text x="296" y="226" class="small">static_call_key … funcs</text>
-  <text x="36" y="252" class="small">0xffffffff8261d3a0: inside the kernel-image window (locate check)</text>
+  <text x="36" y="252" class="small">0xffffffff82a073a0: inside the kernel-image window (locate check)</text>
 
   <!-- string -->
   <path class="ln" d="M115,260 L115,310" marker-end="url(#a)"/>
-  <text x="124" y="290" class="small">name − delta = 0x261d3a0</text>
+  <text x="124" y="290" class="small">name − delta = 0x2a073a0, after the table's end 0x2a02cc8</text>
   <text x="30" y="328" class="lbl">.rodata: __tracepoints_strings</text>
   <rect class="hit" x="30" y="338" width="200" height="28"/>
   <text x="36" y="356" class="small">"sched_switch\0"</text>

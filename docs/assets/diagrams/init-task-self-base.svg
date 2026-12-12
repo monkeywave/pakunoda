@@ -50,7 +50,7 @@
   <rect class="sym" x="150" y="215" width="190" height="20"/>
   <text x="158" y="229">0xffffffff82a0c140</text>
   <text x="400" y="229">parent = &amp;init_task</text>
-  <text x="40" y="252" class="small">+0x9e8</text>
+  <text x="40" y="252" class="small">+0x9d8</text>
   <rect class="sym" x="150" y="239" width="190" height="20"/>
   <text x="158" y="253">0xffffffff82a0c140</text>
   <text x="400" y="253">group_leader = &amp;init_task</text>

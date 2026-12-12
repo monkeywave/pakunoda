@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 400" width="780" height="400" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">iomem_resource: the root test, the children walk and corroboration</title>
-  <desc id="d">Left: two struct resource slots in .data, inside the window of 4 MiB either side of init_task. ioport_resource has start 0, end 0xffff, a NULL parent and a name pointing at "PCI IO"; its end has only 16 set bits and its name differs, so it fails. iomem_resource has start 0, end 0x3fffffffffff, an unbroken run of 46 set bits as x86 setup_arch narrows it, a NULL parent and a name pointing at the bytes "PCI mem" followed by NUL, so it passes. Right: the children walk follows iomem_resource's child pointer and then the sibling chain: "Reserved", "System RAM", "PCI Bus 0000:00". Each child's parent points back at the candidate and each name is a printable string; at least two are required. Bottom: three derivations, the scan, the children walk and the symbol table's value, each must lie in the kernel-image window; the address is published when at least two answer and all that answer agree. Addresses are illustrative.</desc>
+  <desc id="d">Left: two struct resource slots in .data, inside the window of 4 MiB either side of init_task. ioport_resource has start 0, end 0xffff, a NULL parent and a name pointing at "PCI IO"; its end has only 16 set bits and its name differs, so it fails. iomem_resource has start 0, end 0x3fffffffffff, an unbroken run of 46 set bits as x86 setup_arch narrows it, a NULL parent and a name pointing at the bytes "PCI mem" followed by NUL, so it passes. Exactly one slot in the window must pass all four tests. Right: the children walk follows iomem_resource's child pointer and then the sibling chain: "Reserved", "System RAM", "PCI Bus 0000:00". Each child's parent pointer leads back to the candidate, and each name is a printable string whose NUL falls within 256 bytes; the chain must not loop, and at least two children are required. Bottom: three derivations, the scan, the children walk and the symbol table's value, each must lie in the kernel-image window or is silenced; the address is published when at least two answer and all that answer agree. Addresses are illustrative.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -41,7 +41,8 @@
   <text x="22" y="278">parent = NULL</text>
   <rect class="word" x="16" y="286" width="260" height="20"/>
   <text x="22" y="300">child  -&gt; first child</text>
-  <text x="22" y="320" class="small">passes all four tests; exactly one slot may</text>
+  <text x="22" y="320" class="small">passes all four tests;</text>
+  <text x="22" y="334" class="small">exactly one slot must pass</text>
 
   <text x="340" y="24" class="lbl">the children walk (child, then sibling)</text>
   <path class="ln" d="M276,296 C310,296 310,62 336,52" marker-end="url(#a)"/>
@@ -55,14 +56,16 @@
   <text x="442" y="82" class="small">sibling</text>
   <path class="ln" d="M435,120 L435,156" marker-end="url(#a)"/>
   <text x="442" y="142" class="small">sibling</text>
-  <text x="442" y="198" class="small">sibling: NULL, end</text>
-  <path class="ln" d="M530,50 C580,50 590,186 280,186" marker-end="url(#a)"/>
-  <path class="ln" d="M530,110 C570,110 575,186 280,186"/>
-  <path class="ln" d="M530,170 C560,170 560,186 280,186"/>
+  <text x="442" y="206" class="small">sibling: NULL, end</text>
+  <path class="ln" d="M530,50 L552,50 L552,188 L280,188" marker-end="url(#a)"/>
+  <path class="ln" d="M530,110 L552,110"/>
+  <path class="ln" d="M530,170 L552,170"/>
+  <text x="557" y="84" class="small">parent</text>
   <text x="600" y="100" class="small">every child's</text>
   <text x="600" y="114" class="small">parent == candidate,</text>
-  <text x="600" y="128" class="small">printable name ≤ 256 B,</text>
-  <text x="600" y="142" class="small">no loop, ≥ 2 children</text>
+  <text x="600" y="128" class="small">printable name with its</text>
+  <text x="600" y="142" class="small">NUL within 256 B,</text>
+  <text x="600" y="156" class="small">no loop, ≥ 2 children</text>
 
   <text x="340" y="240" class="lbl">corroboration</text>
   <rect class="word" x="340" y="252" width="140" height="20"/>

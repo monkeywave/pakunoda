@@ -21,8 +21,8 @@ tests:
 
 # `swapper_pg_dir`
 
-`swapper_pg_dir` is the kernel's top-level page table, the root every kernel virtual address is
-translated from; Volatility 3's `LinuxStacker` takes its address (or one of its x86_64 spellings)
+`swapper_pg_dir` is the kernel's top-level page table, the root of the kernel's virtual address
+translation. Volatility 3's `LinuxStacker` takes its address, or one of its x86_64 spellings,
 as the DTB (`core/vol3_contract.py`, `_DTB_ANSWERS`).
 
 ## At a glance
@@ -30,7 +30,7 @@ as the DTB (`core/vol3_contract.py`, `_DTB_ANSWERS`).
 | | |
 |---|---|
 | Kernel object | `pgd_t swapper_pg_dir[]`, placed in [`swapper_pg_dir`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/kernel/vmlinux.lds.S#L223) on arm64; on x86_64 a `#define` for [`init_top_pgt`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/head_64.S#L612) |
-| Used when | Every regime on x86_64, because the name never appears in kallsyms there. On other architectures, when kallsyms holds only text symbols and `__start_`/`__stop_` section markers (`KALLSYMS_ALL=n`) or there is no table (`KALLSYMS=n`). The name itself is never exported. Some x86_64 kernels before 4.13 export the table as `init_level4_pgt`, which the `__ksymtab` carve can name. |
+| Used when | Every regime on x86_64, because the name never appears in kallsyms there. On other architectures, when kallsyms holds only text symbols and, from v6.10, `__start_`/`__stop_` section markers (`KALLSYMS_ALL=n`) or there is no table (`KALLSYMS=n`). No kernel exports the name itself. On x86_64 up to 2.6.34 the kernel exports the table as [`init_level4_pgt`](https://elixir.bootlin.com/linux/v2.6.34/source/arch/x86/kernel/x8664_ksyms_64.c#L57), which the `__ksymtab` carve can name. |
 | Architectures | x86_64 (alias), aarch64 and x86_32 (a real symbol) |
 | Kernel versions | No release range. On x86_64 the source spelling is `init_top_pgt` from 4.13 and `init_level4_pgt` before. |
 | Pakunoda function | `init_mm.SwapperPgDirStep` / `_publish_swapper_pg_dir`; `symbol_table._apply_symbol_aliases`; `layout.reads._derived_root` / `_dtb_from_data_words` |
@@ -50,11 +50,16 @@ is only a preprocessor alias for it. Before 4.13 the alias named
 A `#define` emits no symbol, so no kallsyms table on x86_64 ever contains `swapper_pg_dir`.
 
 Two other kernel records name the root.
-[`init_mm.pgd`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L34) is initialised to
-`swapper_pg_dir` (see [`init_mm`](init_mm.md)). The vmcoreinfo note publishes
+[`init_mm.pgd`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L34) holds
+`swapper_pg_dir` after boot (see [`init_mm`](init_mm.md)). On arm64 from v4.20 to v6.8 its
+initialiser names the boot table `init_pg_dir`, and `paging_init` sets
+[`init_mm.pgd`](https://elixir.bootlin.com/linux/v6.8/source/arch/arm64/mm/mmu.c#L803) to
+`swapper_pg_dir` later. The vmcoreinfo note publishes
 [`swapper_pg_dir`](https://elixir.bootlin.com/linux/v6.12/source/kernel/vmcore_info.c#L146) on
-every architecture, and x86_64 adds
-[`init_top_pgt`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/vmcore_info_64.c#L13).
+every architecture. On x86_64 it adds
+[`init_top_pgt`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/vmcore_info_64.c#L13),
+or [`init_level4_pgt`](https://elixir.bootlin.com/linux/v4.12/source/arch/x86/kernel/machine_kexec_64.c#L350)
+before 4.13.
 
 ![The kernel page-table walk from the root](../../assets/diagrams/page-walk.svg)
 
@@ -66,24 +71,26 @@ or a System.map found in the image.
 
 1. **The x86_64 alias.** `X86_64Arch.required_symbol_aliases` declares that `swapper_pg_dir`
    takes the value of `init_top_pgt`, else `init_level4_pgt`. `_apply_symbol_aliases` copies the
-   first source present in the symbol table, which kallsyms or vmcoreinfo may have filled.
-2. **vmcoreinfo.** An accepted note's `SYMBOL(swapper_pg_dir)` line is merged into the symbol table
-   (see [vmcoreinfo](../../how-it-works/vmcoreinfo.md)).
+   first source present in the symbol table, which kallsyms or vmcoreinfo can fill.
+2. **vmcoreinfo.** Pakunoda merges an accepted note's `SYMBOL(swapper_pg_dir)` line into the
+   symbol table (see [vmcoreinfo](../../how-it-works/vmcoreinfo.md)).
 3. **`init_mm.pgd`, with BTF.** `SwapperPgDirStep` reads `pgd` from the `mm_struct` that
-   `init_task.active_mm` (else `init_task.mm`) names. If that `pgd` is inside the kernel-image
-   window, it is published. Otherwise the `.data` scan looks for the real `init_mm`, and its `pgd`
-   is published only when that `init_mm` is confirmed.
+   `init_task.active_mm` (else `init_task.mm`) names. If that `pgd` is inside the
+   [kernel-image window](../../reference/glossary.md#kernel-image-window), the step publishes it.
+   Otherwise the `.data` scan looks for the real `init_mm`, and the step publishes its `pgd` only
+   when it confirms that `init_mm`.
 4. **`init_mm.pgd`, without BTF.** When the symbol table names `init_mm` but no root that Tier A
    can place, `_derived_root` reads the first 48 words of `init_mm`. Each page-aligned word that Tier A
-   can place becomes a candidate root. The one candidate whose walk reproduces `init_task`'s known
-   mapping is handed on by the layout leg as `swapper_pg_dir`.
-5. **The data side, without BTF.** When the symbol table names neither such a root nor `init_mm`,
-   or names an `init_mm` that yields no candidate (and no
-   vmcoreinfo note supplied one), `derived.init_mm_pgd_shaped_words` collects every in-image word
-   1 to 63 words before a data word equal to `_etext`, which is where `init_mm.pgd` sits relative
-   to `init_mm.end_code`. `_dtb_from_data_words` keeps the page-aligned ones Tier A can place and
-   runs each through the same `init_task` self-test. The one root that walks is handed on as
-   `swapper_pg_dir`, and rule F of [`init_mm`](init_mm.md) then derives `init_mm` from it.
+   can place becomes a candidate root. The layout leg hands on the one candidate whose walk
+   reproduces `init_task`'s known mapping as `swapper_pg_dir`.
+5. **The data side, without BTF.** This route runs when the symbol table, vmcoreinfo included,
+   names no such root. The table must also name no `init_mm`, or one that yields no candidate.
+   `derived.init_mm_pgd_shaped_words` then collects every in-image word 1 to 63 words before a data
+   word equal to `_etext`, which is where `init_mm.pgd` sits relative to `init_mm.end_code`.
+   `_dtb_from_data_words` keeps the page-aligned ones Tier A can place and runs each through the
+   same `init_task` [self-test](../../reference/glossary.md#self-test). The layout leg hands on the
+   one root that walks as `swapper_pg_dir`, and rule F of [`init_mm`](init_mm.md) then derives
+   `init_mm` from it.
 
 ```mermaid
 ---
@@ -94,12 +101,12 @@ config:
 flowchart TD
     A(alias or vmcoreinfo) -->|named| P[swapper_pg_dir published]
     A -->|unnamed| B{BTF parsed?}
-    B -->|yes| M(pgd of a confirmed init_mm)
+    B -->|yes| M(init_mm.pgd: borrowed in image, or confirmed)
     B -->|no| W(roots: init_mm words, else _etext side)
-    M -->|confirmed| P
+    M -->|found| P
     W --> T{one root walks?}
     T -->|yes| P
-    M -->|not confirmed| X[declined]
+    M -->|neither| X[declined]
     T -->|no| X
 ```
 
@@ -110,7 +117,7 @@ Each subsection below is one box of the chart. Constants link to their rows in
 
 ### The x86_64 alias
 
-**What is read.** The symbol table right after kallsyms is decoded, and again after the
+**What is read.** The symbol table right after Pakunoda decodes kallsyms, and again after the
 System.map tiers, which run after the symbol synthesis.
 
 **The check.** `swapper_pg_dir` takes the value of `init_top_pgt`, else `init_level4_pgt`
@@ -129,23 +136,27 @@ as well. No threshold is involved.
 **Pinned by.** [`TestApplySymbolAliases`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_symbol_aliases.py#L56) and
 [`TestAliasingIsAppliedAfterTheLastGapFillingTier`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_symbol_aliases.py#L443).
 
-### From a confirmed init_mm, with BTF
+### From init_mm.pgd, with BTF {#from-a-confirmed-init_mm-with-btf}
 
 **What is read.** The `pgd` member of the borrowed `mm_struct` that `init_task.active_mm` (else
 `init_task.mm`) names, or of the `init_mm` that the scan found.
 
 **The check.** `SwapperPgDirStep` publishes that `pgd`
-([`_publish_swapper_pg_dir`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/init_mm.py#L319)) only for a borrowed
-`mm_struct` whose `pgd` lies inside the image window, or for a scan candidate that vmcoreinfo or the
-walker confirmed and that heads its own `mmlist`. Every check is listed in the
-[`init_mm` Details](init_mm.md#details). When the scan confirms no `init_mm`, the route files
+([`_publish_swapper_pg_dir`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/init_mm.py#L319)) only in two cases.
+The first is a borrowed `mm_struct` whose `pgd` lies inside the image window. The second is a
+scan candidate that vmcoreinfo or the walker confirmed and that heads its own `mmlist`. The
+[`init_mm` Details](init_mm.md#details) list every check. When the scan confirms no `init_mm`, the route files
 `SWAPPER_PG_DIR_DECLINED_WARNING` instead. Without a BTF offset for `mm_struct.pgd`, the step
 reads nothing and files nothing.
 
-**Why.** [`init_mm.pgd`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L34) is
-initialised to `swapper_pg_dir`, and the kernel never repoints it.
+**Why.** After boot [`init_mm.pgd`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L34)
+holds `swapper_pg_dir`, and nothing repoints it later. On arm64 from v4.20 to v6.8,
+[`INIT_MM_CONTEXT`](https://elixir.bootlin.com/linux/v6.8/source/arch/arm64/include/asm/mmu.h#L76)
+sets the boot table `init_pg_dir` instead, and
+[`paging_init`](https://elixir.bootlin.com/linux/v6.8/source/arch/arm64/mm/mmu.c#L790) sets
+`init_mm.pgd` to `swapper_pg_dir` during boot.
 
-![init_task's active_mm to init_mm to pgd to swapper_pg_dir, and the borrowed mm_struct whose pgd lies outside the image](../../assets/diagrams/init-task-chain.svg)
+![init_task's active_mm to init_mm to pgd to swapper_pg_dir, and a borrowed mm_struct whose pgd lies outside the image window on x86_64 and arm64](../../assets/diagrams/init-task-chain.svg)
 
 **Pinned by.** [`TestVmcoreinfoPgdFallbackAnchor`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_pointer_following.py#L585),
 [`TestProvableSelection`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_init_mm.py#L112),
@@ -155,8 +166,9 @@ initialised to `swapper_pg_dir`, and the kernel never repoints it.
 
 ### Candidate roots without BTF
 
-**What is read.** The layout leg reads the run's whole symbol table, shifted to the runtime frame,
-so a name from kallsyms, vmcoreinfo or the `__ksymtab` carve counts. When that table names
+**What is read.** The layout leg reads the run's whole symbol table, shifted to the
+[live frame](../../reference/glossary.md#link-frame). A name from kallsyms, vmcoreinfo or the
+`__ksymtab` carve therefore counts. When that table names
 `init_mm`, its first
 [48 words](../../reference/thresholds.md#dtb-probe-words), read through
 [Tier A](../../reference/glossary.md#tier-a-and-tier-b-reads) in one request
@@ -177,11 +189,12 @@ over to the data side ([`_derived_root`](https://github.com/monkeywave/pakunoda/
 
 **Why these values.** `pgd` sits among the first members of `struct mm_struct`, so 48 words reach
 it on every layout the row lists. On the data side, `end_code` follows `pgd` and holds `_etext`
-after [`setup_initial_init_mm`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L50),
-which is what makes a word *shaped like* `init_mm.pgd`. Page alignment is a hardware fact: every
+once boot code writes it
+([`setup_initial_init_mm`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L50) from
+v5.14, `setup_arch` before). That is what makes a word *shaped like* `init_mm.pgd`. Page alignment is a hardware fact: every
 page-table root is a page.
 
-![Rule F words: the pgd word with _etext within 64 words after it, and tboot_mm's pgd word without _etext](../../assets/diagrams/init-mm-data-side.svg)
+![Rule F words: the pgd word, with _etext among the 64 words that start at it, and tboot_mm's pgd word without _etext](../../assets/diagrams/init-mm-data-side.svg)
 
 **Pinned by.** [`TestDtbCandidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_reads.py#L583),
 [`TestDtbFromInitMm`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_reads.py#L607),
@@ -205,16 +218,20 @@ when exactly one candidate passes. A named root is self-tested once in
 [`_anchored_root`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/reads.py#L602); if it fails, the report
 gives `SELF_TEST_FAILED_REASON` and no derivation runs.
 
-**Why.** `init_task`'s physical address and its image delta are already known independently (see
-[`init_task`](init_task.md#details)), so a root that maps it back is a root that maps the kernel
-image the way the running kernel does. The number of levels and the bits per level come from the
-architecture: 4 levels (5 with LA57) on x86_64, 2 on non-PAE x86_32, and the VA width and page
-size on arm64. A PAE root needs a 2/9/9 split that the paging format cannot express. When the
-release names PAE,
+**Why.** `init_task`'s physical address and its
+[image delta](../../reference/glossary.md#image-delta) are already known independently (see
+[`init_task`](init_task.md#details)). A root that maps it back therefore maps the kernel image the
+way the running kernel does. The two filters before this step exist because other tables pass the
+self-test too. On x86, for example, a per-process `pgd` copies the kernel half of the root
+([`clone_pgd_range`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/mm/pgtable.c#L134)).
+
+The architecture sets the number of levels and the bits per level. The walk has 4 levels on
+x86_64 (5 with [LA57](../../reference/glossary.md#la57)) and 2 on non-[PAE](../../reference/glossary.md#pae)
+x86_32; on arm64 the VA width and page size set both. A PAE root needs a 2/9/9 split that the
+paging format cannot express. When the release names PAE,
 [`X86_32Arch.paging_format`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_32.py#L214)
-states no format, so no walk runs. A PAE image that is not identified as PAE gets the 2-level
-walk, which fails the self-test. Either way the image declines. The two filters before this step exist because
-a per-process `pgd` shares the kernel half and would also pass.
+states no format, so no walk runs. A PAE image that Pakunoda does not identify as PAE gets the
+2-level walk, which fails the self-test. Either way the image declines.
 
 ![The page-table walk from a root down to init_task's physical page](../../assets/diagrams/page-walk.svg)
 
@@ -225,7 +242,8 @@ a per-process `pgd` shares the kernel half and would also pass.
 
 ### Into the link frame
 
-**What is read.** The derived root's runtime virtual address and the measured slide.
+**What is read.** The derived root's runtime virtual address and the measured
+[slide](../../reference/glossary.md#slide).
 
 **The check.** [`_adopt_derived_pgd`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_leg.py#L482) runs only
 when the table names no root spelling at all. It [de-shifts](../../reference/glossary.md#de-shift)
@@ -248,37 +266,43 @@ uses [`reshift_va`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunod
 
 ## Why the answer is unique
 
-The alias is exact by the kernel's own definition: one `#define`, and at most one of the two
+The alias is exact by the kernel's own definition: one `#define`. At most one of the two
 spellings exists in a kernel, so "first present" selects a version and never breaks a tie.
 
 The synthesis route never names a root on its own evidence. It reports `swapper_pg_dir` only as the
-`pgd` of an `init_mm` it has confirmed: a borrowed `mm_struct` whose `pgd` lies in the image, or a
-scan candidate whose `pgd` matched vmcoreinfo's value and which heads its own `mmlist`, or, when
-vmcoreinfo gave no root, the one scan candidate whose `pgd` alone walks and which heads its own
-`mmlist`. It never assigns vmcoreinfo's value
-directly. That value already reaches the profile through route 2.
+`pgd` of an `mm_struct` it accepted. The first case is a borrowed `mm_struct` whose `pgd` lies in
+the image window. The second is a scan candidate whose `pgd` matched vmcoreinfo's value and which
+heads its own `mmlist`. When vmcoreinfo gave no root, the third is the one scan candidate whose
+`pgd` alone walks and which heads its own `mmlist`. The route never assigns vmcoreinfo's value
+directly, because that value already reaches the profile through route 2.
 
 The no-BTF route believes only a unique survivor of the page-table self-test. Other page-aligned
 image addresses inside `init_mm`, such as code boundaries, are candidates too. If one of them also
 walks to `init_task`'s physical address, no root is believed.
 
-The data-side route adds two filters before the self-test, because the self-test alone proves only
-that a table maps the kernel image the way the kernel does, and other tables can do that too. A
-per-process `pgd` shares the kernel half. On x86_64 it is allocated in the direct map, outside the
-image window, so the in-image filter drops it. On x86_32 the window runs 32 MiB from `_text` and so
-also covers allocatable low memory past `_end`; there only the `_etext` filter keeps such a table
-out (on Debian 10 4.19 i686, 0 pages between `_end` and the window's end walk as a root). A static
-boot table inside the image could pass the walk in principle, but nothing in `.data` stores one
-beside `_etext`; on a 6.8 x86_64 build none of `early_top_pgt`, `level4_kernel_pgt`,
-`level3_kernel_pgt` or the PTI user half of `init_top_pgt` walks to `init_task` anyway. x86_64's `tboot_mm` stores the real root without `_etext`, so the
+The data-side route adds two filters before the self-test. The self-test alone proves only that a
+table maps the kernel image the way the kernel does, and other tables can do that too. On x86 a
+per-process `pgd` shares the kernel half. On x86_64 the kernel allocates it in the
+[direct map](../../reference/glossary.md#direct-map), outside the image window, so the in-image
+filter drops it.
+
+On x86_32 the window runs 32 MiB from `_text` and so also covers allocatable low memory past
+`_end`. There only the `_etext` filter keeps such a table out. On Debian 10 4.19 i686, 0 pages
+between `_end` and the window's end walk as a root. A static boot table inside the image can pass
+the walk in principle, but nothing in `.data` stores one beside `_etext`. On a 6.8 x86_64 build
+none of `early_top_pgt`, `level4_kernel_pgt`, `level3_kernel_pgt` or the PTI user half of
+`init_top_pgt` walks to `init_task` anyway.
+
+On an x86 kernel with `CONFIG_INTEL_TXT`, `tboot_mm` stores the real root without `_etext`, so the
 adjacency filter skips it. `init_mm.start_code`, a page-aligned text address, passes both filters
 too, so only the self-test separates it from `init_mm.pgd`. Measured on 2026-11-05, with the root
-names and `init_mm` hidden from the layout leg, exactly one root walks on each of two beds:
-`init_top_pgt` on a `KALLSYMS_ALL=n` 6.8 x86_64 image and `swapper_pg_dir` on Debian 10 4.19 i686.
-On both, the derivations, the claim offsets and the emitted ISF match the unablated run, and
-`init_mm` equals System.map. On
-buildroot 4.19.91 i386 PAE, which has no vmcoreinfo note, the route yields two candidates. One of
-them translates to physical `0x2fd0000`, the recorded ground-truth `CR3`, but neither passes,
+names and `init_mm` hidden from the layout leg, exactly one root walks on each of two beds. They
+are `init_top_pgt` on a `KALLSYMS_ALL=n` 6.8 x86_64 image and `swapper_pg_dir` on Debian 10 4.19
+i686. On both, the derivations, the claim offsets and the emitted ISF match the unablated run, and
+`init_mm` equals System.map.
+
+On buildroot 4.19.91 i386 PAE, which has no vmcoreinfo note, the route yields two candidates. One
+of them translates to physical `0x2fd0000`, the recorded ground-truth `CR3`. Neither passes,
 because the 2-level walk cannot read a PAE root (see
 [page tables](../../how-it-works/page-tables.md)). That image still declines visibly.
 
@@ -290,8 +314,9 @@ image yields two candidates, a low text page (`_text+0x10000` where `_text` is n
 (`0xffff80008271d000`), Fedora 40 6.8.5-301 (`0xffff8000823aa000`), SONiC 6.1.0-29-2 with KASLR
 (`0xffffa0aa64508000`) and Debian 12 6.1.0-44-cloud `KALLSYMS_ALL=n` (`0xffff8000093ba000`). Each
 derived root equals the value the run's own symbol table held before the names were hidden. On
-Ubuntu 24.04 and Fedora 40 it also equals the dwarf2json ground truth after the KASLR slide. No
-other in-image table is a candidate, because nothing in `.data` stores one beside `_etext`. The
+Ubuntu 24.04 and Fedora 40 it also equals the dwarf2json ground truth after the KASLR slide.
+
+No other in-image table is a candidate, because nothing in `.data` stores one beside `_etext`. The
 adjacency filter does real work here: on SONiC, `init_pg_dir` walks to `init_task` too, so the
 self-test alone would not have been unique. On Ubuntu 24.04 and Fedora 40 none of the other five
 tables walks.
@@ -300,17 +325,17 @@ tables walks.
 
 - `SWAPPER_PG_DIR_DECLINED_WARNING`: "'swapper_pg_dir' was not produced by this recovery: it is
   derived from init_mm.pgd, and init_mm could not be identified here because …". The text says
-  only that this route produced nothing. vmcoreinfo or the alias may still have supplied the
+  only that this route produced nothing. vmcoreinfo or the alias can still supply the
   symbol.
 - The layout leg's walker report says why no root was derived. "no DTB symbol placed by Tier A"
   (`NO_DTB_REASON`) has two causes. In the first, the table names neither a root nor `init_mm`,
   and the caller passed no data-side candidates. In the second, the architecture states no paging
   format, and no root is placed. The layout leg always passes data-side candidates, so there only
-  the second cause applies, for example on an i386 image whose release names PAE. "no DTB symbol in
-  kallsyms; N page-aligned words in init_mm, M pass the init_task self-test (… offsets: …)"
-  (`INIT_MM_ROOT_REASON`) means that zero or several `init_mm` candidates walk. That `init_mm` refusal is final once `init_mm` yields at least one candidate.
-  When `init_mm` is named but yields none (it does not read, or holds no placed page-aligned word),
-  the data side runs as if `init_mm` were not named. The data-side route reports "no DTB symbol in
+  the second cause applies, for example on an i386 image whose release names PAE.
+- "no DTB symbol in kallsyms; N page-aligned words in init_mm, M pass the init_task self-test
+  (… offsets: …)" (`INIT_MM_ROOT_REASON`) means that zero or several `init_mm` candidates walk. That `init_mm` refusal is final once `init_mm` yields at least one candidate.
+  A named `init_mm` that yields none (no read, or no placed page-aligned word) lets the data side
+  run as if it were not named. The data-side route reports "no DTB symbol in
   kallsyms and no init_mm word to read one from; N page-aligned image VA(s) sit where init_mm.pgd
   would (_etext among the words after it), M pass the init_task self-test (… roots: …)"
   (`DATA_SIDE_ROOT_REASON`), naming the candidate or passing roots. Candidates are deduplicated
@@ -319,7 +344,7 @@ tables walks.
   {levels}-level walk from {name} did not reproduce init_task's mapping". A 32-bit x86 PAE image
   whose release names PAE gets no walk. Its report is `NO_DTB_REASON`, or *"x86_32 states no
   paging format at these parameters"* when a root is placed. When the release does not name PAE,
-  the 2-level walk runs and fails: a named root ends here, and a derived one reports zero passing
+  the 2-level walk runs and fails. A named root ends here, and a derived one reports zero passing
   roots (see [page tables](../../how-it-works/page-tables.md)).
 
 See [regimes](../../how-it-works/regimes.md) for when each route runs and the

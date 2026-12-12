@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 360" width="780" height="360" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 376" width="780" height="376" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">ftrace_mod_maps: the pointer-width load both walkers share, then the ring of module maps</title>
-  <desc id="d">Top: the pointer-width load targets of ftrace_mod_address_lookup and of ftrace_mod_get_kallsym. The second body also loads ftrace_ops_trampoline_list, and either body may load narrower words, which are not counted. Only one pointer-width target is in both sets: the head. Bottom: the head's next leads to struct ftrace_mod_map entries in the heap through their list member; each entry's mod is non-NULL, and the last entry's next returns to the head, whose prev points at the last entry. Addresses are illustrative.</desc>
+  <desc id="d">Top: the pointer-width load targets of ftrace_mod_address_lookup and of ftrace_mod_get_kallsym. The second body also loads ftrace_ops_trampoline_list, and either body can load narrower words, which are not counted. Only one pointer-width target is in both sets: the head. Bottom: the head's next, 0xffff888104c2b010, points at the list member of a struct ftrace_mod_map in the heap, 16 bytes into the object after its rcu_head. Each entry's mod is non-NULL, and the last entry's next returns to the head, whose prev points at the last entry. An empty list passes: the kernel adds an entry only when a module frees its init text while a tracer is active. Addresses are illustrative.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -36,20 +36,22 @@
   <path class="ln" d="M20,184 L760,184"/>
   <text x="20" y="208" class="lbl">ring check: next-&gt;prev is the head, the walk by next closes, every mod is set</text>
 
-  <rect class="hit" x="20" y="226" width="180" height="40"/>
+  <rect class="hit" x="20" y="226" width="180" height="56"/>
   <text x="28" y="242">head (image)</text>
-  <text x="28" y="258" class="small">next, prev</text>
+  <text x="28" y="258" class="small">next = 0xffff888104c2b010</text>
+  <text x="28" y="274" class="small">prev = last entry's list</text>
   <rect class="word" x="290" y="226" width="200" height="56"/>
   <text x="298" y="242">ftrace_mod_map</text>
-  <text x="298" y="258" class="small">list.next, list.prev</text>
+  <text x="298" y="258" class="small">list at +0x10, after rcu_head</text>
   <text x="298" y="274" class="small">mod = 0xffffffffc0a01000</text>
   <rect class="word" x="560" y="226" width="200" height="56"/>
   <text x="568" y="242">ftrace_mod_map</text>
-  <text x="568" y="258" class="small">list.next, list.prev</text>
+  <text x="568" y="258" class="small">list at +0x10, after rcu_head</text>
   <text x="568" y="274" class="small">mod = 0xffffffffc0b3c000</text>
-  <path class="ln" d="M200,240 L288,240" marker-end="url(#a)"/>
-  <path class="ln" d="M490,240 L558,240" marker-end="url(#a)"/>
-  <path class="ln" d="M660,282 L660,306 L110,306 L110,268" marker-end="url(#a)"/>
+  <path class="ln" d="M200,254 L288,254" marker-end="url(#a)"/>
+  <path class="ln" d="M490,254 L558,254" marker-end="url(#a)"/>
+  <path class="ln" d="M660,282 L660,306 L110,306 L110,284" marker-end="url(#a)"/>
   <text x="300" y="322" class="small">the last entry's next returns to the head: ring closed</text>
-  <text x="20" y="346" class="small">An empty list (next == prev == head) passes: a kernel with no traced module holds one.</text>
+  <text x="20" y="346" class="small">An empty list (next == prev == head) passes. The kernel adds an entry only when a module frees</text>
+  <text x="20" y="362" class="small">its init text while a tracer is active, at most one per loaded module.</text>
 </svg>

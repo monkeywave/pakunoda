@@ -24,7 +24,7 @@ Volatility's `linux.mountinfo.MountInfo` lists it as an optional symbol (`core/v
 | | |
 |---|---|
 | Kernel object | `struct list_head super_blocks` defined in [`super_blocks`](https://elixir.bootlin.com/linux/v6.12/source/fs/super.c#L44) |
-| Used when | The symbol table does not name `super_blocks`: `KALLSYMS_ALL=n` or `KALLSYMS=n`, with BTF. The list head is `static`, so it is never exported and the `__ksymtab` carve cannot supply it. |
+| Used when | The symbol table does not name `super_blocks`: `KALLSYMS_ALL=n` or `KALLSYMS=n`, with BTF or the research table under `--research`. The list head is `static`, so it is never exported and the `__ksymtab` carve cannot supply it. |
 | Architectures | x86_64 and aarch64. The walk has no architecture-specific step, but it needs BTF and a translation for [direct-map](../../reference/glossary.md#direct-map) addresses, because every superblock lives in the slab. |
 | Kernel versions | All BTF kernels; every offset except `list_head.next` (0) comes from BTF. |
 | Pakunoda function | `recovery.list_sentinels.recover_super_blocks`, run by `symbol_synthesis.superblocks.SuperBlocksStep` |
@@ -52,22 +52,23 @@ Pakunoda reaches the ring from the root filesystem. It reads these members:
 
 ## How Pakunoda finds it
 
-The list head is not searched for. It is walked to from a known member of its ring, the same idea
-as [`net_namespace_list`](net_namespace_list.md): the head is the ring's
-[sentinel](../../reference/glossary.md#sentinel), and it is the only node that is part of the
-kernel image.
+Pakunoda does not search for the list head. It walks to the head from a known member of its ring,
+as for [`net_namespace_list`](net_namespace_list.md). The head is the ring's
+[sentinel](../../reference/glossary.md#sentinel), the only node that is part of the kernel image.
 
 1. Take the recovered [`init_fs`](init_fs.md). Without it the step refuses at once.
 2. Read `init_fs.root.mnt`, then `mnt->mnt_sb`. The root filesystem's `s_list` is the start node.
    All four offsets (`fs_struct.root.mnt`, `vfsmount.mnt_sb`, `super_block.s_list`,
    `list_head.prev`) come from BTF.
 3. Walk the ring by `next`, checking at each hop that `next(n).prev == n`. The walk must close on
-   the start node within 4096 nodes and never revisit another node. If it dead-ends on a detached
-   node, walk the ring by `prev` instead.
-4. Tolerate a live-capture smear: at most `max(2, 5 % of the ring)` back-pointers may disagree,
-   and each must name a ring member or a detached (self-linked) list head.
-5. Among the nodes other than the start node, exactly one must lie in the kernel image window.
-   That node is `super_blocks`.
+   the start node within 4096 nodes and never revisit another node. If it dead-ends on a
+   [detached](../../reference/glossary.md#detached-list-head) node, walk the ring by `prev` instead.
+4. Tolerate a live-capture [smear](../../reference/glossary.md#smear): at most
+   `max(2, 5 % of the ring)` back-pointers can disagree. Each must name a ring member or a
+   detached (self-linked) list head.
+5. Among the nodes other than the start node, exactly one must lie in the
+   [kernel-image window](../../reference/glossary.md#kernel-image-window). That node is
+   `super_blocks`.
 
 ```mermaid
 ---
@@ -92,11 +93,12 @@ flowchart TD
 ## Details
 
 The four subsections follow the chart. Every offset except `list_head.next`, which is 0, comes from
-BTF. Without BTF the symbol synthesis does not run. A no-BTF image then gets the name from another
+BTF. Without BTF, or the research table under `--research`, the symbol synthesis does not run.
+A no-BTF image then gets the name from another
 source, such as kallsyms or a [donor](../../reference/glossary.md#donor). Constants link to
 their rows in [Thresholds](../../reference/thresholds.md).
 
-![The superblock ring: init_fs.root.mnt leads to the root super_block, whose s_list is the start; proc and sysfs super_blocks in the slab; the static super_blocks head in the kernel image is the one image-placed node; an inset shows a stale next into a detached node bridged by the prev walk](../../assets/diagrams/super-blocks-ring.svg)
+![The superblock ring, shortened to three superblocks: init_fs.root.mnt leads to the root super_block, whose s_list is the start; proc and sysfs super_blocks in the slab; the static super_blocks head in the kernel image is the one image-placed node; an inset shows a stale next into a detached node bridged by the prev walk](../../assets/diagrams/super-blocks-ring.svg)
 
 ### The start node: the root filesystem's `s_list`
 
@@ -118,15 +120,14 @@ walking translator, because the mount and every superblock are slab objects in t
 [direct map](../../reference/glossary.md#direct-map)
 ([page tables](../../how-it-works/page-tables.md)).
 
-**Why this start.** The walk needs one superblock that is certainly on the ring, and the root
-filesystem's is the one reachable from a static the run already has. At boot,
+**Why this start.** The walk needs one superblock that is certainly on the ring. The root
+filesystem's superblock is the one reachable from a static the run already has. At boot,
 [`init_mount_tree`](https://elixir.bootlin.com/linux/v6.12/source/fs/namespace.c#L5485) points
 `init_fs.root` at the initial mount
 ([`set_fs_root`](https://elixir.bootlin.com/linux/v6.12/source/fs/namespace.c#L5511)). Which
-filesystem it names at capture time does not matter: every mounted superblock is on the ring, and
-the start node is excluded from the answer anyway. The code does not use sockfs or any other
-superblock as a start; the sockfs-operations step later finds the sockfs superblock on the ring
-this step publishes.
+filesystem it names at capture time does not matter. Every mounted superblock is on the ring, and
+the answer excludes the start node anyway. The code starts from no other superblock, sockfs
+included; the sockfs-operations step later finds the sockfs superblock on the published ring.
 
 **Pinned by.** `test_unreadable_root_mount_has_no_anchor`, `test_unreadable_mnt_sb_has_no_anchor`
 and `test_missing_btf_member_declines` in
@@ -140,19 +141,20 @@ and `test_no_init_fs_is_reported_as_the_missing_anchor` in
 ([`list_head`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/types.h#L193)).
 
 **The check** ([`_walk_links`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/list_sentinels.py#L401),
-the same walk as [`net_namespace_list`](net_namespace_list.md#walking-next-checking-prev)). Record
-`n`; read `next` and `next.prev`, failing if either does not read; collect `next.prev` as a stray
-when it is not `n`; stop when `next` is the start (closed) or a node already seen (re-entered).
+the same walk as [`net_namespace_list`](net_namespace_list.md#walking-next-checking-prev)). The
+walk records `n` and reads `next` and `next.prev`; it fails if either does not read. It collects
+`next.prev` as a stray when that is not `n`. It stops when `next` is the start (closed) or a node
+already seen (re-entered).
 A walk that has not stopped after [`_MAX_SUPER_BLOCKS`](../../reference/thresholds.md#super-block-ring)
 (4096) nodes fails. A ring of 4096 nodes, the start and the sentinel included, still closes.
 
 [`_ring_nodes_bridged`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/list_sentinels.py#L434)
 adds one rescue. When the forward walk re-enters a node other than the start, the last node it
-reached must be detached: its `next` and `prev` both hold its own address
+reached must be detached. Its `next` and `prev` must both hold its own address
 ([`_is_detached`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/list_sentinels.py#L226)).
-The ring is then walked by `prev`, checking `next` at each hop. That walk is accepted only when it
-closes, its strays are exactly the one detached node, and it covers every node the forward walk
-reached before the dead end. Anything else files `SUPER_BLOCKS_UNREACHABLE_WARNING`.
+The code then walks the ring by `prev`, checking `next` at each hop. That walk must close, its
+strays must be exactly the one detached node, and it must cover the forward walk's nodes before
+the dead end. Anything else files `SUPER_BLOCKS_UNREACHABLE_WARNING`.
 
 **Why 4096.** The basis is the code comment, not a measurement. Every mounted instance, pseudo
 filesystems included, adds one superblock. The comment puts a container host at dozens to
@@ -234,11 +236,15 @@ and joins the ring through
 so unlike the namespace ring there is no static member to set aside. The start node is excluded
 as well, so the root superblock is never the answer. No count is tuned.
 
-**Worked example** (illustrative values, as in the figure). `init_fs.root.mnt` leads to the root
-superblock, whose `s_list` is at `0xffff888103a4c0a8`. The walk passes `0xffff888104d6f0a8` and
-`0xffff888102118ca8`, both slab, then `0xffffffff83b2e8c0`, whose `next` is the start. Four nodes,
+**Worked example** (illustrative values on a ring shortened to three superblocks, as in the figure).
+`init_fs.root.mnt` leads to the root
+superblock, whose `s_list` is at `0xffff888103a4c000`. The walk passes `0xffff888104d6f000` and
+`0xffff888102118800`, both slab, then `0xffffffff83b2e8c0`, whose `next` is the start. Four nodes,
 no strays, one image-placed besides the start: `super_blocks` is `0xffffffff83b2e8c0` minus the
-slide.
+slide. On a running kernel the ring holds every superblock in creation order. The first after the
+head is the tmpfs that [`shmem_init`](https://elixir.bootlin.com/linux/v6.12/source/fs/namespace.c#L5546) mounts
+as [`shm_mnt`](https://elixir.bootlin.com/linux/v6.12/source/mm/shmem.c#L4965), so more slab nodes lie between
+the nodes shown.
 
 **Pinned by.** `test_three_slab_superblocks_and_the_sentinel`, `test_zero_image_nodes_is_ambiguous`,
 `test_two_image_nodes_is_ambiguous` and `test_start_node_is_never_the_answer` in
@@ -248,12 +254,12 @@ and `test_walked_from_init_fs_and_de_shifted` (the de-shift) in
 
 ## Why the answer is unique
 
-Every `struct super_block` comes from the slab, so it lands in the linear map. The static
+Every `struct super_block` comes from the slab, so it lands in the direct map. The static
 `LIST_HEAD` in `fs/super.c` is the only node of the ring that is part of the kernel image. Unlike
 `net_namespace_list`, there is no static member to exclude, and the start node is never the
 answer. The rule is a statement about how the kernel allocates, not a ranking by address. Checking
-`prev` at every hop makes each step prove itself against the list's own redundancy, so a chain of
-`next` pointers that happens to lead back is not accepted. Only a few disagreeing back-pointers,
+`prev` at every hop tests each step against the list's redundancy, so a chain of `next` pointers
+that leads back is not accepted. Only a few disagreeing back-pointers,
 of the kinds a smear explains, are tolerated.
 
 ### When it declines
@@ -268,10 +274,10 @@ of the kinds a smear explains, are tolerated.
 - `SUPER_BLOCKS_STRAY_PREV_WARNING`: a disagreeing back-pointer names something that is neither on
   the ring nor a detached list head.
 - `SUPER_BLOCKS_AMBIGUOUS_WARNING`: the ring was accepted, but zero or several of its nodes other
-  than the start node are image-resident.
+  than the start node are image-placed.
 
-When the ring is accepted despite a smear, `SUPER_BLOCKS_SMEAR_NOTE` is logged at INFO with the
-mismatch count and the ring size. It is a note, not a refusal.
+When the ring is accepted despite a smear, Pakunoda logs `SUPER_BLOCKS_SMEAR_NOTE` at INFO, with
+the mismatch count and the ring size. It is a note, not a refusal.
 
 See [regimes](../../how-it-works/regimes.md) for when this recovery runs and the
 [symbol index](index.md) for the other recovered symbols.

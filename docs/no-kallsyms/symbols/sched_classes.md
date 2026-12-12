@@ -26,8 +26,8 @@ method tables every task points at through `task_struct.sched_class`. Volatility
 | | |
 |---|---|
 | Kernel object | `const struct sched_class <name>_sched_class`, each declared by [`DEFINE_SCHED_CLASS`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/sched.h#L2499) |
-| Used when | kallsyms does not name them: they are data (`D`), so a `CONFIG_KALLSYMS_ALL=n` table drops them, and a `CONFIG_KALLSYMS=n` kernel has no table. BTF must be present. |
-| Architectures | x86_64 and aarch64. The code has no architecture-specific step, but it reads every offset from BTF, and the x86_32 kernels Pakunoda has met ship without BTF. |
+| Used when | kallsyms does not name them: they are data (`D`), so a `CONFIG_KALLSYMS_ALL=n` table drops them, and a `CONFIG_KALLSYMS=n` kernel has no table. BTF, or the research table under `--research`, must be present. |
+| Architectures | x86_64 and aarch64. The code has no architecture-specific step, but it reads every offset from BTF. |
 | Kernel versions | All with BTF. From 5.9 the classes are laid out at a fixed stride; before that they are chained by `next`. `ext` exists only with sched_ext (6.12 and later). |
 | Pakunoda function | `recovery.sched_classes.recover_sched_classes` |
 
@@ -36,12 +36,12 @@ method tables every task points at through `task_struct.sched_class`. Volatility
 Each class is a [`struct sched_class`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/sched.h#L2378):
 a table of function pointers such as `enqueue_task` and `pick_task`. The
 [`DEFINE_SCHED_CLASS`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/sched.h#L2499)
-macro places each instance in its own section, and the linker script's
+macro places each instance in its own section. The linker script's
 [`SCHED_DATA`](https://elixir.bootlin.com/linux/v6.12/source/include/asm-generic/vmlinux.lds.h#L129)
 lays those sections out back to back, from
 [`__sched_class_highest`](https://elixir.bootlin.com/linux/v6.12/source/include/asm-generic/vmlinux.lds.h#L131)
 to [`__sched_class_lowest`](https://elixir.bootlin.com/linux/v6.12/source/include/asm-generic/vmlinux.lds.h#L138).
-The kernel compares class addresses to rank priorities, so the order is part of the ABI:
+The kernel ranks the classes by comparing their addresses, so the layout order is the priority order:
 
 | Class | Defined in | Runs |
 |---|---|---|
@@ -57,14 +57,15 @@ The policy numbers come from
 through [`SCHED_EXT`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/sched.h#L121).
 The `ext` section first appears in the
 [`__ext_sched_class`](https://elixir.bootlin.com/linux/v6.12/source/include/asm-generic/vmlinux.lds.h#L136)
-line at v6.12; v6.11 ends at
-[`__idle_sched_class`](https://elixir.bootlin.com/linux/v6.11/source/include/asm-generic/vmlinux.lds.h#L136).
+line at v6.12; in v6.11,
+[`__idle_sched_class`](https://elixir.bootlin.com/linux/v6.11/source/include/asm-generic/vmlinux.lds.h#L136)
+follows `fair` directly.
 
 The layout has changed twice. Before 5.9 the classes are separate objects chained by
 [`next`](https://elixir.bootlin.com/linux/v5.8/source/kernel/sched/sched.h#L1742)
 in the order stop, dl, rt, fair, idle. Kernel 5.9 drops `next` and lays them out the other way
 round, from [`__begin_sched_classes`](https://elixir.bootlin.com/linux/v5.9/source/include/asm-generic/vmlinux.lds.h#L129)
-with idle first; 5.18 still does. By 6.0 the order is the descending one shown above. The
+with idle first; 5.18 still does. From 5.19 the order is the descending one shown above. The
 module docstring records 5.10 and 5.15 as ascending. The code does not key on the version: it
 tries both directions.
 
@@ -85,8 +86,8 @@ There is no code route. Every task names its class, so the task population label
    function-pointer members. When BTF has `task_struct.scx`, the class order includes `ext`.
 2. **Walk the task ring.** The `init_task.tasks` ring is walked from the
    [recovered `init_task`](init_task.md), up to 65,536 tasks. When that walk fails,
-   Pakunoda walks it from `init_task` by `next` and by `prev` separately and takes the union, if it
-   holds at least 8 task-shaped nodes.
+   Pakunoda walks it from `init_task` by `next` and by `prev` separately. It takes the union when
+   the union holds at least 8 task-shaped nodes.
 3. **Label each pointer and take the majority.** `init_task` is `idle`. A task whose comm starts
    with `migration/` is `stop`. Every other task is labelled by its policy: 0, 3 and 5 are `fair`,
    1 and 2 `rt`, 6 `dl`, 7 `ext`. A label is trusted only when 90 % or more of its tasks agree on
@@ -104,30 +105,32 @@ config:
   themeVariables: {fontSize: 13px}
 ---
 flowchart TD
-    B(walk init_task.tasks) --> C(label tasks, 90% majority)
+    B(BTF layouts, walk init_task.tasks) --> C(label tasks, 90% majority)
     C --> E{sched_class.next?}
     E -->|no: 5.9 and later| G(place at stride)
     E -->|yes: before 5.9| F(follow the next chain)
     G --> H(function pointers NULL or text)
     F --> H
     H --> P[class symbols named]
-    B -->|broken, under 8 tasks| X[refused or withheld]
+    B -->|no BTF, broken, under 8 tasks| X[refused or withheld]
     C -->|no label| X
+    G -->|fits neither or both, stop unproven| X
+    F -->|broken or unreached| X
     H -->|fails| X
 ```
 
 The recovery runs in the static-object step of the synthesis, only for class names the table
-lacks. The post-merge static-object tier runs it instead when the synthesis did not run
+lacks. The [post-merge](../../reference/glossary.md#post-merge-tier) static-object tier runs it instead when the synthesis did not run
 ([`_tier_demand`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/post_merge_tiers.py#L272)).
 
 ## Details
 
-The six subsections follow the chart, then say what Volatility needs. Every offset comes from BTF,
+Six subsections follow the chart, and a seventh says what Volatility needs. Every offset comes from BTF,
 or from the research table under `--research`; without either, the recovery does not run.
 Constants link to their rows in
 [Thresholds](../../reference/thresholds.md).
 
-![The classes in memory: from 6.0 stop, dl, rt, fair, ext and idle back to back at a 0xe0 stride; from 5.9 to 5.18 the same layout reversed; before 5.9 separate objects chained by next; and the labels a task's pointer gets from init_task, the migration comm and the policy](../../assets/diagrams/sched-class-order.svg)
+![The classes in memory: from 5.19 stop, dl, rt, fair, ext (sched_ext only) and idle back to back, one sizeof(struct sched_class) apart (0xe0 in the 6.8 example); from 5.9 to 5.18 the same layout reversed; before 5.9 separate objects chained by next and labelled from the NULL tail; and the labels a task's pointer gets from init_task, the migration comm and the policy](../../assets/diagrams/sched-class-order.svg)
 
 ### BTF: the task and class layouts
 
@@ -138,10 +141,10 @@ Constants link to their rows in
 [`task_struct.comm`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1128), the
 element count of `comm`, and `list_head.next` and `.prev`
 ([`_task_layout`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sched_classes.py#L287)).
-For [`struct sched_class`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/sched.h#L2378):
-its size, which is the stride, and the byte offset of every non-bitfield member whose type is a
-pointer to a function prototype
+From [`struct sched_class`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/sched.h#L2378),
+Pakunoda reads the size, which is the stride, and the byte offset of every function-pointer member
 ([`_class_layout`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sched_classes.py#L312)).
+A function-pointer member is a non-bitfield member whose type is a pointer to a function prototype.
 Three presence tests on BTF shape the rest: `sched_class.next` (the chain), `task_struct.scx`
 (the `ext` class, [`_class_order`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sched_classes.py#L276))
 and `task_struct.wake_cpu` (an SMP build).
@@ -152,15 +155,16 @@ and `task_struct.wake_cpu` (an SMP build).
 **Why.** [`scx`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L836) exists
 only under `CONFIG_SCHED_CLASS_EXT`, the same option that compiles
 `ext.c` ([`ext`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/build_policy.c#L63)) and its
-class, so its presence decides whether the order has six classes or five.
+class. So its presence decides whether the order has six classes or five.
 [`wake_cpu`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L822) sits inside a
 [`CONFIG_SMP`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L807) block, and
 `stop_task.c` is built only under
 [`CONFIG_SMP`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/build_utility.c#L85)
 ([`stop_task`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/build_utility.c#L87)), so
-`wake_cpu` witnesses that a `stop` class exists. The `ext` class is also the family's config
-witness: a kernel whose BTF lacks `task_struct.scx` does not expect `ext_sched_class` at all
-([`families.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/families.py#L222)).
+`wake_cpu` witnesses that a `stop` class exists. `task_struct.scx` is also the family's
+[config witness](../../reference/glossary.md#config-witness), for `ext_sched_class` only: a kernel
+whose BTF lacks it does not expect `ext_sched_class` at all
+([`families.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/families.py#L226)).
 
 **Pinned by.** `test_missing_btf_member_refuses_everything` in
 [`test_sched_classes.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_sched_classes.py#L254),
@@ -174,7 +178,7 @@ and `test_the_ext_class_needs_task_struct_scx` in
 [task-ring.svg](../../assets/diagrams/task-ring.svg) for its shape.
 
 **The check** ([`_task_nodes`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sched_classes.py#L342)).
-First the smear-tolerant ring walk shared with [`super_blocks`](super_blocks.md#strays-a-smear-explains)
+First the [smear](../../reference/glossary.md#smear)-tolerant ring walk shared with [`super_blocks`](super_blocks.md#strays-a-smear-explains)
 ([`walk_ring_tolerant`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/list_sentinels.py#L464)),
 capped at [`MAX_TASKS`](../../reference/thresholds.md#sched-class-max-tasks) (65,536). When that
 walk refuses the ring, two one-way walks start from the head, one by `next` and one by `prev`
@@ -188,7 +192,7 @@ A one-way walk still running at 65,536 refuses everything with
 everything with `SCHED_CLASSES_TOO_FEW_TASKS_WARNING`.
 
 **Why these values.** Both are heuristic bounds, not calibrated. 65,536 is far above a typical process
-count, so a walk that reaches it is no task list; smaller, and a busy host's ring is refused. The
+count, so Pakunoda treats a walk that reaches it as no task list. Smaller, and a busy host's ring is refused. The
 floor of 8 keeps a handful of tasks from deciding the layout; higher, and a broken ring on a small
 system is refused. A broken ring costs tasks, not correctness, because each task's pointer is
 read from the task itself.
@@ -203,14 +207,15 @@ read from the task itself.
 **What is read.** For each task: `sched_class`, `comm` and the 32-bit `policy`.
 
 **The check** ([`_task_sample`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sched_classes.py#L430)).
-A NULL or unreadable pointer skips the task. The task at `init_task`'s own address is `idle`. A
+A NULL or unreadable pointer skips the task. The task at `init_task`'s own address is `idle`, and a
 `comm` starting with `migration/` is `stop`. Otherwise the policy decides through
 [`_POLICY_LABELS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sched_classes.py#L66);
 an unknown policy skips the task. Then, per label, the most common pointer must hold at least
 [`_MAJORITY_FRACTION`](../../reference/thresholds.md#sched-class-majority) (0.9) of that label's
-samples ([`_resolve_labels`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sched_classes.py#L450)),
-or that one class is withheld with `SCHED_CLASSES_AMBIGUOUS_WARNING`. No label at all refuses
-every class with `SCHED_CLASSES_NO_LABELS_WARNING`.
+samples ([`_resolve_labels`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sched_classes.py#L450)).
+Otherwise that one class is [withheld](../../reference/glossary.md#withheld) with
+`SCHED_CLASSES_AMBIGUOUS_WARNING`. No label at all refuses every class with
+`SCHED_CLASSES_NO_LABELS_WARNING`.
 
 **Why these labels.** [`init_idle`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/core.c#L7675)
 gives the boot task the
@@ -220,9 +225,14 @@ gives each CPU's stopper the
 [`stop_sched_class`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/core.c#L3570), and
 the stopper threads are named from
 [`thread_comm`](https://elixir.bootlin.com/linux/v6.12/source/kernel/stop_machine.c#L562),
-`migration/%u`. Every other task's class follows its priority through
+`migration/%u`. Every other task gets its class from
 [`__setscheduler_class`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/core.c#L7031):
-deadline, then real-time, then `ext` under sched_ext, else fair. The policy numbers are
+deadline or real-time by priority, then `ext` when sched_ext takes the task, else fair.
+The sched_ext test passes when a scheduler is loaded and the policy is `SCHED_EXT`, or when that
+scheduler switches all tasks
+([`task_should_scx`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/ext.c#L4278)).
+In that switch-all case the `fair` label holds the `ext` pointer, so the observed `idle` pointer
+fits no stride placement and Pakunoda refuses every class. The policy numbers are
 [`SCHED_NORMAL`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/sched.h#L114) (0),
 [`SCHED_FIFO`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/sched.h#L115) (1),
 [`SCHED_RR`](https://elixir.bootlin.com/linux/v6.12/source/include/uapi/linux/sched.h#L116) (2),
@@ -274,21 +284,21 @@ layout ascending from
 with [`__idle_sched_class`](https://elixir.bootlin.com/linux/v5.9/source/include/asm-generic/vmlinux.lds.h#L130)
 lowest; v5.18 still starts from
 [`__begin_sched_classes`](https://elixir.bootlin.com/linux/v5.18/source/include/asm-generic/vmlinux.lds.h#L129),
-and v6.0 starts from
-[`__sched_class_highest`](https://elixir.bootlin.com/linux/v6.0/source/include/asm-generic/vmlinux.lds.h#L129).
+and v5.19 starts from
+[`__sched_class_highest`](https://elixir.bootlin.com/linux/v5.19/source/include/asm-generic/vmlinux.lds.h#L129).
 A distribution kernel can carry the change on an older version, so the code tests both
 directions rather than keying on the version. sched_ext
 arrived after the reversal, so with `ext` only the descending order is tried. No threshold is
 involved: the stride is the build's own `sizeof`.
 
-**Worked example.** The unit-test fixture models a 6.8 build with stride `0xe0` and these
-unslid addresses: stop `0xffffffff829951e0`, dl `0xffffffff829952c0`, rt `0xffffffff829953a0`,
-fair `0xffffffff82995480`, idle `0xffffffff82995560`. Suppose the tasks give fair, rt, idle and
+**Worked example.** The unit-test fixture models a 6.8 build with stride `0xe0`. Its
+unslid addresses are stop `0xffffffff829951e0`, dl `0xffffffff829952c0`, rt `0xffffffff829953a0`,
+fair `0xffffffff82995480` and idle `0xffffffff82995560`. Suppose the tasks give fair, rt, idle and
 stop, but no deadline task runs. Anchored on fair (rank 3 of 5), dl is
 `0xffffffff82995480 - 2 × 0xe0 = 0xffffffff829952c0`. The descending order puts idle at
 `+0xe0`, which matches the observed pointer. The reversed order would put idle at fair minus
-`0xe0`, `0xffffffff829953a0`, which is the observed rt pointer, so it does not fit. One direction
-fits, and dl is placed.
+`0xe0`, `0xffffffff829953a0`, the observed rt pointer, so only the descending order fits and dl
+is placed.
 
 **Pinned by.** `test_full_population_with_unseen_dl_fills_dl_from_layout`,
 `test_anchor_falls_back_when_no_fair_task_is_seen`, `test_non_contiguous_observed_pointer_refuses_everything`
@@ -320,10 +330,12 @@ reached is refused alone with `SCHED_CLASSES_CHAIN_UNREACHED_WARNING`.
 [`sched_class_highest`](https://elixir.bootlin.com/linux/v5.8/source/kernel/sched/sched.h#L1814),
 which is `stop` only on SMP and
 [`dl_sched_class`](https://elixir.bootlin.com/linux/v5.8/source/kernel/sched/sched.h#L1816) otherwise. The
-objects are not adjacent, so a stride says nothing. Labelling from the tail rather than the head
-is what keeps a shorter chain honest: a 4-node chain from a kernel with no `dl` class, or a
-uniprocessor kernel with no `stop`, has the same tail. Walks only run tailward from observed
-pointers, so the head is reached only when a task was seen on it, and then its label must match.
+objects are not adjacent, so a stride says nothing.
+
+Labelling from the tail rather than the head keeps a shorter chain honest. A 4-node chain from a
+kernel with no `dl` class, or from a uniprocessor kernel with no `stop`, has the same tail. Walks
+run tailward only from observed pointers. So a walk reaches the head only when a task was seen on
+it, and then the head's label must match.
 
 **Pinned by.** [`test_sched_classes_r249.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_sched_classes_r249.py#L132):
 `test_five_node_chain_supplies_unobserved_dl`, `test_four_node_chain_with_stop_observed_refuses`,
@@ -336,21 +348,22 @@ and `test_unreadable_next_refuses`.
 **What is read.** For every placed class, each function-pointer member's word.
 
 **The check.** First,
-[`_withhold_unproven_stop`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sched_classes.py#L529):
-a `stop` class placed by the stride is withheld with `SCHED_CLASSES_STOP_UNPROVEN_WARNING` unless a
-`migration/` task was seen on it or BTF has `task_struct.wake_cpu`. Then
+[`_withhold_unproven_stop`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sched_classes.py#L529)
+withholds a `stop` class that the stride placed, with `SCHED_CLASSES_STOP_UNPROVEN_WARNING`. It keeps
+the class when a `migration/` task was seen on it or BTF has `task_struct.wake_cpu`. Then
 [`_looks_like_class`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sched_classes.py#L633):
 every function-pointer word must read, be NULL or lie in kernel text, and at least one must be
 non-NULL. Kernel text is `[_stext, _etext)` (or `[_text, _etext)`) when the table names those
-symbols, else the architecture's text range inside the image window
+symbols, else the architecture's text range inside the
+[kernel-image window](../../reference/glossary.md#kernel-image-window)
 ([`_kernel_text_predicate`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/code_reads.py#L336)).
 A placed class that fails is withheld alone with `SCHED_CLASSES_NOT_TEXT_WARNING`. An observed
 class that fails withholds every class with `SCHED_CLASSES_OBSERVED_NOT_TEXT_WARNING`, because
 then the harvest itself is suspect
 ([`_validate`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/sched_classes.py#L597)).
 
-**Why.** A `!CONFIG_SMP` kernel compiles no stop class, yet the stride still names the slot
-before `dl`, where the linker put whatever came next. A `struct sched_class` is a table of
+**Why.** A `!CONFIG_SMP` kernel compiles no stop class. The stride still names a slot next to
+`dl`, outside the class block, and that slot holds whatever the linker put there. A `struct sched_class` is a table of
 methods, so a real one holds code addresses; an unset optional method is NULL. No threshold is
 involved.
 
@@ -366,11 +379,13 @@ involved.
 [`linux.psscan.PsScan`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vol3_contract.py#L1419)
 reads `task_struct.sched_class` and builds its needles from every symbol whose name contains
 `_sched_class`, enumerated at run time rather than by fixed name. So any subset helps, and a
-missing class only hides the tasks that run it. `SCHED_CLASS_SYMBOLS` in
+missing class only hides the tasks that run it.
+
+`SCHED_CLASS_SYMBOLS` in
 [`symbol_sets.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/symbol_sets.py#L66)
-is the family's six names, and the family sits in the optional `static_objects` set: statics a
+is the family's six names. The family sits in the optional `static_objects` set: statics that a
 `CONFIG_KALLSYMS_ALL=n` kernel leaves unnamed, each serving one optional plugin. The classes
-therefore never open the [demand gate](../../reference/glossary.md#demand-gate); the post-merge
+therefore never open the [demand gate](../../reference/glossary.md#demand-gate). The post-merge
 static-object tier looks for them only when the synthesis did not run and the table lacks them.
 The tier needs a `BTFTypeTable`: the real `.BTF` one, or the research table under `--research`.
 
@@ -385,14 +400,16 @@ and `test_never_emits_linker_bounds` in
 ## Why the answer is unique
 
 The pointers are read, not guessed. A task that runs a class holds that class's exact
-address, and the 90% majority keeps one stray value from deciding a label. A placed class
+address, and the 90 % majority keeps one stray value from deciding a label. A placed class
 is accepted only when every observed pointer sits where the chosen layout direction puts its
 label. When both directions fit, which happens when fewer than two distinct labels were seen,
-nothing is published. On a `next` chain every walk must be a suffix of the longest one, and
-every observed pointer must sit at its own label's distance from the tail, so a pre-3.14
-chain with no `dl` class refuses rather than naming `stop` as `dl`. The text check rejects
-an address that does not hold a method table. Only class names are emitted, never the
-`__sched_class_highest` and `__sched_class_lowest` linker bounds.
+nothing is published.
+
+On a `next` chain every walk must be a suffix of the longest one. Every observed pointer must
+also sit at its own label's distance from the tail. So a pre-3.14 chain with no `dl` class
+refuses rather than naming `stop` as `dl`. The text check rejects an address that does not hold
+a method table. Only class names are emitted, never the `__sched_class_highest` and
+`__sched_class_lowest` linker bounds.
 
 ### When it declines
 
@@ -403,14 +420,14 @@ an address that does not hold a method table. Only class names are emitted, neve
 - No task yields a labelled pointer: *"no task in the init_task.tasks ring yielded a labelled
   sched_class pointer to anchor the layout on."*
 - A label's tasks disagree: the class is *"withheld, not merely absent"* when its most common
-  pointer holds less than 90%.
+  pointer holds less than 90 %.
 - The observed pointers fit neither stride direction (`SCHED_CLASSES_NOT_CONTIGUOUS_WARNING`),
   or fit both (`SCHED_CLASSES_DIRECTION_UNDECIDABLE_WARNING`). Every class is refused.
 - The `next` chain is broken or inconsistent (`SCHED_CLASSES_LINKED_WARNING`), or does not
   reach a class (`SCHED_CLASSES_CHAIN_UNREACHED_WARNING`).
-- `stop_sched_class` is placed by stride but nothing proves the kernel has one: no
-  `migration/` thread points at it and BTF gives `task_struct` no `wake_cpu` (an SMP-only
-  member), so the build may be `!CONFIG_SMP`, which compiles no stop class
+- `stop_sched_class` is placed by stride, but nothing proves the kernel has one. No
+  `migration/` thread points at it, and BTF gives `task_struct` no `wake_cpu` (an SMP-only
+  member). So the build can be `!CONFIG_SMP`, which compiles no stop class
   (`SCHED_CLASSES_STOP_UNPROVEN_WARNING`). Only `stop` is withheld.
 - A placed class fails the text check: that class alone is withheld. When an observed class
   fails it, the harvest itself is suspect and every class is withheld.

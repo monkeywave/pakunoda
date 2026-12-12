@@ -13,7 +13,7 @@ tests:
 
 # `init_nsproxy`
 
-The idle task's set of namespaces: one pointer each to the initial UTS, IPC, mount, PID,
+The idle task's set of namespaces: pointers to the initial UTS, IPC, mount, PID,
 network, cgroup and time namespaces. Volatility 3 types it as `struct nsproxy` (`core/vol3_contract.py`).
 Inside Pakunoda it is the first hop to `init_net` and the cheapest route to `init_pid_ns`.
 
@@ -22,8 +22,8 @@ Inside Pakunoda it is the first hop to `init_net` and the cheapest route to `ini
 | | |
 |---|---|
 | Kernel object | `struct nsproxy init_nsproxy` defined in [`init_nsproxy`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L32) |
-| Used when | kallsyms does not name it: a `CONFIG_KALLSYMS_ALL=n` table holds only text symbols and `__start_`/`__stop_` section markers, and a `CONFIG_KALLSYMS=n` kernel has no table |
-| Architectures | All ports; the code has no architecture gate. The route needs BTF, and no 32-bit x86 kernel seen so far ships it |
+| Used when | kallsyms does not name it: a `CONFIG_KALLSYMS_ALL=n` table holds only text symbols and, from v6.10, `__start_`/`__stop_` section markers, and a `CONFIG_KALLSYMS=n` kernel has no table |
+| Architectures | All ports; the code has no architecture gate. The route needs BTF |
 | Kernel versions | every BTF kernel that describes `task_struct.nsproxy` |
 | Pakunoda function | `symbol_synthesis.pointer_chains.recover_init_net` (the read), `adopt_one_hop_globals` (the adoption) |
 
@@ -43,16 +43,18 @@ sets it at boot. The struct member Pakunoda dereferences next is
 [`init_task`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L65) points at it
 through [`nsproxy`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L132), the
 [`task_struct.nsproxy`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1151)
-member. The pairing is old: 2.6.26 builds the object with
-[`init_nsproxy`](https://elixir.bootlin.com/linux/v2.6.26/source/kernel/nsproxy.c#L28) from a macro
-and wires it in through the [`nsproxy`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/init_task.h#L163)
-line of `INIT_TASK`.
+member. The pairing dates from v2.6.19, which added
+[`nsproxy`](https://elixir.bootlin.com/linux/v2.6.19/source/include/linux/sched.h#L911). Up to
+v2.6.33 the `INIT_NSPROXY` macro builds the object, as in 2.6.26's
+[`init_nsproxy`](https://elixir.bootlin.com/linux/v2.6.26/source/kernel/nsproxy.c#L28). Up to
+v4.15 the `INIT_TASK` macro wires it in through its
+[`nsproxy`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/init_task.h#L163) line.
 
 ![init_task's words matched against named symbol addresses, each match pinning one task_struct member](../../assets/diagrams/init-task-words.svg)
 
 ## How Pakunoda finds it
 
-1. The data-symbol synthesis runs once `init_task` is placed and a BTF type table exists.
+1. The symbol synthesis runs once `init_task` is placed and a BTF type table exists.
 2. The `init_net` step (`recover_init_net`) reads `task_struct.nsproxy` at its BTF offset in
    `init_task`. It keeps that pointer in an `NsproxyChain`, together with its own refusal, and then
    follows `nsproxy.net_ns` to [`init_net`](init_net.md).
@@ -103,7 +105,7 @@ turns the kept pointer into a source named `init_task.nsproxy`, and
 [`adopt_one_hop_globals`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/pointer_chains.py#L352)
 hands that source to the gate first, before `init_fs` and `init_cred`. The docstring says why: it
 "reuses the pointer the init_net walk already read rather than reading it again". The same
-source also feeds the [`init_pid_ns`](init_pid_ns.md) corroboration, through
+source also feeds the [`init_pid_ns`](init_pid_ns.md) [corroboration](../../reference/glossary.md#corroboration), through
 `nsproxy.pid_ns_for_children`.
 
 **The order matters.** The synthesis runs [`recover_init_net`, then
@@ -131,9 +133,12 @@ this architecture and width, every answer is withheld.
 **Which decoys it meets.** Another CPU's idle task is not one.
 [`copy_namespaces`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L151) shares the
 parent's set through [`get_nsproxy`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L162)
-when no `CLONE_NEW*` flag is given, so every idle task holds `&init_nsproxy` and the answer is the
-same. A task in a container is a decoy: its `nsproxy` is a slab object, a
-[direct-map](../../reference/glossary.md#direct-map) address, and the gate withholds it.
+when the fork passes no `CLONE_NEW*` flag and passes `CLONE_VM`, as
+[`fork_idle`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2694) does. So every
+idle task holds `&init_nsproxy`, and the answer is the same. A task in a container is a decoy: its
+`nsproxy` is a slab object at a [direct-map](../../reference/glossary.md#direct-map) address. On
+x86_64 and arm64 the gate withholds it. The x86_32 window lies inside the direct map, so there a
+slab address inside the window passes.
 
 **What is not checked.** No member of the pointee is checked before publication: not `count`,
 not `uts_ns` pointing at `init_uts_ns`. The `init_net` walk reads `net_ns` there, but that read

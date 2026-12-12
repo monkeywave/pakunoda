@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 360" width="780" height="360" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 378" width="780" height="378" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">prog_idr: the shape of a static IDR and the closure of its entries</title>
-  <desc id="d">Left: a candidate struct idr in the kernel image. Its root xarray has xa_lock 0, xa_flags 0x08000004 (ROOT_IS_IDR, 4, plus the IDR_FREE mark bit, bit 27 on a 6.1 kernel), and xa_head holding a node pointer tagged with 2 in its low bits; idr_base is 0. That is the shape, shared by map_idr, link_idr and btf_idr. Middle: the xa_node the head points at, minus the tag. Its array member names the idr, its shift is 0, and its slots hold leaf entries: slot 1 and slot 2 point at two struct bpf_prog objects. Right: each bpf_prog's aux points at a bpf_prog_aux whose prog points back at the same bpf_prog and whose id equals the slot index. Only prog_idr passes this closure; a map_idr entry is a bpf_map and has no such back pointer. Addresses are illustrative.</desc>
+  <desc id="d">Left: a candidate struct idr in the kernel image. Its root xarray has xa_lock 0, xa_flags 0x08000004 (ROOT_IS_IDR, 4, plus the IDR_FREE mark bit, bit 27 on a 6.1 kernel without lockdep), and xa_head holding a node pointer tagged with 2 in its low bits; idr_base is 0. That is the shape, shared by map_idr, link_idr, btf_idr and every other DEFINE_IDR. Middle: the xa_node the head points at, minus the tag, with only some of its members drawn, in kernel order. Its array member names the idr, its shift is 0, and its slots hold leaf entries: slot 1 and slot 2 point at two struct bpf_prog objects. Right: each bpf_prog, a vmalloc allocation, has an aux pointer to a slab bpf_prog_aux whose prog points back at the same bpf_prog and whose id equals the slot index. Only prog_idr passes this closure; a map_idr entry is a bpf_map and has no such back pointer. Addresses are illustrative.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -34,6 +34,7 @@
   <text x="16" y="230" class="small">above 4096) or a leaf (low bits 0)</text>
 
   <text x="280" y="24" class="lbl">struct xa_node</text>
+  <text x="280" y="40" class="small">(selected members, in order)</text>
   <path class="ln" d="M236,109 L276,62" marker-end="url(#a)"/>
   <rect class="word" x="280" y="50" width="200" height="22"/>
   <text x="286" y="65">shift = 0</text>
@@ -50,22 +51,24 @@
   <text x="280" y="210" class="small">array == idr: validates only</text>
   <text x="280" y="224" class="small">(true of every populated xarray)</text>
 
-  <text x="540" y="24" class="lbl">slab: bpf_prog, bpf_prog_aux</text>
+  <text x="540" y="24" class="lbl">heap: bpf_prog, bpf_prog_aux</text>
+  <text x="540" y="40" class="small">(bpf_prog in vmalloc, aux in slab)</text>
   <rect class="sym" x="540" y="122" width="100" height="22"/>
   <text x="546" y="137">prog A</text>
   <path class="ln" d="M480,133 L536,133" marker-end="url(#a)"/>
   <rect class="word" x="540" y="146" width="100" height="22"/>
   <text x="546" y="161">.aux</text>
-  <path class="ln" d="M640,157 L666,190" marker-end="url(#a)"/>
-  <rect class="word" x="620" y="194" width="150" height="22"/>
-  <text x="626" y="209">aux.id   = 1</text>
-  <rect class="hit" x="620" y="218" width="150" height="22"/>
-  <text x="626" y="233">aux.prog = prog A</text>
-  <path class="ln" d="M770,229 C778,229 778,133 642,133" marker-end="url(#a)"/>
-  <text x="540" y="268" class="small">closure, for every entry P at index i:</text>
-  <text x="540" y="284" class="small">P-&gt;aux-&gt;prog == P and</text>
-  <text x="540" y="298" class="small">P-&gt;aux-&gt;id == i</text>
+  <path class="ln" d="M640,157 L656,190" marker-end="url(#a)"/>
+  <rect class="word" x="610" y="194" width="150" height="22"/>
+  <text x="616" y="209">aux.id   = 1</text>
+  <rect class="hit" x="610" y="218" width="150" height="22"/>
+  <text x="616" y="233">aux.prog = prog A</text>
+  <path class="ln" d="M760,229 C770,229 770,133 642,133" marker-end="url(#a)"/>
+  <text x="520" y="268" class="small">closure, for every entry P at index i:</text>
+  <text x="520" y="284" class="small">P-&gt;aux-&gt;prog == P and</text>
+  <text x="520" y="298" class="small">P-&gt;aux-&gt;id == i</text>
 
-  <text x="16" y="330" class="small">Shape is shared by map_idr, link_idr and btf_idr; only prog_idr's entries close. Index of a leaf = sum of slot &lt;&lt; node.shift on its path.</text>
-  <text x="16" y="348" class="small">Addresses are illustrative; the flags value is the one a 6.1 kernel holds.</text>
+  <text x="16" y="330" class="small">Shape is shared by map_idr, link_idr, btf_idr and every other DEFINE_IDR; only prog_idr's entries close.</text>
+  <text x="16" y="346" class="small">Index of a leaf = sum of slot &lt;&lt; node.shift on its path.</text>
+  <text x="16" y="366" class="small">Addresses are illustrative; the flags value is the one a 6.1 kernel without lockdep holds.</text>
 </svg>

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 430" width="780" height="430" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d" xml:space="preserve">
   <title id="t">sysctl_table_root's self-pointers, and the cgroup_roots-shaped decoy the extra checks reject</title>
-  <desc id="d">Left: struct ctl_table_root at its own address A, with illustrative x86_64 offsets (Pakunoda reads the real ones from BTF). default_set sits at offset 0 and its dir.header starts at +0x08. The header's ctl_table at +0x08 and ctl_table_arg at +0x28 both hold the address of the separate static array root_table, outside the object. header.root at +0x30 holds A, and header.set at +0x38 holds A plus the offset of default_set, which is A again. Words 0 and 1 (is_seen, NULL, and ctl_table) do not point into the object. Right: a decoy at A prime, where a two-node list_head ring happens to put A prime at +0x30 and +0x38; its first two words point back into its own extent and its table words differ, so it is rejected. Addresses are illustrative.</desc>
+  <desc id="d">Left: struct ctl_table_root at its own address A, with illustrative x86_64 v6.12 offsets (Pakunoda reads the real member offsets from BTF). default_set sits at offset 0 and its dir.header starts at +0x08. The header's ctl_table at +0x08 and ctl_table_arg at +0x28 both hold the address of the separate static array root_table, outside the object. header.root at +0x30 holds A, and header.set at +0x38 holds A plus the offset of default_set, which is A again. Words 0 and 1 (is_seen, NULL, and ctl_table) do not point into the object. The members from parent at +0x40 to permissions end the object at +0x80. Right: a decoy at A prime, the shape of the unit test's cgroup_roots decoy. A two-node list_head ring puts A prime at +0x30 and +0x38, and the words at +0x08 and +0x28 both hold A prime plus 0x30. So the decoy passes the two self-pointer checks and the equal-table check. It fails because its table address and its first two words point into its own extent. Addresses are illustrative.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -20,7 +20,7 @@
   </defs>
 
   <text x="20" y="24" class="lbl">sysctl_table_root: an object that names itself</text>
-  <text x="20" y="40" class="small">(illustrative x86_64 v6.12 offsets and addresses; the scan takes every offset from BTF)</text>
+  <text x="20" y="40" class="small">(illustrative x86_64 v6.12 offsets and addresses; the scan takes every member offset from BTF)</text>
 
   <!-- the real root -->
   <text x="20" y="66" class="lbl">candidate A = 0xffffffff83a1c2c0</text>
@@ -29,7 +29,7 @@
   <rect class="sym" x="20" y="100" width="300" height="24"/>
   <text x="28" y="116" class="small">+0x08 header.ctl_table       root_table</text>
   <rect class="word" x="20" y="124" width="300" height="24"/>
-  <text x="28" y="140" class="small">+0x10 size, used, count, nreg</text>
+  <text x="28" y="140" class="small">+0x10 ctl_table_size, used, count, nreg</text>
   <rect class="word" x="20" y="148" width="300" height="24"/>
   <text x="28" y="164" class="small">+0x20 header.unregistering   0</text>
   <rect class="sym" x="20" y="172" width="300" height="24"/>
@@ -39,7 +39,7 @@
   <rect class="hit" x="20" y="220" width="300" height="24"/>
   <text x="28" y="236" class="small">+0x38 header.set             A + 0x00</text>
   <rect class="word" x="20" y="244" width="300" height="24"/>
-  <text x="28" y="260" class="small">+0x40 .. +0x7f  parent, node, rb_root, ...</text>
+  <text x="28" y="260" class="small">+0x40 .. +0x7f  parent ... permissions</text>
   <rect class="region" x="14" y="72" width="312" height="200"/>
   <text x="20" y="286" class="small">own extent: [A, A + sizeof(ctl_table_root))</text>
 
@@ -60,9 +60,10 @@
   <text x="408" y="92" class="small">+0x00 list.next   A' + 0x30</text>
   <rect class="word" x="400" y="100" width="300" height="24"/>
   <text x="408" y="116" class="small">+0x08 list.prev   A' + 0x30</text>
-  <rect class="word" x="400" y="124" width="300" height="72"/>
-  <text x="408" y="140" class="small">+0x10 .. +0x2f   other data</text>
-  <text x="408" y="156" class="small">(+0x28 is not the word at +0x08)</text>
+  <rect class="word" x="400" y="124" width="300" height="48"/>
+  <text x="408" y="140" class="small">+0x10 .. +0x27   other data</text>
+  <rect class="word" x="400" y="172" width="300" height="24"/>
+  <text x="408" y="188" class="small">+0x28 other data  A' + 0x30 (same as +0x08)</text>
   <rect class="word" x="400" y="196" width="300" height="24"/>
   <text x="408" y="212" class="small">+0x30 head.next   A'</text>
   <rect class="word" x="400" y="220" width="300" height="24"/>
@@ -76,8 +77,8 @@
   <text x="400" y="294" class="small">1 word(+root) == A           real: yes   decoy: yes</text>
   <text x="400" y="310" class="small">2 word(+set) == A + default  real: yes   decoy: yes</text>
   <text x="400" y="326" class="small">3 ctl_table == ctl_table_arg,</text>
-  <text x="400" y="340" class="small">  non-zero kernel VA         real: yes   decoy: no</text>
-  <text x="400" y="356" class="small">4 table outside own extent   real: yes   decoy: -</text>
+  <text x="400" y="340" class="small">  non-zero kernel VA         real: yes   decoy: yes</text>
+  <text x="400" y="356" class="small">4 table outside own extent   real: yes   decoy: no</text>
   <text x="400" y="372" class="small">5 words 0, 1 not inside      real: yes   decoy: no</text>
   <text x="400" y="396" class="small">exactly one survivor in the data window</text>
   <text x="400" y="412" class="small">-> published as sysctl_table_root</text>

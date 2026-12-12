@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 400" width="780" height="400" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 460" width="780" height="460" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">What hangs off init_task: active_mm to init_mm to swapper_pg_dir, and tasks to kthreadd</title>
-  <desc id="d">Two pointer chains start in init_task. Upper chain: the word init_task.active_mm names an mm_struct; the boot initialiser sets it to init_mm, but at capture the idle task may have borrowed the last process's mm_struct from the slab. init_mm.pgd names swapper_pg_dir, a page-aligned table inside the kernel image, which on x86_64 is spelt init_top_pgt. A borrowed mm_struct's pgd is a direct-map address outside the image window, which is how Pakunoda tells the two apart. Lower chain: init_task.tasks.next points at PID 1's tasks node, whose next points at kthreadd's tasks node; kthreadd's prev points back at PID 1's node, and kthreadd's comm reads kthreadd. Addresses are illustrative.</desc>
+  <desc id="d">Two pointer chains start in init_task. Upper chain: the word init_task.active_mm names an mm_struct; the boot initialiser sets it to init_mm, but at capture the idle task may have borrowed the last process's mm_struct from the slab. init_mm is drawn in v6.12 member order with its initialiser values: mm_count 1 at offset 0, pgd, mm_users 2, and mmlist, which points at itself. init_mm.pgd names swapper_pg_dir, a page-aligned table inside the kernel image, which on x86_64 is spelt init_top_pgt. A borrowed mm_struct's pgd is a direct-map address. On x86_64 and arm64 it lies outside the image window, which is how Pakunoda tells the two apart; the x86_32 window lies inside the direct map, so there it can lie inside. Lower chain: init_task.tasks.next points at PID 1's tasks node, whose next points at kthreadd's tasks node; kthreadd's prev points back at PID 1's node, and kthreadd's comm reads kthreadd. init_task's comm reads swapper/0 on SMP kernels from v3.2 and bare swapper otherwise. Not to scale.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -18,7 +18,7 @@
     </marker>
   </defs>
   <text x="20" y="24" class="lbl">init_task (image, .data)</text>
-  <rect class="sym" x="20" y="34" width="190" height="300"/>
+  <rect class="sym" x="20" y="34" width="190" height="330"/>
   <rect class="word" x="30" y="50" width="170" height="22"/>
   <text x="38" y="65">tasks.next</text>
   <rect class="word" x="30" y="76" width="170" height="22"/>
@@ -28,49 +28,57 @@
   <text x="38" y="141">active_mm</text>
   <text x="38" y="166" class="small">⋮</text>
   <rect class="word" x="30" y="176" width="170" height="22"/>
-  <text x="38" y="191">"swapper/0\0"  comm</text>
+  <text x="38" y="191">"swapper/0\0"  comm *</text>
   <text x="38" y="216" class="small">⋮</text>
 
   <text x="290" y="24" class="lbl">init_mm (image, .data)</text>
-  <rect class="sym" x="290" y="34" width="190" height="110"/>
-  <rect class="hit" x="300" y="50" width="170" height="22"/>
-  <text x="308" y="65">pgd</text>
-  <rect class="word" x="300" y="76" width="170" height="22"/>
-  <text x="308" y="91">mm_users 2, mm_count 1</text>
-  <rect class="word" x="300" y="102" width="170" height="22"/>
-  <text x="308" y="117">mmlist → itself</text>
-  <path class="ln" d="M200,137 L288,80" marker-end="url(#a)"/>
-  <text x="214" y="96" class="small">boot value</text>
+  <rect class="sym" x="290" y="34" width="190" height="152"/>
+  <rect class="word" x="300" y="44" width="170" height="20"/>
+  <text x="308" y="58">mm_count 1</text>
+  <text x="308" y="76" class="small">⋮</text>
+  <rect class="hit" x="300" y="82" width="170" height="20"/>
+  <text x="308" y="96">pgd</text>
+  <text x="308" y="114" class="small">⋮</text>
+  <rect class="word" x="300" y="120" width="170" height="20"/>
+  <text x="308" y="134">mm_users 2</text>
+  <text x="308" y="152" class="small">⋮</text>
+  <rect class="word" x="300" y="158" width="170" height="20"/>
+  <text x="308" y="172">mmlist → itself</text>
+  <path class="ln" d="M200,137 L288,54" marker-end="url(#a)"/>
+  <text x="232" y="124" class="small">at boot</text>
 
   <text x="560" y="24" class="lbl">swapper_pg_dir</text>
   <rect class="hit" x="560" y="34" width="190" height="40"/>
   <text x="568" y="52" class="small">page-aligned table in image</text>
   <text x="568" y="66" class="small">x86_64: init_top_pgt</text>
-  <path class="ln" d="M470,61 L558,54" marker-end="url(#a)"/>
+  <path class="ln" d="M470,92 L558,58" marker-end="url(#a)"/>
 
-  <rect class="word" x="290" y="170" width="190" height="44"/>
-  <text x="298" y="188" class="small">borrowed mm_struct (slab)</text>
-  <text x="298" y="204" class="small">pgd = direct-map address</text>
-  <path class="br" d="M200,140 L288,190" marker-end="url(#a)"/>
-  <text x="206" y="184" class="small">at capture</text>
-  <rect class="word" x="560" y="170" width="190" height="44"/>
-  <text x="568" y="188" class="small">user page table</text>
-  <text x="568" y="204" class="small">outside the image window</text>
-  <path class="br" d="M480,192 L558,192" marker-end="url(#a)"/>
+  <rect class="word" x="290" y="204" width="190" height="44"/>
+  <text x="298" y="222" class="small">borrowed mm_struct (slab)</text>
+  <text x="298" y="238" class="small">pgd = direct-map address</text>
+  <path class="br" d="M200,140 L288,226" marker-end="url(#a)"/>
+  <text x="222" y="238" class="small">at capture</text>
+  <rect class="word" x="560" y="196" width="190" height="60"/>
+  <text x="568" y="214" class="small">user page table</text>
+  <text x="568" y="230" class="small">outside the image window</text>
+  <text x="568" y="246" class="small">(x86_32: can lie inside it)</text>
+  <path class="br" d="M480,226 L558,226" marker-end="url(#a)"/>
 
-  <text x="290" y="256" class="lbl">PID 1 (slab)</text>
-  <rect class="word" x="290" y="264" width="190" height="44"/>
-  <text x="298" y="282" class="small">tasks.next</text>
-  <text x="298" y="298" class="small">tasks.prev → init_task</text>
-  <path class="ln" d="M200,61 L250,61 L250,280 L288,280" marker-end="url(#a)"/>
-  <text x="560" y="256" class="lbl">kthreadd (slab)</text>
-  <rect class="hit" x="560" y="264" width="190" height="64"/>
-  <text x="568" y="282" class="small">tasks.next</text>
-  <text x="568" y="298" class="small">tasks.prev → PID 1's node</text>
-  <text x="568" y="316" class="small">comm "kthreadd\0"</text>
-  <path class="ln" d="M480,280 L558,280" marker-end="url(#a)"/>
-  <path class="br" d="M558,296 L482,296" marker-end="url(#a)"/>
+  <text x="290" y="290" class="lbl">PID 1 (slab)</text>
+  <rect class="word" x="290" y="300" width="190" height="44"/>
+  <text x="298" y="318" class="small">tasks.next</text>
+  <text x="298" y="334" class="small">tasks.prev → init_task</text>
+  <path class="ln" d="M200,61 L218,61 L218,314 L288,314" marker-end="url(#a)"/>
+  <text x="560" y="290" class="lbl">kthreadd (slab)</text>
+  <rect class="hit" x="560" y="300" width="190" height="64"/>
+  <text x="568" y="318" class="small">tasks.next</text>
+  <text x="568" y="334" class="small">tasks.prev → PID 1's node</text>
+  <text x="568" y="352" class="small">comm "kthreadd\0"</text>
+  <path class="ln" d="M480,314 L558,314" marker-end="url(#a)"/>
+  <path class="br" d="M558,330 L482,330" marker-end="url(#a)"/>
 
-  <text x="20" y="362" class="small">Solid arrows: what the kernel initialises or links. Dashed: what a capture can hold instead, or a back-link.</text>
-  <text x="20" y="380" class="small">tasks.next and tasks.prev point at the neighbour's embedded node, not its base. Addresses are not to scale.</text>
+  <text x="20" y="392" class="small">Solid arrows: what the kernel initialises or links. Dashed: what a capture can hold instead, or a back-link.</text>
+  <text x="20" y="410" class="small">tasks.next and tasks.prev point at the neighbour's embedded node, not its base. Not to scale.</text>
+  <text x="20" y="428" class="small">init_mm rows: a selection in v6.12 member order, with the values its static initialiser sets.</text>
+  <text x="20" y="446" class="small">* comm reads "swapper/0" on SMP kernels from v3.2, and bare "swapper" on UP kernels and before v3.2.</text>
 </svg>

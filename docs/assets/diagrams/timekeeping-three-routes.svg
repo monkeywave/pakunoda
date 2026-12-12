@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 466" width="780" height="466" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
-  <title id="t">The tk_core container and the two routes that point at its base</title>
-  <desc id="d">In the middle, the tk_core container at base B: the sequence counter seq, then struct timekeeper with tkr_mono, tkr_raw, xtime_sec, ktime_sec, wall_to_monotonic, offs_real, offs_boot, offs_tai, tai_offset and the interval fields. On the left, exported getters load fields at fixed offsets from B: ktime_get_real_seconds loads xtime_sec, ktime_get_seconds loads ktime_sec, getboottime64 loads offs_real and offs_boot. Each load, minus the field's BTF offset, votes for B. On the right, the linker-written offsets array holds three pointers to offs_real, offs_boot and offs_tai; each pointer minus its field offset gives B as well. shadow_timekeeper has the same layout, but no getter loads it and offsets does not point at it. Offsets are illustrative.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 474" width="780" height="474" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">The tk_core container, the two routes that point at its base, and the identities at that base</title>
+  <desc id="d">In the middle, the tk_core container at base B, in v6.12 member order: the sequence word seq.seqcount.sequence, then struct timekeeper with tkr_mono, tkr_raw, xtime_sec, ktime_sec, wall_to_monotonic, offs_real, offs_boot, offs_tai, tai_offset and the interval fields. On the left, exported getters load fields at fixed offsets from B: ktime_get, ktime_get_raw and ktime_get_with_offset load seq and tkr_mono.base or tkr_raw.base, ktime_get_real_seconds loads xtime_sec, ktime_get_seconds loads ktime_sec, getboottime64 loads offs_real and offs_boot. A getter casts one vote for B when every field it loads, at exactly the field's width, minus the field's BTF offset, gives the same B. On the right, the linker-written offsets array holds three pointers to offs_real, offs_boot and offs_tai; each pointer minus its field offset gives B as well. shadow_timekeeper has the same struct timekeeper, but no getter loads it and offsets does not point at it. Below, the identities a to k that Route 3 checks at B. The name is published with at least two getter votes and offsets on the same B and every identity holding; with every identity holding but fewer votes or no offsets match, it is withheld. The boxes are not to scale.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -23,11 +23,11 @@
 
   <!-- container -->
   <rect class="hit" x="300" y="44" width="230" height="20"/>
-  <text x="308" y="58">seq.sequence (even)</text>
+  <text x="308" y="58">seq.seqcount.sequence (even)</text>
   <rect class="word" x="300" y="64" width="230" height="20"/>
-  <text x="308" y="78">tkr_mono: clock … base</text>
+  <text x="308" y="78">tkr_mono: clock … base …</text>
   <rect class="word" x="300" y="84" width="230" height="20"/>
-  <text x="308" y="98">tkr_raw: clock … base</text>
+  <text x="308" y="98">tkr_raw: clock … base …</text>
   <rect class="sym" x="300" y="104" width="230" height="20"/>
   <text x="308" y="118">xtime_sec</text>
   <rect class="sym" x="300" y="124" width="230" height="20"/>
@@ -59,10 +59,13 @@
   <rect class="word" x="20" y="44" width="200" height="34"/>
   <text x="26" y="58" class="small">ktime_get, ktime_get_raw,</text>
   <text x="26" y="72" class="small">ktime_get_with_offset (+ seq)</text>
+  <path class="ln" d="M220,52 L296,54" marker-end="url(#a)"/>
   <path class="ln" d="M220,60 L296,72" marker-end="url(#a)"/>
-  <text x="20" y="226" class="small">each load, of exactly the</text>
-  <text x="20" y="240" class="small">field's width, minus the</text>
-  <text x="20" y="254" class="small">field offset = one vote for B</text>
+  <path class="ln" d="M220,68 L296,92" marker-end="url(#a)"/>
+  <text x="20" y="226" class="small">one vote per getter: each field</text>
+  <text x="20" y="240" class="small">it loads, at its exact width,</text>
+  <text x="20" y="254" class="small">minus the field offset, gives</text>
+  <text x="20" y="268" class="small">the same B</text>
 
   <!-- offsets[] -->
   <rect class="sym" x="600" y="164" width="160" height="20"/>
@@ -92,13 +95,14 @@
   <text x="20" y="338" class="small">b  B is a multiple of 64</text>
   <text x="380" y="338" class="small">g  tkr_mono, tkr_raw share clock, mask, shift,</text>
   <text x="20" y="354" class="small">c  offs_real == −wall_to_monotonic</text>
-  <text x="380" y="354" class="small">   cycle_last</text>
+  <text x="399" y="354" class="small">cycle_last</text>
   <text x="20" y="370" class="small">d  offs_tai == offs_real + tai_offset × 10⁹</text>
   <text x="380" y="370" class="small">h, i  xtime_interval, raw_interval == cycle_interval × mult</text>
   <text x="20" y="386" class="small">e  tkr_mono.base == (xtime_sec + wtm.tv_sec) × 10⁹</text>
   <text x="380" y="386" class="small">j  offs_boot ≥ 0</text>
-  <text x="20" y="402" class="small">   + wtm.tv_nsec</text>
-  <text x="380" y="402" class="small">k  the clocksource: printable name, executable read, same mask</text>
-  <text x="20" y="432" class="small">Published: at least 2 getter votes and offsets[] on the same B, and every identity holds.</text>
-  <text x="20" y="448" class="small">One route plus the identities: withheld. Offsets are illustrative.</text>
+  <text x="39" y="402" class="small">+ wtm.tv_nsec</text>
+  <text x="380" y="402" class="small">k  the clocksource: printable name with its</text>
+  <text x="399" y="418" class="small">NUL within 64 B, executable read, same mask</text>
+  <text x="20" y="440" class="small">Published: at least 2 getter votes and offsets[] on the same B, and every identity holds.</text>
+  <text x="20" y="456" class="small">Every identity holds, but fewer than 2 getter votes or no offsets[] match: withheld. Not to scale.</text>
 </svg>

@@ -33,9 +33,9 @@ tests:
 | | |
 |---|---|
 | Kernel object | `struct list_head modules` defined in [`modules`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/main.c#L76) |
-| Used when | The symbol table does not name `modules`: `KALLSYMS_ALL=n` (text-only table), `KALLSYMS=n`, or no BTF at all |
+| Used when | The symbol table does not name `modules`: `KALLSYMS_ALL=n` (text-only table) or `KALLSYMS=n`, with BTF or without it |
 | Architectures | The `.data` scan and the ring walk have no architecture-specific step. The code routes need an instruction decoder, which exists for x86_64 and aarch64. The no-BTF carve has `struct module` layouts for 8-byte and 4-byte pointers. |
-| Kernel versions | Any kernel whose BTF describes `struct module`. Without BTF, the carve in the last subsection never confirms a ring as the pipeline wires it. The `state` check accepts values 0 to 3 of `enum module_state`; 3.8 added `MODULE_STATE_UNFORMED` (3), and older kernels use only 0 to 2. |
+| Kernel versions | Any kernel whose BTF describes `struct module`. Without BTF, the carve in the last subsection never confirms a ring as the pipeline wires it. The `state` check accepts values 0 to 3 of `enum module_state`. 3.8 added [`MODULE_STATE_UNFORMED`](https://elixir.bootlin.com/linux/v3.8/source/include/linux/module.h#L206) (3); older kernels use only 0 to 2 ([`module_state`](https://elixir.bootlin.com/linux/v3.7/source/include/linux/module.h#L202)). |
 | Pakunoda function | `symbol_synthesis.modules._recover_modules` (BTF path), `recovery.module_list.recover_modules_symbol` (no-BTF path) |
 
 ## What it is in the kernel
@@ -63,7 +63,7 @@ Pakunoda relies on three members of
   bytes. Pakunoda computes that length as `64 - sizeof(unsigned long)`: 56 on a
   64-bit kernel, 60 on a 32-bit one.
 
-The head itself is image-resident. The `struct module` objects on its ring are
+The head itself lies in the kernel image. The `struct module` objects on its ring are
 not: they live in module or vmalloc space, inside the memory the loader
 allocates for each module. A page-table walk is the only way to read them.
 
@@ -75,7 +75,7 @@ and the module kallsyms helpers by name. Two more paths reach such code by
 address: the `/proc/modules` iterators
 [`m_start`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/procfs.c#L49) and
 [`m_next`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/procfs.c#L55)
-(found through
+(through
 [`modules_op`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/procfs.c#L112)),
 and the callees of the exported
 [`__symbol_get`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/main.c#L1314) and
@@ -98,15 +98,17 @@ config:
   themeVariables: {fontSize: 13px}
 ---
 flowchart TD
-    A(scan .data near init_task) --> B{rings validating?}
-    C(decode code taking &modules) --> D(confirm each nomination)
+    S(BTF module.list, module.name) --> A(scan .data near init_task)
+    S --> C(decode code taking &modules, confirm)
+    A --> B{rings validating?}
     B -->|one or none| E{routes agree?}
     B -->|several| G(xref head a rival?)
-    D --> E
-    D --> G
+    C --> E
+    C --> G
     E -->|agree, or one alone| F[modules, de-shifted]
     G -->|yes| F
-    E -->|disagree, or neither| X[withheld]
+    S -->|missing: not attempted| X[withheld or not attempted]
+    E -->|disagree, or neither| X
     G -->|no| X
 ```
 
@@ -122,34 +124,36 @@ different leg. Constants link to their rows in [Thresholds](../../reference/thre
 covers `init_task`'s physical address ±
 [`_MODULES_LEGACY_RADIUS`](../../reference/thresholds.md#modules-legacy-radius) (4 MiB). Only
 when that stage validates no ring does a second stage read the rest of the image's
-[data window](../../reference/glossary.md#data-window):
-`[_etext, _etext + 32 MiB)` when the table names `_etext`, cut at `_end` when it names that too
-([`TABLE_SEARCH_SPAN`](../../reference/thresholds.md#table-search-span)), else
-`[init_task - 8 MiB, init_task + 20 MiB)`
-([`_INIT_MM_SCAN_RADIUS`](../../reference/thresholds.md#init-mm-scan-radius),
-[`_SCAN_SPAN`](../../reference/thresholds.md#kobject-scan-span))
+[data window](../../reference/glossary.md#data-window)
 ([`_modules_scan_stages`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/module_ring.py#L355),
 [`_data_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/windows.py#L37)).
-Each window must translate as one linear block. When the `_etext` window does not, the
-`init_task` window is tried. When neither does, the second stage reads nothing.
+
+The data window is `[_etext, _etext + 32 MiB)` when the table names `_etext`, cut at `_end` when it
+names that too ([`TABLE_SEARCH_SPAN`](../../reference/thresholds.md#table-search-span)). Otherwise
+it is `[init_task - 8 MiB, init_task + 20 MiB)`
+([`_INIT_MM_SCAN_RADIUS`](../../reference/thresholds.md#init-mm-scan-radius),
+[`_SCAN_SPAN`](../../reference/thresholds.md#kobject-scan-span)).
+Each window must be a [linear window](../../reference/glossary.md#linear-window). When the `_etext`
+window is not, the scan tries the `init_task` window. When neither is, the second stage reads
+nothing.
 
 **The check.** A slot is a candidate when it and the next word are both non-zero kernel
 virtual addresses after tag masking
-([`_kernel_pointer_pairs`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/module_ring.py#L425)),
-and its `next` passes
+([`_kernel_pointer_pairs`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/module_ring.py#L425)).
+Its `next` must also pass
 [`_first_entry_filter`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/module_ring.py#L244):
-it is not image memory by rule 1 of the ring walk below, and the translator gives it a
-[map regime](../../reference/glossary.md#map-regime), direct map, image or vmalloc.
-A slot whose `next` and `prev` both hold its own address is skipped: an empty list looks like
-every other empty list, so the scan cannot judge it
+it is not image memory by rule 1 of the ring walk below. The translator must also give it a
+[map regime](../../reference/glossary.md#map-regime): direct map, image or vmalloc.
+The scan skips a slot whose `next` and `prev` both hold its own address, because an empty list
+looks like every other empty list
 ([`_validating_module_heads`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/module_ring.py#L281)).
 The slot's runtime address is its physical address plus the
 [image delta](../../reference/glossary.md#image-delta), because the head is a static in `.data`.
 
 **Why these values.** The 4 MiB radius is a heuristic bound, not calibrated. Too small, and
 `modules` is found only through the data window. Too large, and more decoy heads are walked.
-The two stages exist because the radius alone can miss the head: a sentinel 4.2 MiB from
-`init_task` is found only by the window
+The two stages exist because the radius alone can miss the head: a
+[sentinel](../../reference/glossary.md#sentinel) 4.2 MiB from `init_task` is found only by the window
 ([`TestDataWindowReach`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_modules_routes.py#L149)).
 The second stage runs only when the first finds nothing, so a rival ring beyond a radius that
 already validated one is never seen.
@@ -177,7 +181,7 @@ follows `next` and requires, of every entry:
 
 1. it is not image memory: it lies outside the
    [kernel-image window](../../reference/glossary.md#kernel-image-window), or a verified walk maps
-   it elsewhere than the image delta does, which can happen inside a wide derived window
+   it elsewhere than the image delta does. The second case can happen inside a wide derived window
    ([`_page_memo_in_image_by_walk`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/readers.py#L325));
 2. it has not been seen before and translates to a physical address;
 3. its name has a NUL at index 1 or later within `MODULE_NAME_LEN` bytes, and every byte before
@@ -188,8 +192,8 @@ follows `next` and requires, of every entry:
    ([`_has_module_state`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/module_ring.py#L106)).
 
 The ring must return to the candidate within
-[`_MAX_MODULE_RING`](../../reference/thresholds.md#module-ring-walk), 1024 entries. Exactly one
-candidate per stage may validate; two or more refuse with `MODULES_AMBIGUOUS_WARNING`
+[`_MAX_MODULE_RING`](../../reference/thresholds.md#module-ring-walk), 1024 entries. A stage
+accepts at most one validating candidate; two or more refuse with `MODULES_AMBIGUOUS_WARNING`
 ([`_single_validating_ring`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/module_ring.py#L309)).
 
 **Why these values.** `MODULE_NAME_LEN` is
@@ -202,13 +206,13 @@ bound is the last value of
 [`MODULE_STATE_UNFORMED`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/module.h#L322).
 The outside-the-image rule holds because the loader allocates every `struct module` in module
 memory, never in the image. The name alphabet rejects a `task_struct.comm` such as
-`kworker/0:1`, and the state rejects rings such as USB FunctionFS `ffs_devices`, whose word at
-that offset holds a pointer. The 1024 bound only stops a walk over corrupt data.
+`kworker/0:1`; the state rejects rings such as USB FunctionFS `ffs_devices`, whose word there
+holds a pointer. The 1024 bound only stops a walk over corrupt data.
 
 ![Code nominations counted per function and confirmed or refused, then the ring walk from the modules sentinel through struct module entries in module space and back](../../assets/diagrams/modules-nomination.svg)
 
 **Pinned by.** [`TestWalkModuleRing`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_module_ring.py#L296)
-(the cap, an open ring, the `ftrace_events` decoy, image-resident members),
+(the cap, an open ring, the `ftrace_events` decoy, members in the kernel image),
 `TestScanForModulesListRejectsDecoy`, and
 [`TestHasModuleState`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_r249_modules_soundness.py#L169)
 with `TestWalkModuleRingState` (the `ffs_devices` decoy).
@@ -231,20 +235,23 @@ read by name from the symbol table. Each one walks or searches the list:
 | `lookup_module_symbol_attrs` | not in v6.12; a missing name is skipped with a note | [`lookup_module_symbol_attrs`](https://elixir.bootlin.com/linux/v6.1/source/kernel/module/kallsyms.c#L387-L393) |
 
 Two names are left out on purpose. `m_start`/`m_next` belong to several unrelated `seq_file`
-iterators, and `__module_address` searches `mod_tree`, not the list.
+iterators. `__module_address` searches `mod_tree`, not the list, on a kernel with
+[`MODULES_TREE_LOOKUP`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/Kconfig#L400);
+without that option it walks the list
+([`mod_find`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/internal.h#L311-L322)).
 
-**The check.** Each body is decoded by the architecture's decoder. An incomplete decode
+**The check.** The architecture's decoder decodes each body. An incomplete decode
 nominates nothing, because the body was not seen to its end
 ([`_nominate_from`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/code_anchored.py#L225)).
-The selector takes every address the body materialises (`lea`, `adrp`+`add`, an immediate
+The selector takes every address the body builds (`lea`, `adrp`+`add`, an immediate
 address) and every load of pointer width
 ([`_address_or_pointer_load`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/code_anchored.py#L551)).
-Both kinds count because a list walk does both: the loop-end compare materialises `&modules`,
+Both kinds count because a list walk does both: the loop-end compare builds `&modules`,
 and the first step loads `modules.next`. Nominations are tallied as
 `{address: number of distinct functions naming it}`
 ([`nominate_modules`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/code_anchored.py#L528)).
-They are counted, not voted on: a body also nominates every other address it builds (a lock, a
-notifier head), so a nomination is only a candidate.
+A body also nominates every other address it builds (a lock, a notifier head), so a nomination
+is only a candidate, not a vote.
 
 **Architectures.** Only x86_64 and aarch64 have a decoder. On any other architecture each body
 decodes as incomplete ("no decoder for …"), so the code route nominates nothing and only the
@@ -260,34 +267,37 @@ scan can answer.
 two chains supply bodies instead:
 
 - **`/proc/modules`.** `init_net.proc_net->parent` must be an image object (`proc_root`). Among
-  its children exactly one must be named `modules`. Its open callback is read through
-  `proc_ops->proc_open` from 5.6, else `proc_fops->open`
-  ([`OPEN_SLOTS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/proc_modules.py#L75)),
-  and must be kernel text. That is
+  its children exactly one must be named `modules`. Pakunoda reads its open callback through
+  [`proc_ops`](https://elixir.bootlin.com/linux/v6.12/source/fs/proc/internal.h#L44)`->proc_open`
+  from 5.6, else through
+  [`proc_fops`](https://elixir.bootlin.com/linux/v5.5/source/fs/proc/internal.h#L42)`->open`
+  ([`OPEN_SLOTS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/proc_modules.py#L75)).
+  The callback must be kernel text. That is
   [`modules_open`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/procfs.c#L126),
   which calls [`seq_open`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/procfs.c#L128)
-  with `&modules_op` as its second argument. The address materialised into the second argument
+  with `&modules_op` as its second argument. The address built into the second argument
   register must be the one `seq_operations` whose four callbacks are kernel text
   ([`modules_seq_operations`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/proc_modules.py#L212)).
   Its `.start` and `.next` are
   [`m_start`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/procfs.c#L49-L52) and
   [`m_next`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/procfs.c#L55-L57), which
   take `&modules`.
-- **`__symbol_get`.** The exported
+- **`__symbol_get`.** Pakunoda reads the exported
   [`__symbol_get`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/main.c#L1314) and
-  [`__symbol_put`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/main.c#L778) read
-  by name even without kallsyms. Their direct callees, at most
+  [`__symbol_put`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/main.c#L778)
+  by name even without kallsyms. It reads their direct callees by address, at most
   [`MAX_CALLEES_PER_ENTRYPOINT`](../../reference/thresholds.md#modules-callees-per-entrypoint)
-  (16) each, are read by address and kept when they decode whole
+  (16) each, and keeps those that decode whole
   ([`callee_bodies`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/code_anchored.py#L647)).
   Both reach `find_symbol`, which is then one body.
 
-**The check.** Each body is labelled with its chain and nominates with the same selector
+**The check.** Pakunoda labels each body with its chain, and the body nominates with the same
+selector
 ([`nominate_modules_from_bodies`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/code_anchored.py#L583)).
 What it records per address is the set of chains, not a function count.
 
-**Why the gate.** A table that names even one listed function is judged on the named functions
-alone, so the extra chains never change an answer on a `KALLSYMS_ALL=n` kernel.
+**Why the gate.** When even one listed function reads by name, only the named functions
+nominate. The extra chains therefore never change an answer on a `KALLSYMS_ALL=n` kernel.
 
 **Pinned by.** [`test_proc_modules.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_proc_modules.py#L60)
 (including the pre-5.6 `proc_fops` slot and the wrong-register decoy),
@@ -300,17 +310,18 @@ and `test_named_functions_absent_gate` in `test_code_anchored_modules_chains.py`
 ([`_read_head`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/code_anchored.py#L787)).
 
 **The check** ([`_confirms_modules_head`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/code_anchored.py#L772)).
-The address must be pointer-aligned and image-resident, and both words must read. Then:
+The address must be pointer-aligned and in the kernel image by check 1 of
+[the ring walk](#the-ring-walk), and both words must read. Then:
 
 - a **non-empty** head is confirmed when the same ring walk as the scan accepts it; one
   nomination is enough, because the ring is the proof;
 - an **empty** head (`next == prev ==` its own address) is confirmed only when at least
   [`MODULES_EMPTY_MIN_NOMINATIONS`](../../reference/thresholds.md#modules-empty-nominations)
-  (2) distinct named functions nominate it, or, for bodies reached by address, when a body
-  from each chain in `REQUIRED_EMPTY_HEAD_CHAINS` (`proc_modules` and `symbol_get`) does. The
-  two counts are not mixed.
+  (2) distinct named functions nominate it. For bodies reached by address, a body from each
+  chain in `REQUIRED_EMPTY_HEAD_CHAINS` (`proc_modules` and `symbol_get`) must nominate it
+  instead. The two counts are not mixed.
 
-Exactly one address may be confirmed. Two or more give "ambiguous: …"; none gives "none of N
+Exactly one address must be confirmed. Two or more give "ambiguous: …". None gives "none of N
 nominated addresses is a confirmed modules head", plus `MODULES_CHAINS_MISSING_NOTE` for an empty
 head that only one chain named
 ([`recover_modules_by_xref`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/code_anchored.py#L711)).
@@ -319,14 +330,14 @@ head that only one chain named
 [`LIST_HEAD(modules)`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/main.c#L76):
 both words point at the head itself. Every other empty static list head in `.data` has that
 same shape. No byte of the head tells one apart from another, which is why the scan skips
-them all. The code is the only evidence, and one body is weak evidence: it nominates every
-address it builds, so any other empty list head it touches would pass with it. Requiring two
+them all. The code is the only evidence, and one body is weak evidence: any other empty list
+head it touches gets the same nomination. Requiring two
 distinct functions, or two independent chains, means a decoy must be built by two unrelated
 bodies at the same address. The value 2 is the smallest count that asks for that agreement; no
 measurement sets it.
 
 **Worked example** (illustrative addresses). `print_modules`, `find_module_all` and
-`find_symbol` each materialise `0xffffffff82b1c2d0`; one of them also builds `0xffffffff82b1c2a0`, the
+`find_symbol` each build `0xffffffff82b1c2d0`; one of them also builds `0xffffffff82b1c2a0`, the
 address of some other object. The first reads `next = 0xffffffffc0a41008`,
 `prev = 0xffffffffc06f2008`: not empty, so the ring walk decides, and accepts it. The second
 does not head a ring of modules, so it is not confirmed. With no module loaded, the first would read
@@ -361,14 +372,15 @@ is `MODULES_WITHHELD_WARNING` when a page-table walker existed and `MODULES_UNRE
 when none did.
 
 **Why this rule.** The two routes prove different things. The scan proves that a `.data` slot
-heads a ring of real modules; the code route proves that the kernel's own code uses that
+heads a ring of real modules. The code route proves that the kernel's own code uses that
 address as the list. Either is enough on its own: the scan cannot see an empty list, and the
 code route is absent where no function can be decoded. Two answers that differ mean one route
 admitted an impostor, and nothing says which. The published address is
-[de-shifted](../../reference/glossary.md#de-shift) into the link frame
+[de-shifted](../../reference/glossary.md#de-shift) into the
+[link frame](../../reference/glossary.md#link-frame)
 ([`ModulesStep.run`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/modules.py#L450)).
 
-![The kernel-image window on each architecture; the modules head must lie inside it and every struct module outside it](../../assets/diagrams/kernel-image-window.svg)
+![Schematic address lines for x86_64, arm64 and x86_32 with the kernel-image window on each; x86_64 module space starts above the window, or inside it on a 512 MiB build, and arm64 module space lies below it](../../assets/diagrams/kernel-image-window.svg)
 
 **Pinned by.** [`TestAmbiguousScanAndXref`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_modules_routes.py#L296)
 and [`TestCodeXrefRoute`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_modules_routes.py#L345)
@@ -377,7 +389,7 @@ and [`TestCodeXrefRoute`](https://github.com/monkeywave/pakunoda/blob/main/tests
 ### Without BTF: the `struct module` carve
 
 This leg is not in the chart. It runs only on the no-BTF leg, after the `__ksymtab` carve has
-produced an image delta, and only when the table does not already name `modules` or
+produced an image delta. It also needs a table that does not already name `modules`, unless
 `--force-recovery ksymtab` is given
 ([`_attempt_modules_after_ksymtab`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/table_carves.py#L155)).
 
@@ -392,18 +404,19 @@ at fixed offsets from
 
 Any other width refuses with `MODULE_LIST_UNKNOWN_LAYOUT_WARNING` before the sweep.
 
-**The check.** A frame survives when `state <= 3`, the name starts with a letter or `_`, uses
-only `[A-Za-z0-9_-]` and ends in a NUL within the field, and both `list` words are kernel
-addresses
+**The check.** A frame survives when `state <= 3` and both `list` words are kernel addresses.
+Its name must start with a letter or `_`, use only `[A-Za-z0-9_-]` and end in a NUL within the
+field
 ([`_collect_candidates`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/module_list.py#L385)).
 The sweep stops at [`_MAX_CANDIDATES`](../../reference/thresholds.md#module-list-candidates)
 (8192). Every candidate's `next` and `prev` that lands in the kernel-image window nominates a
-head. The heads are ordered by how many candidates name them and the first
-[`_MAX_HEAD_CANDIDATES`](../../reference/thresholds.md#module-list-head-candidates) (8) are walked
+head. Pakunoda orders the heads by how many candidates name them and walks the first
+[`_MAX_HEAD_CANDIDATES`](../../reference/thresholds.md#module-list-head-candidates) (8)
 ([`_nominated_heads`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/module_list.py#L429)).
+
 A head is confirmed only when its ring closes within
-[`_MAX_RING_ENTRIES`](../../reference/thresholds.md#module-list-ring-entries) (1024), every hop's
-`prev` points at the node before it, every entry reads as a module, and the ring is not empty
+[`_MAX_RING_ENTRIES`](../../reference/thresholds.md#module-list-ring-entries) (1024) and is not
+empty. Every hop's `prev` must point at the node before it, and every entry must read as a module
 ([`_confirm_ring`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/module_list.py#L484)).
 
 **What it can reach.** The pipeline passes a translator that answers nothing
@@ -411,14 +424,14 @@ A head is confirmed only when its ring closes within
 [`table_carves.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/table_carves.py#L111)).
 The image delta reaches the head, but a ring node must lie outside the image window, so no node
 can be translated. As wired, this branch therefore never confirms a ring. It ends in
-`MODULE_LIST_NO_CANDIDATES_WARNING` when the sweep carves nothing, in
-`MODULE_LIST_NO_TRANSLATION_WARNING` when a walk reaches a node it cannot translate, and in
-`MODULE_LIST_RING_UNCONFIRMED_WARNING` otherwise, for example when every nominated head is
-empty. The outcome is recorded in the run metadata either way.
+`MODULE_LIST_NO_CANDIDATES_WARNING` when the sweep carves nothing, and in
+`MODULE_LIST_NO_TRANSLATION_WARNING` when a walk reaches a node it cannot translate. Otherwise it
+ends in `MODULE_LIST_RING_UNCONFIRMED_WARNING`, for example when every nominated head is empty.
+Pakunoda records the outcome in the run metadata either way.
 
-**Why these offsets.** The rows are read from real builds (the 4-byte row from 2.6.26 and 4.19
-profiles), not computed: `list` follows `state` across alignment padding, which depends on the
-compiler, so a width without a row declines.
+**Why these offsets.** The rows come from real builds (the 4-byte row from 2.6.26 and 4.19
+profiles); they are not computed. `list` follows `state` across alignment padding, which depends
+on the compiler, so a width without a row declines.
 
 **Pinned by.** [`test_module_list.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_module_list.py#L656)
 (`TestAbstention`: no translation, an empty ring, a garbage name; `TestLayoutTable` and
@@ -428,12 +441,12 @@ compiler, so a width without a row declines.
 
 Any static `list_head` in `.data` heads a consistent doubly-linked ring, so
 the ring alone proves nothing. The walk adds the facts that only the module
-list satisfies. `struct module` is never allocated in the kernel image, so an
-image-resident member proves the ring is a chain of static structures. The
+list satisfies. `struct module` is never allocated in the kernel image, so a
+member in the kernel image proves that the ring is not the module list. The
 decoy that motivated this check is `ftrace_events`, whose `trace_event_call`
 entries begin with their own `list`. A name must be a legal module name, which
 rejects a `task_struct.comm` such as `kworker/0:1`. The `state` must be a small
-enum value, which rejects rings such as the USB FunctionFS `ffs_devices` list,
+enum value, which rejects rings such as USB FunctionFS `ffs_devices`,
 whose slot at that offset holds a pointer.
 
 Multiplicity is a finding, not a tie to break. The kernel has one `modules`
@@ -443,8 +456,10 @@ rings, the xref only chooses among them and never adds a head outside that set.
 
 ### When it declines
 
-Every refusal says the symbol was *withheld*, not merely absent, and names its
-cause.
+Every refusal names its cause. Most say the symbol was
+[withheld](../../reference/glossary.md#withheld), not merely absent.
+`MODULES_NO_BTF_WARNING` says that the recovery was not attempted, and
+`MODULE_LIST_NO_CANDIDATES_WARNING` says that `modules` was not recovered.
 
 - `MODULES_NO_BTF_WARNING`: BTF does not describe `struct module.list` or
   `struct module.name`, so neither route runs.
@@ -457,17 +472,23 @@ cause.
 - `MODULES_WITHHELD_WARNING`: a page-table walk was available, and still no
   ring read as loaded modules.
 - `MODULES_UNREACHABLE_WARNING`: no ring validated and no verified page-table
-  walk existed (no `swapper_pg_dir`, or an AArch64 paging layout the tool
-  declines to guess), so any `struct module` in vmalloc was unreadable.
-- The xref adds notes: no candidate, `ambiguous`, none of the nominated
-  addresses confirmed, `MODULES_CHAINS_MISSING_NOTE` for an empty head seen by
-  one chain only, and the `/proc/modules` or `__symbol_get` chain shortfall.
+  walk existed, so any `struct module` in vmalloc was unreadable. There was no
+  page-table root, the architecture gave no paging layout, the root did not
+  translate, or no walk reproduced `init_task`'s mapping
+  ([`_build_verified_walker`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/translation.py#L209)).
+  PAE x86_32 gives no layout; AArch64 gives one only for 4 KiB pages at a
+  39-bit or 48-bit VA.
+- The xref adds notes: no candidate, `ambiguous`, or none of the nominated
+  addresses confirmed. It also adds `MODULES_CHAINS_MISSING_NOTE` for an empty
+  head seen by one chain only, and the `/proc/modules` or `__symbol_get` chain
+  shortfall.
 
 On the no-BTF path, `recover_modules_symbol` refuses with
-`MODULE_LIST_UNKNOWN_LAYOUT_WARNING` (no layout for this pointer width),
-`MODULE_LIST_NO_CANDIDATES_WARNING`, `MODULE_LIST_NO_TRANSLATION_WARNING` (the
-ring runs through vmalloc, which no available translation reaches),
-`MODULE_LIST_RING_UNCONFIRMED_WARNING` or `MODULE_LIST_AMBIGUOUS_WARNING`.
+`MODULE_LIST_UNKNOWN_LAYOUT_WARNING` (no layout for this pointer width) or
+`MODULE_LIST_NO_CANDIDATES_WARNING`. It also refuses with
+`MODULE_LIST_NO_TRANSLATION_WARNING` (the ring runs through vmalloc, which no
+available translation reaches), `MODULE_LIST_RING_UNCONFIRMED_WARNING` or
+`MODULE_LIST_AMBIGUOUS_WARNING`.
 
 See [Kernel regimes](../../how-it-works/regimes.md) for when each path runs,
 and the [symbol index](index.md) for the other recovered symbols.

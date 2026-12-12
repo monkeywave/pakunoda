@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 470" width="780" height="470" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">The /proc/net walk from init_net to the seq tables</title>
-  <desc id="d">init_net.proc_net points at the proc_dir_entry of the /proc/net directory. Its subdir member is an rb_root whose rb_node points at the root of a red-black tree of child entries, linked through each child's subdir_node. The walk visits every node through rb_left and rb_right, subtracts the offset of subdir_node to reach the child entry, and reads its name. For the child named tcp it reads seq_ops, which points at tcp4_seq_ops with four kernel-text callbacks, and data, which points at tcp4_seq_afinfo whose family is 2, AF_INET. Every offset comes from BTF.</desc>
+  <desc id="d">init_net.proc_net points at the proc_dir_entry of the /proc/net directory, named "net". Its subdir member, which comes before name in the struct, is an rb_root whose rb_node points at the root of a red-black tree of child entries, linked through each child's subdir_node. The walk visits at most 1024 nodes in order through rb_left and rb_right, subtracts the offset of subdir_node to reach each child entry, and reads its name, inline or through the pointer. The name must be printable without spaces, with its NUL within 64 bytes, and must occur exactly once. For the child named tcp it reads seq_ops, which points at tcp4_seq_ops with four non-NULL kernel-text callbacks, which must also be text symbol starts when the table names every text symbol, and data, which points at tcp4_seq_afinfo whose family is 2, AF_INET. Every offset comes from BTF, and the members are drawn in v6.12 order.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -27,15 +27,17 @@
   <text x="28" y="87">⋮</text>
   <rect class="hit" x="20" y="96" width="170" height="22"/>
   <text x="28" y="111">proc_net</text>
-  <path class="ln" d="M190,107 L238,107" marker-end="url(#a)"/>
+  <path class="ln" d="M190,107 L214,107 L214,83 L238,83" marker-end="url(#a)"/>
 
   <!-- /proc/net directory entry -->
   <text x="240" y="50" class="lbl">/proc/net</text>
   <text x="240" y="64" class="small">struct proc_dir_entry</text>
   <rect class="word" x="240" y="72" width="170" height="22"/>
-  <text x="248" y="87">name → "net"</text>
+  <text x="248" y="87">⋮</text>
   <rect class="hit" x="240" y="96" width="170" height="22"/>
   <text x="248" y="111">subdir.rb_node</text>
+  <rect class="word" x="240" y="120" width="170" height="22"/>
+  <text x="248" y="135">name → "net"</text>
   <path class="ln" d="M410,107 L444,107 L444,62 L578,62" marker-end="url(#a)"/>
 
   <!-- rb-tree of children -->
@@ -44,7 +46,7 @@
   <text x="600" y="66">tcp</text>
   <path class="ln" d="M600,72 L530,98" marker-end="url(#a)"/>
   <path class="ln" d="M630,72 L700,98" marker-end="url(#a)"/>
-  <text x="548" y="84" class="small">rb_left</text>
+  <text x="506" y="84" class="small">rb_left</text>
   <text x="672" y="84" class="small">rb_right</text>
   <rect class="sym" x="480" y="100" width="70" height="20"/>
   <text x="500" y="114">arp</text>
@@ -63,7 +65,7 @@
   <text x="470" y="200" class="small">a repeated or unreadable node fails it</text>
 
   <!-- the tcp entry expanded -->
-  <path class="dash" d="M615,72 L615,90 L760,90 L760,230 L452,230" marker-end="url(#a)"/>
+  <path class="dash" d="M615,72 L615,90 L770,90 L770,230 L452,230" marker-end="url(#a)"/>
   <text x="240" y="232" class="lbl">/proc/net/tcp</text>
   <text x="240" y="246" class="small">struct proc_dir_entry = node − offsetof(subdir_node)</text>
   <rect class="hit" x="240" y="256" width="210" height="22"/>
@@ -77,9 +79,10 @@
   <rect class="sym" x="240" y="352" width="210" height="22"/>
   <text x="248" y="367">name → "tcp\0"</text>
 
-  <text x="20" y="271" class="small">name matched exactly,</text>
-  <text x="20" y="285" class="small">printable, ≤ 64 bytes;</text>
-  <text x="20" y="299" class="small">must occur once</text>
+  <text x="20" y="271" class="small">name matched exactly:</text>
+  <text x="20" y="285" class="small">printable, no spaces,</text>
+  <text x="20" y="299" class="small">NUL within 64 bytes;</text>
+  <text x="20" y="313" class="small">must occur once</text>
   <path class="ln" d="M206,363 L236,363" marker-end="url(#a)"/>
   <text x="20" y="367" class="small">inline or via pointer</text>
 
@@ -88,11 +91,12 @@
   <rect class="sym" x="490" y="256" width="200" height="22"/>
   <text x="498" y="271">tcp4_seq_ops</text>
   <text x="490" y="292" class="small">start/stop/next/show: non-NULL,</text>
-  <text x="490" y="305" class="small">kernel text, text symbol starts</text>
-  <path class="ln" d="M450,291 L470,291 L470,332 L488,332" marker-end="url(#a)"/>
-  <rect class="sym" x="490" y="321" width="200" height="22"/>
-  <text x="498" y="336">tcp4_seq_afinfo</text>
-  <text x="490" y="357" class="small">family == 2 (AF_INET)</text>
+  <text x="490" y="305" class="small">kernel text; text symbol starts</text>
+  <text x="490" y="318" class="small">when the table names every text symbol</text>
+  <path class="ln" d="M450,291 L470,291 L470,342 L488,342" marker-end="url(#a)"/>
+  <rect class="sym" x="490" y="331" width="200" height="22"/>
+  <text x="498" y="346">tcp4_seq_afinfo</text>
+  <text x="490" y="367" class="small">family == 2 (AF_INET)</text>
 
   <text x="20" y="410" class="small">Both pointers must lie in the kernel image; outside it, the object goes to the module route.</text>
   <text x="20" y="428" class="small">tcp, tcp6, udp, udp6: afinfo (data) and seq table (seq_ops). arp, raw, raw6, unix, packet: seq table.</text>

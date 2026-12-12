@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 420" width="780" height="420" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">ftrace_ops_list and ftrace_list_end: the head from two bodies, the sentinel from its initialiser, the chain between them</title>
-  <desc id="d">Left: the swept body of __register_ftrace_function both loads and stores the head; the list walker loads it too, so the head is the one address in both sets. The walker also compares op against the sentinel, as a sign-extended 32-bit immediate on x86_64 or an adrp plus add address on aarch64. Right: the sentinel candidate's struct ftrace_ops words. next is NULL, func is set (ftrace_stub), flags equal exactly FTRACE_OPS_FL_STUB as BTF gives it, and func_hash points at the candidate's own local_hash. global_ops also points func_hash at itself but carries other flags, so it is rejected. Bottom: from the value stored at the head, the next chain passes a registered ftrace_ops in the heap and reaches the sentinel within 256 steps. Addresses are illustrative.</desc>
+  <desc id="d">Left: the swept body of __register_ftrace_function both loads and stores the head; the list walker loads it too, so the head is the one address in both sets. The walker also compares op against the sentinel, as a sign-extended 32-bit immediate on x86_64 or an adrp plus add address on aarch64. Right: the sentinel candidate's struct ftrace_ops words at their v6.12 x86_64 offsets. func at +0x00 is set (ftrace_stub), and next at +0x08 is NULL. flags at +0x10 equal exactly FTRACE_OPS_FL_STUB as BTF gives it. func_hash at +0x58 points at the candidate's own local_hash at +0x28. global_ops also points func_hash at itself but carries INITIALIZED and PID, so it is rejected. Bottom: from the value stored at the head, the next chain passes a registered ftrace_ops in the heap and reaches the sentinel within 255 steps. Addresses are illustrative.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -26,28 +26,43 @@
   <text x="28" y="118" class="small">LOAD: {head, …}</text>
   <text x="28" y="134" class="small">compared: {0xffffffff83648c40, …}</text>
   <rect class="hit" x="20" y="158" width="330" height="34"/>
-  <text x="28" y="172">head 0xffffffff83648d00</text>
+  <text x="28" y="172">head 0xffffffff83648c10</text>
   <text x="28" y="186" class="small">the one address in both sets: ftrace_ops_list</text>
   <path class="ln" d="M185,76 L185,84"/>
   <path class="ln" d="M120,142 L120,156" marker-end="url(#a)"/>
 
   <text x="420" y="24" class="lbl">sentinel candidate 0xffffffff83648c40</text>
   <rect class="hit" x="420" y="36" width="340" height="22"/>
-  <text x="428" y="51">next       0x0000000000000000  NULL</text>
+  <text x="428" y="51" class="small">+0x00</text>
+  <text x="468" y="51">func</text>
+  <text x="548" y="51">0xffffffff810c2e10</text>
+  <text x="688" y="51">set</text>
   <rect class="hit" x="420" y="60" width="340" height="22"/>
-  <text x="428" y="75">func       0xffffffff810c2e10  set</text>
+  <text x="428" y="75" class="small">+0x08</text>
+  <text x="468" y="75">next</text>
+  <text x="548" y="75">0x0000000000000000</text>
+  <text x="688" y="75">NULL</text>
   <rect class="hit" x="420" y="84" width="340" height="22"/>
-  <text x="428" y="99">flags      0x20  == FTRACE_OPS_FL_STUB</text>
+  <text x="428" y="99" class="small">+0x10</text>
+  <text x="468" y="99">flags</text>
+  <text x="548" y="99">0x20</text>
+  <text x="588" y="99">== FTRACE_OPS_FL_STUB</text>
   <rect class="word" x="420" y="108" width="340" height="22"/>
-  <text x="428" y="123" class="small">⋮  local_hash at +0x58</text>
+  <text x="428" y="123" class="small">+0x28</text>
+  <text x="468" y="123">local_hash</text>
+  <text x="548" y="123" class="small">⋮ after private, saved_func</text>
   <rect class="hit" x="420" y="132" width="340" height="22"/>
-  <text x="428" y="147">func_hash  0xffffffff83648c98  own +0x58</text>
-  <path class="ln" d="M350,128 L418,96" marker-end="url(#a)"/>
+  <text x="428" y="147" class="small">+0x58</text>
+  <text x="468" y="147">func_hash</text>
+  <text x="548" y="147">0xffffffff83648c68</text>
+  <text x="688" y="147">own +0x28</text>
+  <path class="ln" d="M350,128 L418,50" marker-end="url(#a)"/>
   <path class="ln" d="M764,143 C776,143 776,119 764,119" marker-end="url(#a)"/>
-  <text x="420" y="176" class="small">global_ops: self func_hash too, but flags ≠ STUB: rejected</text>
+  <text x="420" y="172" class="small">global_ops: self func_hash too, but its flags are</text>
+  <text x="420" y="186" class="small">INITIALIZED | PID, not STUB: rejected</text>
 
   <path class="ln" d="M20,214 L760,214"/>
-  <text x="20" y="240" class="lbl">cross-check: the next chain from *head reaches the sentinel (at most 256 steps)</text>
+  <text x="20" y="240" class="lbl">cross-check: the next chain from *head reaches the sentinel (at most 255 steps)</text>
 
   <rect class="hit" x="20" y="262" width="200" height="40"/>
   <text x="28" y="278">ftrace_ops_list</text>

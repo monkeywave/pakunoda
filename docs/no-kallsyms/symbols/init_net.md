@@ -13,7 +13,7 @@ tests:
 # `init_net`
 
 `init_net` is the initial network namespace, the `struct net` every host socket belongs to unless
-a container made its own; Volatility 3's `linux.sockstat`, `linux.ip.Addr` and
+a container made its own. Volatility 3's `linux.sockstat`, `linux.ip.Addr` and
 `linux.netfilter` list it as an optional symbol (`core/vol3_contract.py`).
 
 ## At a glance
@@ -21,7 +21,7 @@ a container made its own; Volatility 3's `linux.sockstat`, `linux.ip.Addr` and
 | | |
 |---|---|
 | Kernel object | `struct net init_net` defined in [`init_net`](https://elixir.bootlin.com/linux/v6.12/source/net/core/net_namespace.c#L48) |
-| Used when | kallsyms holds only text symbols and `__start_`/`__stop_` section markers (`KALLSYMS_ALL=n`) or there is no table (`KALLSYMS=n`), and the `__ksymtab` carve did not name it. `init_net` is `EXPORT_SYMBOL`ed, so the carve usually does. |
+| Used when | kallsyms holds only text symbols and, from v6.10, `__start_`/`__stop_` section markers (`KALLSYMS_ALL=n`) or there is no table (`KALLSYMS=n`), and the [`__ksymtab`](../../reference/glossary.md#ksymtab) carve did not name it. `init_net` is `EXPORT_SYMBOL`ed, so the carve usually does. |
 | Architectures | Any architecture with BTF; the route reads two BTF member offsets and nothing architecture-specific. |
 | Kernel versions | No release range. |
 | Pakunoda function | `pointer_chains.recover_init_net` |
@@ -49,9 +49,9 @@ The idle task never changes namespace, so the chain still holds at capture.
 1. Look up `task_struct.nsproxy` in BTF and read the pointer at that offset in `init_task`.
 2. Translate the `nsproxy` address to a physical address.
 3. Look up `nsproxy.net_ns` in BTF and read the pointer there.
-4. Publish that pointer, [de-shifted](../../reference/glossary.md#de-shift) into the link frame,
-   as `init_net`. There is no [residency gate](../../reference/glossary.md#residency-gate) on
-   either hop.
+4. Publish that pointer, [de-shifted](../../reference/glossary.md#de-shift) into the
+   [link frame](../../reference/glossary.md#link-frame), as `init_net`. There is no
+   [residency gate](../../reference/glossary.md#residency-gate) on either hop.
 
 The `nsproxy` pointer read in step 1 is kept. It is published separately as
 [`init_nsproxy`](init_nsproxy.md) (by `adopt_one_hop_globals`) and reused as a source for
@@ -90,11 +90,12 @@ which the static initialiser sets to
 
 **The check.** [`_follow_nsproxy_to_init_net`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/pointer_chains.py#L51)
 needs the member in BTF and a kernel pointer in the word, NULL excluded. When the first hop fails,
-both symbols on the chain fail, each with its own sentence. `init_net` is refused with *"BTF does
-not describe 'task_struct.nsproxy', so the chain to init_net has no first step."* or
-*"init_task.nsproxy (at +N) did not read as a kernel pointer, so init_net could not be
-reached."*. `init_nsproxy` is withheld with the shorter cause, and every step that starts from
-`init_net` (the namespace ring, `/proc/net`, the module chain) carries this refusal on.
+both symbols on the chain fail, each with its own sentence. A missing member refuses `init_net`
+with *"BTF does not describe 'task_struct.nsproxy', so the chain to init_net has no first step."*.
+A bad word refuses it with *"init_task.nsproxy (at +N) did not read as a kernel pointer, so
+init_net could not be reached."*. `init_nsproxy` is [withheld](../../reference/glossary.md#withheld)
+with the shorter cause, and every step that starts from `init_net` (the namespace ring,
+`/proc/net`, the module chain) carries this refusal on.
 
 **What hop 1 does not check.** The residency gate that `init_nsproxy` applies runs later, in
 `adopt_one_hop_globals`
@@ -115,10 +116,10 @@ for the refusal reaching the reporter.
 arithmetic translator (see [address frames](../../how-it-works/address-frames.md#details)). Then the
 word at the BTF offset of [`nsproxy.net_ns`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/nsproxy.h#L38)
 is read. The initialiser sets [`net_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L41)
-to `&init_net`; in 2.6.26 the same assignment comes from the
+to `&init_net`. From v2.6.24 to v2.6.33 the same assignment comes from the
 [`INIT_NET_NS`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/init_task.h#L58) line
-of the `INIT_NSPROXY` macro. The idle task never changes namespace, so the chain still holds at
-capture.
+of the `INIT_NSPROXY` macro, as in 2.6.26. The idle task never changes namespace, so the chain
+still holds at capture.
 
 **The check.** [`_init_net_from_nsproxy`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/pointer_chains.py#L102)
 has three refusals, in order:
@@ -131,13 +132,13 @@ has three refusals, in order:
   *"nsproxy.net_ns (at +N) did not read as a kernel pointer, …"*.
 
 A kernel pointer passes. [`recover_init_net`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/pointer_chains.py#L300)
-de-shifts and publishes it; a failure is refused under `init_net`. A failed second hop leaves
+de-shifts and publishes it, and on a failure it refuses `init_net`. A failed second hop leaves
 `init_nsproxy` untouched.
 
 **Why this value.** No threshold is involved; both offsets are BTF's.
 
 **Worked example** (illustrative values, x86_64). `init_task.nsproxy` reads `0xffffffff82a1f9a0`,
-which translates through the image delta. BTF places `net_ns` at `+0x28`; that word reads
+which translates through the [image delta](../../reference/glossary.md#image-delta). BTF places `net_ns` at `+0x28`; that word reads
 `0xffffffff82c41a00`. With a slide of `0x1000000`, `init_net` is published at
 `0xffffffff81c41a00`.
 
@@ -153,26 +154,27 @@ against the [kernel-image window](../../reference/glossary.md#kernel-image-windo
 [`net.list`](https://elixir.bootlin.com/linux/v6.12/source/include/net/net_namespace.h#L76), not
 `ns.inum` ([`ns_common.inum`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/ns_common.h#L12)).
 The [`net_namespace_list`](net_namespace_list.md) step later walks `init_net.list` and needs a
-closed ring with one image-resident node. If that walk fails, it refuses `net_namespace_list`
-only; `init_net` stays published.
+closed ring with exactly one node inside the kernel-image window besides `init_net`'s own. If that
+walk fails, it refuses `net_namespace_list` only; `init_net` stays published.
 
 **`CONFIG_NET=n`.** `nsproxy.net_ns` is declared unconditionally, but the initialiser sets it only
 [under `CONFIG_NET`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L40). Without
 networking the word stays NULL, hop 2 reads no pointer, and `init_net` is refused with
-`_NET_NS_UNREAD_REFUSAL`. Such a kernel has no `init_net` to find. `init_net` has no BTF config
-witness in `families.py`, so the name is refused, not excused as configured out.
+`_NET_NS_UNREAD_REFUSAL`. Such a kernel has no `init_net` to find. `init_net` has no BTF
+[config witness](../../reference/glossary.md#config-witness) in `families.py`, so the name is refused, not excused as
+configured out.
 
 ## Why the answer is unique
 
 There is no candidate set to choose from. The answer is the value the kernel stored in a field of
-a known object: `init_task` is already identified, and its `nsproxy` is the static `init_nsproxy`
+a known object. `init_task` is already identified, and its `nsproxy` is the static `init_nsproxy`,
 whose `net_ns` is `&init_net` by initialiser. Every offset comes from BTF.
 
 !!! warning
-    Unlike `init_nsproxy`, `init_fs` and `init_cred`, the `init_net` value is published without an
-    image-residency check (`recover_init_net` does not call `adopt_static_global`), and the
-    `nsproxy` it is read through is followed before the gate tests it. The later
-    `net_namespace_list` walk does not take `init_net` back when it fails.
+    Unlike `init_nsproxy`, `init_fs` and `init_cred`, Pakunoda publishes the `init_net` value
+    without the residency gate: `recover_init_net` does not call `adopt_static_global`. The walk
+    also follows the `nsproxy` word before the gate tests it. The later `net_namespace_list` walk
+    does not take `init_net` back when it fails.
 
 ### When it declines
 

@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 420" width="780" height="420" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 428" width="780" height="428" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">module_kset: three slots that point at the kset named "module", and the two tests that keep one</title>
-  <desc id="d">Left: the physical window from init_task up to __bss_stop, or 20 MiB without it. Three pointer-aligned slots hold the address of the same heap kset, whose kobj.name reads "module". Right: that kset's list ring links the kobjects whose kset member points back at it. The first slot is the kset member of a kobject on that ring, so its container is a ring member and it is dropped. The second slot sits in a recycled page; its fabricated image address walks to a different physical page, so the image round-trip drops it. The third slot is the .bss global: its container is not on the ring and walking its image address returns its own physical address. Exactly one slot must survive. Addresses are illustrative.</desc>
+  <desc id="d">Left: the physical window from init_task at 0x02a0c140, 20 MiB long by default; it ends at __bss_stop instead when the symbol table names that, which kallsyms normally does not in these regimes. Three pointer-aligned slots hold the address of the same heap kset, whose kobj.name reads "module". Right: that kset's list ring links the kobjects whose kset member points back at it; the walk must close within 4096 nodes, the head included. The first slot is the kset member of a kobject on that ring, so its container is a ring member and it is dropped. The second slot sits in a recycled page; its fabricated image address walks to a different physical page, so the image round-trip drops it. The third slot, at physical 0x02f1a2b8, is the .bss global: its container is not on the ring, and walking its image address 0xffffffff82f1a2b8 returns its own physical address. On x86_64 without PTI, or before 4.19, freed init pages stay mapped in the image alias, so the round-trip passes them and only the ring test can drop them. Exactly one slot must survive, and its address is recorded de-shifted. Addresses are illustrative.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -23,8 +23,8 @@
   <rect class="word" x="20" y="112" width="300" height="22"/><text x="28" y="127" class="small">…</text>
   <rect class="word" x="20" y="138" width="300" height="22"/><text x="28" y="153" class="small">slot 2: in a recycled page</text>
   <rect class="word" x="20" y="164" width="300" height="22"/><text x="28" y="179" class="small">…</text>
-  <rect class="hit" x="20" y="190" width="300" height="22"/><text x="28" y="205" class="small">slot 3: module_kset (.bss)</text>
-  <rect class="word" x="20" y="216" width="300" height="22"/><text x="28" y="231" class="small">… up to __bss_stop (or 20 MiB)</text>
+  <rect class="hit" x="20" y="190" width="300" height="22"/><text x="28" y="205" class="small">slot 3: module_kset (.bss) 0x02f1a2b8</text>
+  <rect class="word" x="20" y="216" width="300" height="22"/><text x="28" y="231" class="small">… to init_task + 20 MiB (__bss_stop if named)</text>
 
   <text x="460" y="22" class="lbl">kset (heap, outside the image)</text>
   <rect class="sym" x="460" y="34" width="290" height="70"/>
@@ -36,7 +36,7 @@
   <path class="ln" d="M320,149 L458,70" marker-end="url(#a)"/>
   <path class="ln" d="M320,201 L458,80" marker-end="url(#a)"/>
 
-  <text x="460" y="138" class="lbl">ring at kset->list (≤ 4096)</text>
+  <text x="460" y="138" class="lbl">ring at kset->list (≤ 4096 nodes)</text>
   <rect class="word" x="460" y="150" width="290" height="22"/><text x="468" y="165" class="small">kobject of module "nf_tables"</text>
   <rect class="word" x="460" y="176" width="290" height="22"/><text x="468" y="191" class="small">kobject of built-in "printk"</text>
   <rect class="word" x="460" y="202" width="290" height="22"/><text x="468" y="217" class="small">… back to kset->list</text>
@@ -44,8 +44,9 @@
   <text x="20" y="272" class="lbl">test A: is slot.phys - offsetof(kobject.kset) a ring member?</text>
   <text x="20" y="290" class="small">slot 1: yes, its kobject is on the ring -> dropped. slots 2 and 3: no.</text>
   <text x="20" y="320" class="lbl">test B: does walk(slot.phys + image_delta) == slot.phys?</text>
-  <text x="20" y="338" class="small">slot 2: no, the walk lands on another page -> dropped. slot 3: yes.</text>
-  <text x="20" y="356" class="small">On x86_64 freed init pages stay mapped in the image alias, so test B can pass an impostor; test A covers it.</text>
-  <text x="20" y="386" class="small">Exactly one survivor: the profile records slot 3's address, not the kset's.</text>
-  <text x="20" y="408" class="small">Addresses are illustrative.</text>
+  <text x="20" y="338" class="small">slot 2: no, the walk lands on another page -> dropped. slot 3: yes, 0xffffffff82f1a2b8 walks to 0x02f1a2b8.</text>
+  <text x="20" y="356" class="small">On x86_64 without PTI, or before 4.19, freed init pages stay mapped in the image alias:</text>
+  <text x="20" y="370" class="small">test B passes them, and only test A can drop them.</text>
+  <text x="20" y="394" class="small">Exactly one survivor: the profile records slot 3's address, de-shifted, not the kset's.</text>
+  <text x="20" y="416" class="small">Addresses are illustrative (image delta 0xffffffff80000000).</text>
 </svg>

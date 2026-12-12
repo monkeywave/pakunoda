@@ -28,9 +28,9 @@ uses only its address.
 | | |
 |---|---|
 | Kernel object | `extern char _text[]` declared in [`_text`](https://elixir.bootlin.com/linux/v6.12/source/include/asm-generic/sections.h#L35), set by the linker script |
-| Used when | the symbol table names `_stext` but not `_text`, which is the usual state of a `CONFIG_KALLSYMS_ALL=n` table |
-| Architectures | x86_64 and aarch64. x86_32 declines: `_stext` can sit above `_text` there (`0x10e8` above it on 2.6.26) |
-| Kernel versions | every release with `_stext` in the table |
+| Used when | the symbol table names `_stext` but not `_text`, which is the usual state of an aarch64 `CONFIG_KALLSYMS_ALL=n` table |
+| Architectures | x86_64 and aarch64. [x86_32](../../reference/glossary.md#x86-32) [declines](../../reference/glossary.md#decline-refusal): `_stext` can sit above `_text` there (`0x10e8` above it on 2.6.26) |
+| Kernel versions | every release with `_stext` in the table. The x86_64 answer is exact from v4.10, when `_text` and `_stext` became one address |
 | Pakunoda function | `text_bounds.recover_text_symbol` through `ArchDefinition.text_from_stext` |
 
 ## What it is in the kernel
@@ -38,10 +38,12 @@ uses only its address.
 `_text` and [`_stext`](https://elixir.bootlin.com/linux/v6.12/source/include/asm-generic/sections.h#L35)
 are addresses, not objects. The linker script defines them.
 
-- On x86_64 they are the same address:
+- On x86_64 from v4.10 they are the same address:
   [`_text`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/vmlinux.lds.S#L122) and
   [`_stext`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/vmlinux.lds.S#L123)
-  are assigned on consecutive lines.
+  are assigned on consecutive lines. Up to upstream v4.9, `HEAD_TEXT` and an 8-byte alignment
+  sit between them
+  ([`_stext`](https://elixir.bootlin.com/linux/v4.9/source/arch/x86/kernel/vmlinux.lds.S#L97)).
 - On aarch64 [`_text`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/kernel/vmlinux.lds.S#L170)
   opens `.head.text`, which holds the Image header, and
   [`_stext`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/kernel/vmlinux.lds.S#L174)
@@ -55,20 +57,21 @@ are addresses, not objects. The linker script defines them.
 Without `CONFIG_KALLSYMS_ALL`, `scripts/kallsyms.c` keeps only symbols whose address falls in its
 [`text_ranges`](https://elixir.bootlin.com/linux/v6.12/source/scripts/kallsyms.c#L51-L53), which
 open at `_stext`. On aarch64 `_text` lies below `_stext` and is dropped, while `_stext` survives.
-On x86_64 the two share an address, so the range test alone does not explain a missing `_text`.
+On x86_64 from v4.10 the two share an address, so `_text` passes the range test too, and the
+table keeps it.
 Either way the tier below fills the gap only when it exists.
 
 ## How Pakunoda finds it
 
-The post-merge tier runs on the BTF leg, after every other source except the `_etext` tier
+The [post-merge tier](../../reference/glossary.md#post-merge-tier) runs on the [BTF](../../reference/glossary.md#btf) leg, after every other source except the `_etext` tier
 ([`pipeline.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline.py#L445)).
 That tier supplies neither `_stext` nor `_end`, so both are final when this tier reads them.
 It is a no-op unless `_text` is missing and `_stext` is present (`text_bound_gap`). Under
 `CONFIG_KALLSYMS=n` an earlier source has to supply `_stext`, for example the VMCOREINFO note,
 which exports [`_stext`](https://elixir.bootlin.com/linux/v6.12/source/kernel/vmcore_info.c#L148).
 
-1. **Reshift.** `_stext`, and `_end` when known, move into the runtime frame so the architecture
-   hook reads live memory.
+1. **Reshift.** `_stext`, and `_end` when known, move into the
+   [live frame](../../reference/glossary.md#link-frame) so the architecture hook reads live memory.
 2. **Ask the architecture.** `text_from_stext` answers or declines.
    - x86_64 returns `_stext` itself. Nothing is read.
    - aarch64 proposes `_stext − 0x10000`. If the Image magic is there, the candidate is accepted
@@ -76,7 +79,7 @@ which exports [`_stext`](https://elixir.bootlin.com/linux/v6.12/source/kernel/vm
      If the header cannot say (magic absent or unreadable, or `image_size` unreadable while `_end`
      is known), the candidate is accepted only when `_stext` is 64 KiB-aligned.
    - The default, used by x86_32, declines.
-3. **De-shift and adopt.** The answer moves back to the link frame and fills the gap with
+3. **[De-shift](../../reference/glossary.md#de-shift) and adopt.** The answer moves back to the link frame and fills the gap with
    provenance `text-from-stext`. The tier records its outcome under `text_from_stext_tier`.
 
 ```mermaid
@@ -119,13 +122,13 @@ writes any record
 so a kallsyms-complete table costs one set lookup and the tier is [gap-only](../../reference/glossary.md#gap-only).
 When it is true,
 [`recover_text_symbol`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/text_bounds.py#L30)
-moves `_stext` and `_end` into the runtime frame by adding the measured
+moves `_stext` and `_end` into the live frame by adding the measured
 [slide](../../reference/glossary.md#slide) (`_KaslrFrame.reshift`), calls the architecture hook,
 and [de-shifts](../../reference/glossary.md#de-shift) its answer back. The hook reads live memory,
-so it must see runtime addresses; the ISF stores link-frame ones.
+so it must see runtime addresses; the [ISF](../../reference/glossary.md#isf) stores link-frame ones.
 
 **Why this value.** No threshold is involved. The slide is the one the run measured
-([KASLR, Details](../../how-it-works/kaslr.md#details)); with no KASLR it is 0 and both moves are
+([KASLR, Details](../../how-it-works/kaslr.md#details)); with no [KASLR](../../reference/glossary.md#kaslr) it is 0 and both moves are
 the identity.
 
 **Worked example** (illustrative). The table holds `_stext = 0xffff800080010000` and the slide is
@@ -149,8 +152,12 @@ rather than below it.
 **The check.** [`X86_64Arch.text_from_stext`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_64.py#L305)
 returns its argument. It never declines.
 
-**Why this value.** A linker-script fact: no section or alignment separates the two
-assignments. [`link_text_bases`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_64.py#L296)
+**Why this value.** A linker-script fact from v4.10: no section or alignment separates the two
+assignments. Up to upstream v4.9 `HEAD_TEXT` sits between them, so `_stext` lies above `_text`.
+The hook does not check the release. The tier runs only with a BTF table, and mainline
+[`DEBUG_INFO_BTF`](https://elixir.bootlin.com/linux/v5.2/source/lib/Kconfig.debug#L223) starts at
+v5.2. A kernel that old therefore normally reaches the hook only through the research table
+under `--research`. [`link_text_bases`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_64.py#L296)
 relies on the same identity, and the [`_stext` bound on `init_task`](../../how-it-works/init-task.md#details)
 reads either name.
 
@@ -172,7 +179,7 @@ which must equal
 [`image_size`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/image.h#L48)
 at offset `0x10`
 ([`_IMAGE_HEADER_SIZE_OFFSET`](../../reference/thresholds.md#aarch64-image-header-size-offset)),
-read in the architecture's byte order. Both offsets follow from
+read in the architecture's [byte order](../../reference/glossary.md#byte-order). Both offsets follow from
 [`struct arm64_image_header`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/image.h#L44):
 two 32-bit code words and the 64-bit `text_offset` come first, then `image_size`; `flags` and
 three reserved 64-bit words put `magic` at `0x38`.
@@ -190,7 +197,7 @@ sets `text = _stext − 0x10000`
 | magic absent or unreadable | any | cannot say | layout rule |
 
 The layout rule accepts `text` only when `_stext % 0x10000 == 0`. A header that contradicts
-`_end` is never overridden by the layout rule. The live first page may have lost its header,
+`_end` is never overridden by the layout rule. The live first page can lose its header,
 which is why "cannot say" falls through rather than declining.
 
 **Why this value.** In v6.12 `_text` opens `.head.text`
@@ -198,28 +205,37 @@ which is why "cannot say" falls through rather than declining.
 `.text` starts at the next
 [`SEGMENT_ALIGN`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/kernel/vmlinux.lds.S#L173)
 boundary, where [`_stext`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/kernel/vmlinux.lds.S#L174)
-is set. The head holds only the Image and PE headers, so the distance is one `SEGMENT_ALIGN`, 64 KiB with
-4 KiB and 16 KiB pages. That also makes `_stext` 64 KiB-aligned, which is what the layout rule
+is set. The head holds only the Image and PE headers, so the distance is one `SEGMENT_ALIGN`, 64 KiB
+with every page size
+([`SEGMENT_ALIGN`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/include/asm/memory.h#L163)).
+That also makes `_stext` 64 KiB-aligned, which is what the layout rule
 tests. `image_size` is the effective Image size, so `_text + image_size` is `_end`.
 
 The distance is version-dependent. Up to v5.9 `.text` follows `.head.text` directly, and the
 EFI header ends the head at a 4 KiB boundary
-([`.align 12`](https://elixir.bootlin.com/linux/v5.9/source/arch/arm64/kernel/efi-header.S#L150));
-the image itself sits at `KIMAGE_VADDR + TEXT_OFFSET`
-([`TEXT_OFFSET`](https://elixir.bootlin.com/linux/v5.7/source/arch/arm64/kernel/vmlinux.lds.S#L108)),
-0x80000 by default. v5.10 pads the head to
+([`.align 12`](https://elixir.bootlin.com/linux/v5.9/source/arch/arm64/kernel/efi-header.S#L150)).
+The image itself sits at `KIMAGE_VADDR + TEXT_OFFSET`
+([`TEXT_OFFSET`](https://elixir.bootlin.com/linux/v5.7/source/arch/arm64/kernel/vmlinux.lds.S#L108)).
+`TEXT_OFFSET` is 0x80000 by default up to v5.7
+([`TEXT_OFFSET`](https://elixir.bootlin.com/linux/v5.7/source/arch/arm64/Makefile#L121)) and 0 in
+v5.8 and v5.9 ([`TEXT_OFFSET`](https://elixir.bootlin.com/linux/v5.8/source/arch/arm64/Makefile#L124)).
+v5.10 pads the head to
 [`SEGMENT_ALIGN`](https://elixir.bootlin.com/linux/v5.10/source/arch/arm64/kernel/efi-header.S#L150)
-instead, and from v5.15 `.text` is itself
-[`SEGMENT_ALIGN`](https://elixir.bootlin.com/linux/v5.15/source/arch/arm64/kernel/vmlinux.lds.S#L150)-aligned.
-On a kernel where the head is 4 KiB, the candidate 64 KiB below `_stext` holds no header, so
-the answer rests on the layout rule; with the default `TEXT_OFFSET` `_stext` is 4 KiB past a
-64 KiB boundary and the tier declines.
+instead, and from v5.11 `.text` is itself
+[`SEGMENT_ALIGN`](https://elixir.bootlin.com/linux/v5.11/source/arch/arm64/kernel/vmlinux.lds.S#L132)-aligned.
 
-The same `_stext − _TEXT_OFFSET` reading places the image when kallsyms lacks `_text`
+On a kernel where the head is 4 KiB, the candidate 64 KiB below `_stext` holds no header, so
+the answer rests on the layout rule. With either default `TEXT_OFFSET`, `_stext` is 4 KiB past a
+64 KiB boundary, and the tier declines. Up to v5.7,
+[`CONFIG_ARM64_RANDOMIZE_TEXT_OFFSET`](https://elixir.bootlin.com/linux/v5.7/source/arch/arm64/Makefile#L116)
+picks a random page multiple below 2 MiB instead. With 4 KiB pages, one such offset in 16 makes `_stext`
+64 KiB-aligned, and the layout rule then accepts a `_text` 60 KiB below the real one.
+
+The same `_stext − _TEXT_OFFSET` reading places the image when [kallsyms](../../reference/glossary.md#kallsyms) lacks `_text`
 ([`resolve_kimage`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/aarch64.py#L621)),
 so the two uses cannot disagree.
 
-**Worked example** (illustrative, runtime frame). `_stext = 0xffff800082a50000`, `_end =
+**Worked example** (illustrative, live frame). `_stext = 0xffff800082a50000`, `_end =
 0xffff800085090000`. The candidate is `0xffff800082a40000`. The four bytes at `+0x38` read
 `41 52 4d 64` (`"ARM\x64"`), and the eight at `+0x10` read `0x2650000`. `_end − candidate` is
 also `0x2650000`, so `_text` is the candidate. Had `image_size` read `0x2640000`, the tier

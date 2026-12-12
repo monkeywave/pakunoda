@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 420" width="780" height="420" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">Rule E-prime: the fdt to fdtab signature inside init_files</title>
-  <desc id="d">The first bytes of a candidate pointee P, laid out as an x86_64 files_struct. The rule tries every pointer-aligned offset from +0x00 to +0x40 as the fdt word. At +0x20 the word holds P+0x28, the address of the very next word, which is the embedded fdtab. The 32-bit word at +0x28 is max_fds and holds 64, eight times the pointer size. The word at +0x30 is fdtab.fd and holds P+0xa0, the embedded fd_array, which lies 0x80 bytes past fdt: more than zero and less than 2048. All three hold, so P survives. A pointee whose max_fds reads 32 fails the second test and is not counted. The rule does not read count. Offsets follow the v6.12 struct without lock debugging; addresses are illustrative.</desc>
+  <desc id="d">The first bytes of a candidate pointee P, laid out as an x86_64 files_struct. The rule tries every pointer-aligned offset from +0x00 to +0x40 as the fdt word. At +0x20 the word holds P+0x28, the address of the very next word, which is the embedded fdtab. The 32-bit word at +0x28 is max_fds and holds 64, eight times the pointer size. The word at +0x30 is fdtab.fd and holds P+0xa0, the embedded fd_array, which lies 0x80 bytes past fdt: more than zero and less than 2048. All three hold, so P survives. A pointee whose max_fds reads 32 fails the second test and is not counted. The rule does not read count. Offsets follow the v6.12 struct on an SMP build without lock debugging or PREEMPT_RT; addresses are illustrative.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -62,7 +62,7 @@
   <text x="420" y="315">test 1 holds, test 2 fails:</text>
   <text x="420" y="329" class="small">Q is not counted</text>
 
-  <text x="20" y="372" class="small">P survives at fdt offset +0x20. Rule E' needs exactly one survivor among all in-image pointers of init_task.</text>
+  <text x="20" y="372" class="small">P survives at fdt offset +0x20. Rule E' needs exactly one survivor among all image-placed pointers of init_task.</text>
   <text x="20" y="390" class="small">On 32-bit x86 the same tests run with 4-byte words: fd sits at fdt + 8 and max_fds must read 32.</text>
-  <text x="20" y="408" class="small">Offsets follow the v6.12 struct without lock debugging. Addresses are illustrative.</text>
+  <text x="20" y="408" class="small">Offsets follow the v6.12 struct on an SMP build without lock debugging or PREEMPT_RT. Addresses are illustrative.</text>
 </svg>

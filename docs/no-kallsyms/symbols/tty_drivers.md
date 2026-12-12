@@ -27,7 +27,7 @@ tests:
 | | |
 |---|---|
 | Kernel object | `struct list_head tty_drivers` defined by [`tty_drivers`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/tty_io.c#L142) |
-| Used when | the symbol table does not name `tty_drivers`: `KALLSYMS_ALL=n`, or `KALLSYMS=n`, where the exported `tty_register_driver` still has a name. BTF is required. |
+| Used when | the symbol table does not name `tty_drivers`: `KALLSYMS_ALL=n`, or `KALLSYMS=n`, where the exported `tty_register_driver` still has a name. BTF, or the research table under `--research`, is required. |
 | Architectures | x86_64 and aarch64. The route decodes code, and only these two architectures have a decoder. |
 | Kernel versions | Any kernel whose BTF defines `struct tty_driver`. Without it the build has no tty layer and the name is not sought (`config_gate._CONFIG_WITNESSES`). |
 | Pakunoda function | `recovery.tty_drivers.recover_tty_drivers`, run by `symbol_synthesis.static_objects.StaticObjectsStep` |
@@ -46,8 +46,8 @@ A driver is added by the exported
 It takes
 [`tty_mutex`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/tty_io.c#L145) and calls
 [`list_add`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/tty_io.c#L3468) with
-`&tty_drivers` as the head. `list_add` reads `head->next` and writes it back, so the function
-both loads and stores the head's address.
+`&tty_drivers` as the head. `list_add` reads `head->next` and then writes a new value to it, so
+the head's address is the target of both a load and a store.
 [`tty_unregister_driver`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/tty_io.c#L3505)
 removes a driver with
 [`list_del`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/tty_io.c#L3510), which
@@ -58,22 +58,21 @@ never names the head.
 !!! note "What decoding a function means here"
     Pakunoda reads a function's machine code out of the image and walks it one instruction at a
     time. It does not run the code. For each instruction it records the data address the
-    instruction touches and how: a load, a store, or an address that is only built (x86 `lea`,
-    arm64 `adrp`+`add`), and which register receives it. Here the whole body is decoded, past
-    early returns. The decoders are
+    instruction touches, the kind of access, and which register receives the address. The kind is
+    a load, a store, or an address that is only built (x86 `lea` or `mov r64, imm32`, arm64
+    `adrp`+`add`). Here the whole body is decoded, past early returns. The decoders are
     [`arch/decode_x86_64.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/decode_x86_64.py)
     and
     [`arch/decode_aarch64.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/decode_aarch64.py).
 
 1. Read and decode `tty_register_driver` by name.
 2. Collect every address the body both loads and stores (`loaded_and_stored`).
-3. Drop every address the body passes as argument 0. That is `tty_mutex`, passed to
-   `mutex_lock`, which is defined three lines below `tty_drivers` in `tty_io.c`.
+3. Drop every address the body passes as argument 0. That is `tty_mutex`, the argument of
+   `mutex_lock`; `tty_io.c` defines it three lines below `tty_drivers`.
 4. Exactly one address must remain.
-5. BTF gives the offset of `list_head.prev`. The survivor must head a closed ring:
-   `next` and `prev` are readable and non-zero, `next->prev` is the head, and a walk by `next`
-   returns to the head within 4096 nodes (`walk_ring_tolerant`). An empty list, which points at
-   itself, passes.
+5. BTF gives the offset of `list_head.prev`. The survivor must head a closed ring. Its `next` and
+   `prev` are readable and non-zero, and `next->prev` is the head. A walk by `next` returns to the
+   head within 4096 nodes (`walk_ring_tolerant`). An empty list, which points at itself, passes.
 
 ```mermaid
 ---
@@ -87,7 +86,7 @@ flowchart TD
     C --> D{exactly one?}
     D -->|yes| E{closed ring?}
     E -->|yes| P[tty_drivers named]
-    A -->|unreadable| X[withheld or not recovered]
+    A -->|unreadable, or no list_head.prev in BTF| X[withheld or not recovered]
     D -->|0 or 2+| X
     E -->|no| X
 ```
@@ -105,7 +104,7 @@ same decoder with a different selector and explains how its
 **What is read.** Only the kernel's own BTF. Each object below names one type it cannot exist
 without ([`families.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/families.py#L187-L221)):
 
-| Object | BTF witness | Configuration that removes both |
+| Object | BTF witness | Configuration that removes the object |
 |---|---|---|
 | `tty_drivers` | `struct tty_driver` | [`CONFIG_TTY`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/Makefile#L2) builds `tty_io.o` |
 | `keyboard_notifier_list` | `struct keyboard_notifier_param` | [`CONFIG_VT`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/vt/Makefile#L7) builds [`keyboard.o`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/vt/Makefile#L8) |
@@ -121,15 +120,20 @@ even a refusal. A name whose witness is present but whose route fails gets a nam
 is the line between "configured out" and "not found".
 
 With no BTF at all the gate excuses nothing, the safe direction for a [demand gate](../../reference/glossary.md#demand-gate). The
-post-merge tier then does not run either: it needs a `BTFTypeTable`, which is the real `.BTF`
-one or the research table under `--research`
+[post-merge tier](../../reference/glossary.md#post-merge-tier) then does not run either. It needs
+a `BTFTypeTable`: the real `.BTF` one, or the research table under `--research`
 ([`STATIC_OBJECTS_TIER`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/post_merge_tiers.py#L245),
 [`_btf_admits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/post_merge_tiers.py#L256)).
 None of these names holds the demand gate open: each serves one optional plugin.
 
-**Why this witness.** BTF describes the types of the code that was compiled. A kernel built
-without the source file that defines the object has no code that uses its type either. A
-witness is a type, not the object itself, so a kallsyms-complete dump that merely lacks the
+**Why this witness.** BTF describes the types of the code that was compiled. A build that has
+the object also has the code that uses its type, so a missing type shows a missing object. The
+reverse does not always hold:
+[`console_device`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L3441)
+in `kernel/printk/printk.c`, which every build compiles, uses `struct tty_driver`. A kernel
+without `CONFIG_TTY` can therefore keep the witness, and the route then files a named refusal.
+
+A witness is a type, not the object itself, so a kallsyms-complete dump that merely lacks the
 option stays byte-identical. No threshold is involved.
 
 **Pinned by.** [`test_r242_wiring.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_r242_wiring.py#L180)
@@ -170,21 +174,20 @@ Each recovery then applies a *selector* from
 [`code_anchored.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/code_anchored.py):
 [`loaded_and_stored`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/code_anchored.py#L261)
 (both a `LOAD` and a `STORE`),
-[`argument_targets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/code_anchored.py#L297)
-(an address built into argument register *n*, `rdi`/`x0` for argument 0, loads excluded, only the
-final register counts),
+[`argument_targets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/code_anchored.py#L297),
 [`loads_of_width`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/code_anchored.py#L240)
 or [`compared_addresses`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/code_anchored.py#L266).
-The selectors pick by meaning, never by opcode or register order, so one rule serves both
-architectures. What a selector returns is a [nomination](../../reference/glossary.md#nomination):
+`argument_targets` returns the addresses built into argument register *n* (`rdi`/`x0` for
+argument 0); it skips loads, and only the final register counts. The selectors pick by meaning,
+never by opcode or register order, so one rule serves both architectures. What a selector returns is a [nomination](../../reference/glossary.md#nomination):
 it is published only after the object's own structural check confirms it.
 
 **Why these bounds.** The 4 KiB cap is one page, so a caller that does not know a body's length
-can read one fixed span. A smaller cap would hide a late reference in a long function; a larger
-one would let a body whose end the decoder misses run further into its neighbours. Where the
-table names the next function, that bound is used instead.
+can read one fixed span. A smaller cap hides a late reference in a long function. A larger one
+lets a body whose end the decoder misses run further into its neighbours. When the table names
+a next text symbol less than 4 KiB above the start, the body ends there instead.
 
-![x86_64: the swept body of tty_register_driver, a lea of tty_mutex into rdi and a RIP-relative load and store of tty_drivers; aarch64: register_keyboard_notifier building a section anchor in x2 and keyboard_notifier_list in x0](../../assets/diagrams/code-anchored-operand.svg)
+![x86_64: the swept body of tty_register_driver, a mov of tty_mutex's address into rdi and a RIP-relative load and store of tty_drivers; aarch64: register_keyboard_notifier building a section anchor in x2 and keyboard_notifier_list in x0 before the bl](../../assets/diagrams/code-anchored-operand.svg)
 
 **Architectures.** Only x86_64 and aarch64 have a decoder. On any other architecture,
 x86_32 included, `ArchDefinition.sweep_data_references` answers an empty, incomplete decode
@@ -210,29 +213,34 @@ and [`test_decode_aarch64_sweep.py`](https://github.com/monkeywave/pakunoda/blob
 
 **What is read.** The decoded body of
 [`tty_register_driver`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/tty_io.c#L3440).
-Its tail is [`mutex_lock`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/tty_io.c#L3467)`(&tty_mutex)`,
+It calls [`mutex_lock`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/tty_io.c#L3467)`(&tty_mutex)`,
 [`list_add`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/tty_io.c#L3468)`(&driver->tty_drivers, &tty_drivers)`
-and `mutex_unlock(&tty_mutex)`. `list_add` reads `head->next` and writes `head->next = new`, so
-the head's address is both a `LOAD` and a `STORE` target.
+and `mutex_unlock(&tty_mutex)` in sequence, in the middle of the function. `list_add` reads
+`head->next` and writes `head->next = new`, so the head's address is both a `LOAD` and a `STORE`
+target.
 
 **The check** ([`recover_tty_drivers`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/tty_drivers.py#L78)).
-The candidates are the targets of `loaded_and_stored`, in instruction order. Every address the
-body builds into argument register 0 is a decoy and removed
+The candidates are the targets of `loaded_and_stored`, in instruction order. The code removes
+every address that the body builds into argument register 0 as a decoy
 ([line 91](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/tty_drivers.py#L91)).
 Exactly one address must remain; zero or two or more refuse with
 `TTY_DRIVERS_AMBIGUOUS_WARNING`, which lists them.
 
-**Why argument 0.** The address [`tty_mutex`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/tty_io.c#L145)
-is passed as the first argument of `mutex_lock`, and a mutex word can be loaded and stored too.
+**Why argument 0.** The body passes the address of
+[`tty_mutex`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/tty_io.c#L145) as the
+first argument of `mutex_lock`, and a mutex word can be loaded and stored too.
 It is also the one reference `tty_register_driver` shares with
 [`tty_unregister_driver`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/tty_io.c#L3505),
 whose [`list_del`](https://elixir.bootlin.com/linux/v6.12/source/drivers/tty/tty_io.c#L3510) never
 names the head. So a rule that picks the reference both functions share finds the mutex, not the
 head, as the module docstring notes. No number is involved beyond "exactly one".
 
-**Worked example** (illustrative). `loaded_and_stored` returns `0xffffffff831df000` and
-`0xffffffff831df020`. `0xffffffff831df020` was built into `rdi` for `mutex_lock`, so it is
-dropped; `0xffffffff831df000` is the one candidate. The figure above shows this body.
+**Worked example** (illustrative). On the body in the figure above, `loaded_and_stored` returns
+only `0xffffffff831df000`. At v6.12
+[`mutex_lock`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mutex.h#L178) is an
+out-of-line function, so the body builds `tty_mutex`, `0xffffffff831df020`, into `rdi` but does
+not load or store it. If a build inlines the `mutex_lock` fast path, the body also loads and stores `0xffffffff831df020`.
+The argument-0 filter then drops it, and `0xffffffff831df000` stays the one candidate.
 
 **Pinned by.** [`test_tty_drivers.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_tty_drivers.py#L95):
 `test_tty_mutex_read_and_written_is_dropped_as_a_decoy`, `test_two_load_and_store_targets_are_refused`,
@@ -251,8 +259,8 @@ member, so the candidate is the ring's [sentinel](../../reference/glossary.md#se
 `next` and `prev` read and are non-zero, and `next->prev` equals the candidate. Then
 `walk_ring_tolerant` follows `next` until it returns to the candidate, at most
 [`_MAX_TTY_DRIVERS`](../../reference/thresholds.md#tty-drivers-max-ring) = 4096 nodes, the head
-included. It tolerates the few back-pointer mismatches a live capture can show, never a chain
-that does not close. The mismatch limit is
+included. It tolerates a [smear](../../reference/glossary.md#smear), the few back-pointer
+mismatches a live capture can show, but never a chain that does not close. The mismatch limit is
 [`_MAX_SMEARED_LINKS_FLOOR`](../../reference/thresholds.md#smeared-links-floor) = 2 or
 [5 %](../../reference/thresholds.md#smeared-links-fraction) of the ring's nodes, whichever is
 larger. Each stray `prev` must name a ring node or a self-linked `list_head`.
@@ -274,9 +282,9 @@ the ring and empty-ring cases, a broken back pointer, a ring that does not close
 
 ## Why the answer is unique
 
-The rule rests on `list_add`: it reads the head and writes it back, so the head is the address the
-body both loads and stores. The other global the function touches, `tty_mutex`, is the one an obvious rule would pick: it is the
-reference `tty_register_driver` shares with `tty_unregister_driver`. The module docstring notes
+The rule rests on `list_add`: it reads and then writes the head's `next`, so the body both loads
+and stores the head. Another global the function touches, `tty_mutex`, is the one an obvious
+rule would pick: it is the reference `tty_register_driver` shares with `tty_unregister_driver`. The module docstring notes
 this, and the argument-0 filter removes the mutex before the uniqueness test. The ring
 walk only confirms an address the code already singled out. It never chooses among nodes.
 

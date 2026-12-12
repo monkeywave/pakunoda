@@ -27,7 +27,7 @@ the ISF.
 | Kernel object | the `task_struct` that [`kthreadd_task`](https://elixir.bootlin.com/linux/v6.12/source/kernel/kthread.c#L36) points at |
 | Used when | the no-BTF layout leg runs on a text-only table (`CONFIG_KALLSYMS_ALL=n`), which does not name `kthreadd_task` |
 | Architectures | x86_64, aarch64 and x86_32. The rule reads pointer-sized words and has no architecture-specific step. |
-| Kernel versions | every kernel whose `rest_init` starts PID 1 before `kthreadd`, which v6.12 does; no per-version measurement is recorded here |
+| Kernel versions | from 2.6.22, the first release with [`kthreadd_task`](https://elixir.bootlin.com/linux/v2.6.22/source/kernel/kthread.c#L20); from then to v6.12, [`rest_init`](https://elixir.bootlin.com/linux/v2.6.22/source/init/main.c#L426) starts PID 1 before `kthreadd` |
 | Pakunoda function | `recovery.layout.derived.derive_kthreadd` (rule D) |
 
 ## What it is in the kernel
@@ -41,9 +41,15 @@ stores the new task in
 The thread body [`kthreadd`](https://elixir.bootlin.com/linux/v6.12/source/kernel/kthread.c#L739)
 names itself with [`set_task_comm`](https://elixir.bootlin.com/linux/v6.12/source/kernel/kthread.c#L744).
 
-Because the two tasks are created in that order, the `init_task.tasks` ring reads
-`init_task`, PID 1, `kthreadd`. Both are children of `init_task`, so `kthreadd`, the younger,
-is the last entry on `init_task.children`.
+`copy_process` adds each new thread-group leader at the tail of the
+[task ring](../../reference/glossary.md#task-ring)
+([`list_add_tail_rcu`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2572)) and of
+its parent's `children` list
+([`list_add_tail`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2571)). Idle
+tasks have pid 0 and join neither list
+([`p->pid`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2549)). The
+`init_task.tasks` ring therefore reads `init_task`, PID 1, `kthreadd`. Both are children of
+`init_task`, so `kthreadd`, the younger, is the last entry on `init_task.children`.
 
 Pakunoda relies on
 [`task_struct.tasks`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L915),
@@ -59,9 +65,9 @@ The [init_task explainer](../../how-it-works/init-task.md) covers the struct aro
 When the table names `kthreadd_task`, the leg dereferences it and no derivation runs.
 Otherwise rule D reads `init_task`'s own words, with no `task_struct` layout in hand.
 
-1. **Pin `comm`.** The one offset in `init_task` that reads an idle comm (`swapper/0` or bare
+1. **[Pin `comm`](../../reference/glossary.md#comm-pinning).** The one offset in `init_task` that reads an idle comm (`swapper/0` or bare
    `swapper`) NUL-terminated is `comm`. The same offset is `comm` in every task.
-2. **List live list heads.** Every word in `init_task` whose value and next word are both
+2. **List [live list heads](../../reference/glossary.md#live-list-head).** Every word in `init_task` whose value and next word are both
    kernel virtual addresses, but not [image-placed](../../reference/glossary.md#image-placed), is a candidate. It is a list head pointing at
    slab.
 3. **Hop twice.** From each candidate, follow `next` to the first node and `next` again to the
@@ -71,7 +77,8 @@ Otherwise rule D reads `init_task`'s own words, with no `task_struct` layout in 
    `comm` offset.
 6. **Require one survivor.** Exactly one candidate must pass.
 
-The hops read slab memory, so they need Tier B reads through the page tables. Through
+The hops read slab memory, so they need
+[Tier B reads](../../reference/glossary.md#tier-a-and-tier-b-reads) through the page tables. Through
 Tier A, which reads only the kernel image, every hop is unreadable and the rule refuses.
 
 ```mermaid
@@ -90,13 +97,16 @@ flowchart LR
     C -->|0 or 2+ hits| X
 ```
 
-The address then feeds the static anchors, which use it as `*kthreadd_task`: the one word
-`children.prev − kthreadd` that lands on a self-pointing list in `init_task` fixes `children`
-and `sibling` together. When several live lists remain for `tasks`, the anchors keep the one
-`kthreadd` sits two hops along, and refuse unless exactly one does. The derived address is
-not handed to the population rules. They take `kthreadd`, the third fixed task with `pid` 2,
-from `*kthreadd_task` when the table names it, and otherwise from the one sampled ring task
-whose comm reads `kthreadd` (`population._kthreadd_by_comm`).
+The address then feeds the static [anchors](../../reference/glossary.md#anchor), which use it
+as `*kthreadd_task`. They need exactly one word of `init_task` whose value minus `kthreadd` is the
+offset of a [self-pointing](../../reference/glossary.md#detached-list-head) list in `init_task`.
+That word is `children.prev`, which points at `kthreadd.sibling`, and it fixes `children` and
+`sibling` together. When several live lists remain for `tasks`,
+the anchors keep the one `kthreadd` sits two hops along, and refuse unless exactly one does.
+
+The population rules do not use the derived address. They take `kthreadd`, the third fixed task
+with `pid` 2, from `*kthreadd_task` when the table names it. Otherwise they take the one sampled
+ring task whose comm reads `kthreadd` (`population._kthreadd_by_comm`).
 
 ## Details
 
@@ -105,8 +115,8 @@ Each subsection is one box of the chart. Constants link to their rows in
 
 ### Pinning comm
 
-**What is read.** `init_task`'s window: from its address to the next symbol in the run's symbol
-table, at most
+**What is read.** `init_task`'s [instance window](../../reference/glossary.md#instance-window):
+from its address to the next symbol in the run's symbol table, at most
 [16 KiB](../../reference/thresholds.md#layout-window-cap)
 ([`instance_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L222)).
 
@@ -116,8 +126,11 @@ spellings `swapper/0` and `swapper`, each with its NUL
 offset. That offset is `comm` in every task. Zero or several hits refuse with
 `KTHREADD_COMM_REFUSAL` ([`derived.py#L71`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/derived.py#L71)).
 
-**Why.** `init_idle` writes the idle name into
-[`comm`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1128), and the
+**Why.** The static initialiser of `init_task` sets
+[`comm`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L123) to `swapper`. On an SMP
+kernel from v3.2, `init_idle` renames it `swapper/0`
+([`CONFIG_SMP`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/core.c#L7741);
+[`CONFIG_SMP`](https://elixir.bootlin.com/linux/v3.2/source/kernel/sched.c#L6116) at v3.2). The
 NUL keeps `swapper_pg_dir` or `swapper/1` from matching
 ([comm pinning](../../reference/glossary.md#comm-pinning)). The 16 KiB cap is the layout leg's
 window bound; its row gives the reason.
@@ -133,14 +146,15 @@ window bound; its row gives the reason.
 **What is read.** Every pointer-sized word in the window, and the word after it.
 
 **The check.** [`_live_list_offsets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/derived.py#L303) keeps an
-offset when both words are kernel virtual addresses that the image does not place: a
-[list head](../../reference/glossary.md#list-head) whose `next` and `prev` both point at slab.
-No `task_struct` layout is used.
+offset when both words are kernel virtual addresses and neither is image-placed. Such an offset
+holds a [list head](../../reference/glossary.md#list-head) whose `next` and `prev` both point at
+slab. No `task_struct` layout is used.
 
 **Why.** Every other task is allocated by
 [`dup_task_struct`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L1101) in the slab,
 so a list that links `init_task` to other tasks holds two off-image words. Self-pointing heads,
-such as `ptraced`, point into the image, are
+such as [`ptraced`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L114), point
+into the image, are
 [image-placed](../../reference/glossary.md#image-placed) and drop out; so do NULLs and counters.
 At capture both
 [`tasks`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L915) and
@@ -158,18 +172,19 @@ word after `second` (its `prev`).
 
 **The check.** [`_follow`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/derived.py#L324) needs
 `*(second + pointer_size) == first`: the second node's `prev` names the first node. A hop whose
-first read fails is unreadable; the [Tier A](../../reference/glossary.md#tier-a-and-tier-b-reads)
-case, where the walker did not prove itself, makes every hop unreadable, and the refusal ends with
+first read fails is unreadable. In the [Tier A](../../reference/glossary.md#tier-a-and-tier-b-reads)
+case, where the walker did not prove itself, every hop is unreadable. The refusal then ends with
 *"no candidate hop was readable"* ([`UNREADABLE_HINT`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/derived.py#L79)).
 
 **Why.** [`rest_init`](https://elixir.bootlin.com/linux/v6.12/source/init/main.c#L701) creates
 PID 1 first and then [`kthreadd`](https://elixir.bootlin.com/linux/v6.12/source/init/main.c#L725),
 so the [task ring](../../reference/glossary.md#task-ring) reads `init_task`, PID 1, `kthreadd`. A
-`list_head` has `next` then `prev`, so `prev` sits one pointer after the node. The back-link
+[`list_head`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/types.h#L193) has `next`
+then `prev`, so `prev` sits one pointer after the node. The back-link
 costs one more word read, at the second node. It rules out a pointer that merely happens to lead
 somewhere readable.
 
-![Two hops from init_task: along tasks to PID 1 and kthreadd's tasks node, and along children to the sibling nodes, where the base lands two words late](../../assets/diagrams/kthreadd-two-hops.svg)
+![Two hops from init_task along tasks reach PID 1's and then kthreadd's tasks node. Along children, the hops reach the sibling nodes, and the base lands two words late](../../assets/diagrams/kthreadd-two-hops.svg)
 
 **Pinned by.** [`test_kthreadd_needs_the_back_link`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_derived.py#L383),
 [`test_kthreadd_reads_no_comm_when_the_back_link_fails`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_derived.py#L392)
@@ -182,22 +197,24 @@ and [`test_tier_a_only_refuses_kthreadd_as_unreadable`](https://github.com/monke
 
 **The check.** The bytes must start with `kthreadd\0`
 ([`KTHREADD_COMM`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/derived.py#L54)). The task base is
-`second − offset`, the candidate's own offset in `init_task`, so it is right only when the
-candidate is the same member in both tasks.
+`second − offset`, where `offset` is the candidate's own offset in `init_task`. That base is right
+only when the candidate is the same member in both tasks.
 
 **Why.** The thread names itself with
 [`set_task_comm`](https://elixir.bootlin.com/linux/v6.12/source/kernel/kthread.c#L744). Along
 `tasks`, the second node is `kthreadd.tasks`, and subtracting the `tasks` offset gives its base.
-Along `children`, the hops land on PID 1's and then `kthreadd`'s `sibling` node, because
-[`sibling`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1041) follows
-`children` in the struct. Subtracting the `children` offset leaves the base two pointers late, so
-the `comm` read misses the name.
+Along `children`, the hops land on PID 1's and then `kthreadd`'s `sibling` node, because a
+`children` list links the children's `sibling` nodes
+([`list_add_tail`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2571)).
+[`sibling`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1041) directly
+follows `children` in the struct, so subtracting the `children` offset leaves the base two
+pointers late. The `comm` read then misses the name.
 
-**Worked example** (illustrative values, 64-bit). `comm` is pinned at `+0x758`. Candidates sit at
+**Worked example** (illustrative values, 64-bit). `comm` is pinned at `+0x7e8`, as in the comm-pin figure. Candidates sit at
 `+0x4a8` (`tasks`) and `+0x5b0` (`children`). Along `+0x4a8` the second node is
-`0xffff8880035a44a8`, so the task is `0xffff8880035a4000` and `+0x758` reads `kthreadd\0`. Along
+`0xffff8880035a44a8`, so the task is `0xffff8880035a4000` and `+0x7e8` reads `kthreadd\0`. Along
 `+0x5b0` the second node is `kthreadd.sibling`, `0xffff8880035a45c0`; the computed base is
-`0xffff8880035a4010`, so the read at `+0x758` gets the 16 bytes after `comm`.
+`0xffff8880035a4010`, so the read at `+0x7e8` gets the 16 bytes after `comm`.
 
 **Pinned by.** [`test_kthreadd_is_the_third_node_of_tasks`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_derived.py#L366).
 
@@ -224,13 +241,15 @@ pins the anchors' use of a derived address. No test plants two survivors for rul
 
 The rule combines three independent facts. The list head must be live, both words pointing
 off-image. The ring must close one step back, with the second node's `prev` naming the first.
-And the task two nodes along must carry the comm `kthreadd` sets for itself. Only
-`init_task.tasks` puts `kthreadd` exactly two hops from `init_task`. The NUL in
+The task two nodes along must carry the comm `kthreadd` sets for itself.
+
+Only `init_task.tasks` puts `kthreadd` exactly two hops from `init_task`. The NUL in
 `kthreadd\0` stops a longer name from matching. A count other than one is a refusal, never a pick.
 
 `children` is the one other live list that reaches `kthreadd` in two hops, and the back-link holds
-there too. It fails on the name: the second node is `kthreadd.sibling`, not a node at the
-`children` offset, so the computed base is two pointers off and `comm` does not read `kthreadd`.
+there too. It fails on the name. The second node is `kthreadd.sibling`, not a node at the
+`children` offset. The computed base is therefore two pointers off, and `comm` does not read
+`kthreadd`.
 
 ### When it declines
 
@@ -245,9 +264,9 @@ there too. It fails on the name: the second node is `kthreadd.sibling`, not a no
 - In the anchors, an unreadable or missing `kthreadd` refuses `children`, `sibling`, `tasks`,
   `ptraced` and `ptrace_entry` with *"kthreadd_task unreadable or not in kallsyms"*.
 
-See [regimes](../../how-it-works/regimes.md) for when the layout leg runs,
-[Leg A: static anchors](../../no-btf/leg-a-anchors.md) for the members `kthreadd` pins, and the
-[symbol index](index.md) for the other recovered names.
+See [regimes](../../how-it-works/regimes.md) for when the layout leg runs.
+[Leg A: static anchors](../../no-btf/leg-a-anchors.md) covers the members `kthreadd` pins, and the
+[symbol index](index.md) lists the other recovered names.
 
 ## Source and tests
 

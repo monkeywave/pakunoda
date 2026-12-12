@@ -22,9 +22,9 @@ tests:
 | | |
 |---|---|
 | Kernel object | `struct pid_namespace init_pid_ns` defined in [`init_pid_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/pid.c#L79) |
-| Used when | kallsyms holds only text symbols and `__start_`/`__stop_` section markers (`KALLSYMS_ALL=n`) or there is no table (`KALLSYMS=n`). The symbol is `EXPORT_SYMBOL_GPL`ed, so the `__ksymtab` carve often names it. When the symbol synthesis runs, the recovery uses that value as one of its sources, and the table keeps the carve's value. |
-| Architectures | Any architecture with BTF; nothing in the route is architecture-specific. |
-| Kernel versions | Any kernel with BTF: 5.2 and later upstream, and the 4.18 releases that RHEL 8 backported BTF to. The `thread_pid` source exists from 4.19; BTF without it leaves two sources. |
+| Used when | [kallsyms](../../reference/glossary.md#kallsyms) holds only text symbols and, from v6.10, `__start_`/`__stop_` section markers ([`KALLSYMS_ALL=n`](../../reference/glossary.md#kallsyms-all)) or there is no table (`KALLSYMS=n`). The symbol is `EXPORT_SYMBOL_GPL`ed, so the [`__ksymtab`](../../reference/glossary.md#ksymtab) carve often names it. When the symbol synthesis runs, the recovery uses that value as one of its sources, and the table keeps the carve's value. |
+| Architectures | Any architecture with [BTF](../../reference/glossary.md#btf); nothing in the route is architecture-specific. |
+| Kernel versions | Any kernel with BTF: 5.2 and later upstream, and the 4.18 releases that RHEL 8 backported BTF to. Upstream, the `thread_pid` source exists from 4.19; BTF without it leaves two sources. |
 | Pakunoda function | `namespaces._recover_init_pid_ns`, run by `namespaces.PidUserNsStep` |
 
 ## What it is in the kernel
@@ -38,7 +38,7 @@ and [`user_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/pid.c#L85) 
 `&init_user_ns`. When PID 1 is created, `copy_process` makes it the
 [`child_reaper`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2559).
 
-Two kernel records written by different code paths point at it from `init_task`:
+Two kernel records, set by separate static initialisers, point at it from `init_task`:
 
 - [`init_nsproxy.pid_ns_for_children`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L39),
   reached through [`init_task.nsproxy`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L132).
@@ -62,12 +62,13 @@ Before 4.19 `task_struct` had no `thread_pid`; a task's pids lived in
     - `init_task.thread_pid -> pid.numbers[0].ns`, read at
       `offsetof(pid, numbers) + offsetof(upid, ns)` rather than by dereferencing `numbers`;
     - the symbol table's `init_pid_ns` (kallsyms or the `__ksymtab` carve), shifted back into the
-      runtime frame.
+      [live frame](../../reference/glossary.md#link-frame).
 2. Silence every reading outside the [kernel-image window](../../reference/glossary.md#kernel-image-window)
    (the [residency gate](../../reference/glossary.md#residency-gate), `_only_if_image_resident`).
    A static global is an image address by construction.
-3. At least two readings must answer and all that answer must agree (`_corroborate`).
-4. Check the agreed address as a `pid_namespace`: `level` must read 0, and `child_reaper` must be a
+3. At least two readings must answer and all that answer must agree
+   ([corroboration](../../reference/glossary.md#corroboration), `_corroborate`).
+4. Check the agreed address as a `pid_namespace`. `level` must read 0, and `child_reaper` must be a
    kernel pointer that translates or at least lies in a kernel mapping.
 5. [De-shift](../../reference/glossary.md#de-shift) and publish it. The result also becomes a
    source for [`init_user_ns`](init_user_ns.md).
@@ -92,8 +93,8 @@ flowchart TD
 ## Details
 
 The four subsections follow the chart. Every member offset on this page comes from BTF, through
-[`btf_member_offset`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L458). No layout-leg or donor offset is used:
-without a parsed BTF type table the symbol synthesis does not run at all, so a no-BTF image gets
+[`btf_member_offset`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L458). The recovery uses no layout-leg or donor offset.
+Without a parsed BTF type table the symbol synthesis does not run at all. A no-BTF image then gets
 `init_pid_ns` from another source, such as kallsyms, the `__ksymtab` carve or a
 [donor](../../reference/glossary.md#donor). Constants link to
 [Thresholds](../../reference/thresholds.md); this recovery has none of its own.
@@ -121,8 +122,9 @@ builds the three readings in this order.
    [`upid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/pid.h#L50) embedded in the struct, and
    [`upid.ns`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/pid.h#L52) is its namespace pointer.
 3. **The symbol table.** [`_published_derivation`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/namespaces.py#L446)
-   takes the name kallsyms or the `__ksymtab` carve gave, if any, and re-shifts it from the ISF's
-   [link frame](../../reference/glossary.md#link-frame) into the runtime frame, so it compares
+   takes the address that kallsyms or the `__ksymtab` carve gave the name, if any. It re-shifts
+   that address from the [ISF](../../reference/glossary.md#isf)'s
+   [link frame](../../reference/glossary.md#link-frame) into the live frame, so it compares
    directly with the two words read from memory.
 
 The routes the code does **not** take: `task_active_pid_ns`, `cred` or `user_ns` back-links, and
@@ -137,8 +139,8 @@ reason down, so the first failure is the one reported.
 
 **Why entry 0, and why no stride.** For every `struct pid`, entry 0 names the outermost
 namespace. `alloc_pid` fills the array from the task's own level
-down to 0 ([`ns->level`](https://elixir.bootlin.com/linux/v6.12/source/kernel/pid.c#L194)), walking to the parent each time
-([`numbers[i].ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/pid.c#L252)), so index 0 is always the root.
+down to 0 ([`ns->level`](https://elixir.bootlin.com/linux/v6.12/source/kernel/pid.c#L194)). At each step it records the namespace and moves to its parent
+([`numbers[i].ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/pid.c#L252-L253)), so index 0 is always the root.
 `init_struct_pid` sets it statically to
 [`&init_pid_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/pid.c#L59). Reading index 0 needs no element size, so the
 read stays correct whatever size `struct upid` has. No threshold is involved.
@@ -149,19 +151,21 @@ members of the running build:
 | Change | Before | From |
 |---|---|---|
 | `nsproxy.pid_ns` renamed `pid_ns_for_children` | [`pid_ns`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/nsproxy.h#L30) (3.10) | [`pid_ns_for_children`](https://elixir.bootlin.com/linux/v3.11/source/include/linux/nsproxy.h#L34) (3.11) |
-| `task_struct.pids[]` replaced by `thread_pid` | [`pids`](https://elixir.bootlin.com/linux/v4.18/source/include/linux/sched.h#L778) (4.18) | [`thread_pid`](https://elixir.bootlin.com/linux/v4.19/source/include/linux/sched.h#L782) (4.19) |
+| `task_struct.pids[]` replaced by `thread_pid` and `pid_links[]` | [`pids`](https://elixir.bootlin.com/linux/v4.18/source/include/linux/sched.h#L778) (4.18) | [`thread_pid`](https://elixir.bootlin.com/linux/v4.19/source/include/linux/sched.h#L782) (4.19) |
 | `pid_namespace.proc_inum` folded into `struct ns_common` | [`proc_inum`](https://elixir.bootlin.com/linux/v3.18/source/include/linux/pid_namespace.h#L46) (3.18) | [`ns`](https://elixir.bootlin.com/linux/v3.19/source/include/linux/pid_namespace.h#L47) (3.19) |
 
 The code tests no version. A kernel whose BTF lacks `thread_pid` loses route 2 through BTF's
 silence and keeps the other two. In practice the vmlinux `.BTF` section needs
-[`DEBUG_INFO_BTF`](https://elixir.bootlin.com/linux/v6.12/source/lib/Kconfig.debug#L377), which appeared in 5.2, so every upstream
+[`DEBUG_INFO_BTF`](https://elixir.bootlin.com/linux/v6.12/source/lib/Kconfig.debug#L377), which appeared in 5.2
+([`DEBUG_INFO_BTF`](https://elixir.bootlin.com/linux/v5.2/source/lib/Kconfig.debug#L223)), so every upstream
 kernel this route sees has `pid_ns_for_children` and `thread_pid`. The BTF leg also accepts 4.18
 releases, because RHEL 8 backported BTF to them
 ([`_EARLIEST_BTF_CAPABLE_RELEASE`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/btf.py#L63)).
 On those kernels, BTF states which of the members exist. The `ns_common` move does not matter
 here, because the code never reads `ns.inum`.
 
-**Worked example** (illustrative values, x86_64). `init_task.nsproxy` reads `0xffffffff82a1f9a0`.
+**Worked example** (illustrative values; x86_64 offsets of v6.12 with a 4-byte `spinlock_t`).
+`init_task.nsproxy` reads `0xffffffff82a1f9a0`.
 BTF puts `nsproxy.pid_ns_for_children` at `+0x20`; the word there reads `0xffffffff82a0f8c0`.
 `init_task.thread_pid` reads `0xffffffff82a0f7a0`. BTF puts `pid.numbers` at `+0x70` and `upid.ns`
 at `+0x8`, so the word at `0xffffffff82a0f7a0 + 0x78` reads `0xffffffff82a0f8c0`. The symbol table
@@ -180,7 +184,7 @@ window. Intermediate hops (the `nsproxy` and `thread_pid` pointers) are not gate
 answers are.
 
 **The check.** [`_only_if_image_resident`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/sources.py#L110) keeps
-a reading when `low <= va <= high`, both bounds inclusive, and otherwise silences it with
+a reading when `low <= va <= high`, both bounds inclusive. Otherwise it silences the reading with
 `OFF_IMAGE_SILENCE`: *"it read as …, which is outside the kernel-image window [… , …]"*. With no
 window it silences every answer with `NO_IMAGE_WINDOW_SILENCE`. The gate, its window per
 architecture and the reason a static global must lie inside it are explained once, on
@@ -206,16 +210,18 @@ and [`TestImageResidency`](https://github.com/monkeywave/pakunoda/blob/main/test
 3. exactly one reading answered: refuse with `CORROBORATION_SINGLE_SOURCE_WARNING`;
 4. otherwise, two or three readings hold the same address: accept it.
 
-A disagreement is tested before the count, so two readings that differ are reported as a
-disagreement, not as two lone readings.
+`_corroborate` tests for a disagreement before it counts the readings. Two readings that differ
+therefore give `CORROBORATION_DISAGREEMENT_WARNING`, not a single-source refusal.
 
-**Why two.** Not a tuned number. It is the smallest count at which one reading can contradict
-another. A single wrong BTF offset, or one stale pointer in a crash-time image, would otherwise
-publish the wrong object under the name with nothing to contradict it. The routes are independent
-in the kernel's bookkeeping: `pid_ns_for_children` is written by namespace assignment
-([`pid_ns_for_children`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L96) in `create_new_namespaces` for a new task), `numbers[0].ns` by PID
-allocation, and the symbol table by neither. There is no tie-break: the code does not pick the
-reading nearest some anchor, or the first in source order.
+**Why two.** Two is not a tuned number. It is the smallest count at which one reading can contradict
+another. If one reading were enough, a wrong BTF offset or a stale pointer in a crash-time image
+would publish the wrong object. Nothing would contradict it.
+
+The routes are independent in the kernel's bookkeeping. Namespace assignment writes
+`pid_ns_for_children` ([`pid_ns_for_children`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L96) in `create_new_namespaces`, for a new task),
+and PID allocation writes `numbers[0].ns`. Neither writes the symbol table. For `init_task`,
+separate static initialisers in two source files set both words. There is no tie-break: the code
+does not pick the reading nearest some anchor, or the first in source order.
 
 **Pinned by.** [`TestCorroborate`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_namespace_family.py#L258),
 [`test_only_one_source_is_refused`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_namespace_family.py#L529) and
@@ -238,14 +244,14 @@ page-table walk when the run built one, and the arithmetic translator otherwise.
    and must equal 0. An unreadable word gives `PID_NAMESPACE_UNREADABLE_WARNING`, any other value
    `PID_NAMESPACE_LEVEL_WARNING` with the value read;
 3. [`_reject_on_child_reaper`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/namespaces.py#L213):
-   `child_reaper` must read as a kernel pointer. It passes when it translates. When it does not,
+   `child_reaper` must read as a kernel pointer, and the check passes when it translates. When it does not,
    [`_reject_untranslatable_reaper`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/namespaces.py#L247) asks
-   the translator's [map regime](../../reference/glossary.md#map-regime): an address in a kernel
-   mapping is no evidence either way (an [LA57](../../reference/glossary.md#la57) image without a
-   verified walk cannot place its direct map), and only an address in no kernel mapping refuses
-   with `PID_NAMESPACE_CHILD_REAPER_WARNING`. The translator can place an address in no kernel
-   mapping only when vmcoreinfo publishes the vmalloc bounds; without them, every kernel address
-   counts as mapped.
+   the translator's [map regime](../../reference/glossary.md#map-regime). An address in a kernel
+   mapping is no evidence either way: an [LA57](../../reference/glossary.md#la57) image without a
+   verified walk, for example, cannot place its direct map. Only an address in no kernel mapping
+   makes the check refuse, with `PID_NAMESPACE_CHILD_REAPER_WARNING`. The translator can place an
+   address in no kernel mapping only when [vmcoreinfo](../../reference/glossary.md#vmcoreinfo)
+   publishes the vmalloc bounds; without them, every kernel address counts as mapped.
 
 A member BTF does not describe skips its check rather than failing it.
 
@@ -253,17 +259,21 @@ A member BTF does not describe skips its check rather than failing it.
 `create_pid_namespace` gives every child namespace
 [`parent_pid_ns->level + 1`](https://elixir.bootlin.com/linux/v6.12/source/kernel/pid_namespace.c#L77), so 0 is the root and
 only the root. That is the check that rejects a container's PID namespace, which otherwise looks
-the same. The reaper check is deliberately weak. The initialiser points it at
-[`&init_task`](https://elixir.bootlin.com/linux/v6.12/source/kernel/pid.c#L84) and the kernel later moves it to PID 1, a slab
-task, so a stronger test would refuse honest answers on partly captured images. No number is
+the same.
+
+The reaper check is deliberately weak. The initialiser points it at
+[`&init_task`](https://elixir.bootlin.com/linux/v6.12/source/kernel/pid.c#L84), and the kernel later moves it to PID 1, a slab
+task. A stronger test would refuse honest answers on partly captured images. No number is
 involved. The code checks neither
 [`user_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/pid.c#L85) against `init_user_ns` nor
 [`ns.inum`](https://elixir.bootlin.com/linux/v6.12/source/kernel/pid.c#L86) against
 [`PROC_PID_INIT_INO`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/proc_ns.h#L46) (`0xEFFFFFFC`).
 
-**Worked example** (illustrative). At `0xffffffff82a0f8c0`, BTF puts `level` at `+0x40` and
+**Worked example** (illustrative values; x86_64 offsets of v6.12 with a 4-byte `spinlock_t` and no
+[RANDSTRUCT](../../reference/glossary.md#randstruct)). At `0xffffffff82a0f8c0`, BTF puts `level` at `+0x40` and
 `child_reaper` at `+0x30`. `level` reads `0` and `child_reaper` reads `0xffff888100a8c000`, which
-the walk translates. `init_pid_ns` is published, de-shifted by the slide.
+the walking translator translates. `init_pid_ns` is published, de-shifted by the
+[slide](../../reference/glossary.md#slide).
 
 **Pinned by.** [`test_a_non_zero_level_is_rejected`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_namespace_family.py#L564),
 [`test_an_implausible_child_reaper_is_rejected`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_namespace_family.py#L572),
@@ -278,7 +288,7 @@ written when the namespace is assigned, `numbers[0].ns` when the PID is allocate
 table touches neither. Two of them agreeing on one address is evidence, not repetition. The
 residency gate and the structural checks can only remove an answer, never pick one from a
 population, so no tie-break exists. The `level` check rejects a container's namespace, which
-matches the initial one on every other property.
+passes the `child_reaper` check too.
 
 ### When it declines
 
@@ -286,16 +296,17 @@ matches the initial one on every other property.
   silence is listed.
 - `CORROBORATION_SINGLE_SOURCE_WARNING`: only one reading answered, "and one reading is not a
   recovery".
-- `CORROBORATION_DISAGREEMENT_WARNING`: readings answered and disagree. This is reported as a
-  defect signal, never broken on proximity or source order.
+- `CORROBORATION_DISAGREEMENT_WARNING`: readings answered and disagree. Pakunoda reports this as a
+  defect signal and never breaks it on proximity or source order.
 - `OFF_IMAGE_SILENCE` / `NO_IMAGE_WINDOW_SILENCE` (inside the above): a reading lay outside the
-  kernel-image window, or the window could not be placed.
-- `PID_NAMESPACE_UNREADABLE_WARNING`: the agreed address, or its `level`, could not be read.
+  kernel-image window, or there was no window.
+- `PID_NAMESPACE_UNREADABLE_WARNING`: the agreed address does not translate, or its `level` does
+  not read.
 - `PID_NAMESPACE_LEVEL_WARNING`: `level` is not 0.
 - `PID_NAMESPACE_CHILD_REAPER_WARNING`: `child_reaper` is not a kernel pointer, or it does not
-  translate and lies in no kernel mapping. A reaper that is in a kernel mapping but cannot be
-  translated (an LA57 kernel without a verified walk) is treated as no evidence. When BTF does not
-  describe `level` or `child_reaper`, that check is skipped.
+  translate and lies in no kernel mapping. A reaper that is in a kernel mapping but does not
+  translate (an LA57 kernel without a verified walk) counts as no evidence. When BTF does not
+  describe `level` or `child_reaper`, the code skips that check.
 
 See [regimes](../../how-it-works/regimes.md) and the [symbol index](index.md).
 

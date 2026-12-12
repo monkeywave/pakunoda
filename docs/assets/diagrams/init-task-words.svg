@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 496" width="780" height="496" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 514" width="780" height="514" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">Leg A: init_task's words matched against named symbol addresses</title>
-  <desc id="d">Selected pointer-aligned words of init_task, in offset order. Each word is compared with the addresses the run's symbol table names, together with names derived from init_task's own words. A word equal to init_fs pins the offset of task_struct.fs, a word equal to init_files pins files, and so on. Three words equal to init_task itself are real_parent, parent and group_leader in declaration order, and two words equal to init_cred are real_cred then cred. comm is found by its bytes, swapper/0 with its NUL, not by an address. A zero word names nothing and pins nothing. Once the kthreadd hop has pinned children and sibling, the self-pointer triple is placed beside them instead, with group_leader EXACT. Most of these pointers come from init_task's compile-time initialiser; sched_class is set to idle_sched_class at boot. Values shown are illustrative.</desc>
+  <desc id="d">Selected pointer-aligned words of init_task, in offset order. Each word is compared with the addresses the run's symbol table names, together with names derived from init_task's own words. A word equal to init_fs pins the offset of task_struct.fs, a word equal to init_files pins files, and so on. Three words equal to init_task itself are real_parent, parent and group_leader in declaration order, and two words equal to init_cred are real_cred then cred. comm is found by its bytes, not by an address: swapper/0 with its NUL on SMP kernels from v3.2, bare swapper with its NUL on a CONFIG_SMP=n build or an older kernel. A zero word names nothing and pins nothing. Once the kthreadd hop has pinned children and sibling, the self-pointer triple is placed beside them instead, with group_leader EXACT. Most of these pointers come from init_task's compile-time initialiser; sched_class is set to idle_sched_class at boot. Values shown are illustrative.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -75,7 +75,7 @@
   <text x="556" y="236">cred</text>
   <text x="660" y="236" class="small">ORDINAL 2/2</text>
   <rect class="hit" x="40" y="246" width="190" height="20"/>
-  <text x="48" y="260">"swapper/0\0…"</text>
+  <text x="48" y="260">"swapper/0\0…"*</text>
   <path class="ln" d="M230,256 L318,256" marker-end="url(#a)"/>
   <rect class="sym" x="320" y="246" width="170" height="20"/>
   <text x="328" y="260">string, not a name</text>
@@ -127,4 +127,5 @@
   <text x="40" y="442" class="small">Once the kthreadd hop pins children and sibling, the three self-pointers are placed beside them: group_leader EXACT.</text>
   <text x="40" y="460" class="small">Names come from the run's symbol table, plus names derived from init_task's own words.</text>
   <text x="40" y="478" class="small">The offset of the member is the offset of the matching word. Addresses shown are illustrative.</text>
+  <text x="40" y="496" class="small">* "swapper/0\0" on SMP kernels from v3.2; a CONFIG_SMP=n build or an older kernel has "swapper\0". Both are searched.</text>
 </svg>

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 476" width="780" height="476" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
-  <title id="t">One x86-64 IDT gate, its handler address and the descriptor that points at the table</title>
-  <desc id="d">A 16-byte gate_desc in little-endian byte order. Bytes 0 and 1 hold offset_low, bytes 2 and 3 the code segment selector, byte 4 the IST index, byte 5 the attribute byte with the present bit, privilege level and gate type, bytes 6 and 7 offset_middle, bytes 8 to 11 offset_high and bytes 12 to 15 a reserved dword. The handler address is offset_low, plus offset_middle shifted left by 16, plus offset_high shifted left by 32. Pakunoda requires selector 0x0010, an attribute of 0x8E, 0x8F, 0xEE or 0xEF, a zero reserved dword and a handler inside the kernel text window. Below, the 10-byte packed desc_ptr idt_descr: a 16-bit limit 0x0fff and a pointer to the table. Values are illustrative.</desc>
+  <title id="t">One x86-64 IDT gate, its handler address, and the idt_descr that points at the table's read-only alias</title>
+  <desc id="d">A 16-byte gate_desc in little-endian byte order. Bytes 0 and 1 hold offset_low, bytes 2 and 3 the code segment selector, byte 4 the IST index, byte 5 the attribute byte with the present bit, privilege level and gate type, bytes 6 and 7 offset_middle, bytes 8 to 11 offset_high and bytes 12 to 15 a reserved dword. The handler address is offset_low, plus offset_middle shifted left by 16, plus offset_high shifted left by 32. A gate whose present bit is clear is empty and skipped. Every populated gate must carry selector 0x0010, an attribute of 0x8E, 0x8F, 0xEE or 0xEF, a zero reserved dword and a handler inside the kernel text window. One malformed populated gate rejects the page, and at least 32 gates must be populated. Below, the 10-byte packed desc_ptr idt_descr: a 16-bit limit 0x0fff and the address of the table's read-only alias. A page walk of that address reaches the table's physical page, and the image delta turns that page into the address of idt_table. Values are illustrative.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -27,7 +27,7 @@
   <text x="308" y="44" class="small">+6</text>
   <text x="396" y="44" class="small">+8</text>
   <text x="572" y="44" class="small">+12</text>
-  <text x="732" y="44" class="small">+15</text>
+  <text x="704" y="44" class="small">+15</text>
 
   <!-- the 16 byte cells: x = 40 + 44*i -->
   <rect class="hit" x="40" y="50" width="44" height="26"/><text x="54" y="67">10</text>
@@ -55,7 +55,7 @@
   <text x="218" y="94" class="small">ist</text>
   <text x="262" y="94" class="small">attr</text>
   <text x="262" y="108" class="small">0x8e</text>
-  <text x="310" y="94">offset_middle</text>
+  <text x="310" y="94" class="small">offset_middle</text>
   <text x="310" y="108" class="small">0x8200</text>
   <text x="430" y="94">offset_high</text>
   <text x="430" y="108" class="small">0xffffffff</text>
@@ -92,8 +92,9 @@
   <text x="30" y="390" class="small">size = 0x0fff (table size − 1);</text>
   <text x="30" y="404" class="small">address = 0xfffffe0000000000, CPU_ENTRY_AREA_RO_IDT: the read-only alias of idt_table</text>
   <path class="ln" d="M470,359 L560,359" marker-end="url(#a)"/>
-  <rect class="sym" x="562" y="346" width="190" height="26"/>
-  <text x="572" y="363">page walk → idt_table</text>
+  <rect class="sym" x="562" y="340" width="196" height="40"/>
+  <text x="572" y="356">walk → idt_table's page</text>
+  <text x="572" y="372" class="small">+ image delta → idt_table</text>
   <text x="30" y="428" class="small">The scan looks for the bytes ff 0f at every 2-byte boundary of the data window, followed by a kernel address.</text>
   <text x="30" y="444" class="small">Byte copies (debug_idt_table) have descriptors too, but theirs point straight into the image, never at the alias.</text>
   <text x="30" y="460" class="small">All values are illustrative.</text>

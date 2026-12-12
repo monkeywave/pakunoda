@@ -36,7 +36,7 @@ The `*_seq_afinfo` and `*_seq_ops` objects are the per-protocol tables behind `/
 |---|---|
 | Kernel object | `struct seq_operations` tables such as [`tcp4_seq_ops`](https://elixir.bootlin.com/linux/v6.12/source/net/ipv4/tcp_ipv4.c#L3289), and `struct tcp_seq_afinfo` / `struct udp_seq_afinfo` objects such as [`tcp4_seq_afinfo`](https://elixir.bootlin.com/linux/v6.12/source/net/ipv4/tcp_ipv4.c#L3296) |
 | Used when | The symbol table does not name them. They are data objects, so `KALLSYMS_ALL=n` hides them; only `udp_seq_ops` and `udp6_seq_ops` are exported, so the `__ksymtab` carve can name those two. The `*_seq_ops` are optional: the synthesis resolves them. When the synthesis did not run, a cheap [post-merge tier](../../reference/glossary.md#post-merge-tier) fills them on the merged table. |
-| Architectures | x86_64 and aarch64. The walk has no architecture-specific step but needs BTF; the code cross-check needs an instruction decoder. |
+| Architectures | x86_64 and aarch64. The walk has no architecture-specific step but needs BTF, or the research table under `--research`; the code cross-check needs an instruction decoder. |
 | Kernel versions | The walk needs a `proc_dir_entry.subdir` rb-tree, which exists from 3.19. The `*_seq_ops` need `proc_dir_entry.seq_ops`, which exists from 4.18. |
 | Pakunoda function | `recovery.proc_net_completion.resolve_proc_net`, run by `symbol_synthesis.proc_net.ProcNetStep` and by `recover_proc_net_symbols` in the post-merge tier |
 
@@ -79,13 +79,14 @@ The four afinfo objects at v6.12 are
 [`struct tcp_seq_afinfo`](https://elixir.bootlin.com/linux/v6.12/source/include/net/tcp.h#L2180) and
 [`struct udp_seq_afinfo`](https://elixir.bootlin.com/linux/v6.12/source/include/net/udp.h#L426) hold little more than the address
 [`family`](https://elixir.bootlin.com/linux/v6.12/source/include/net/tcp.h#L2181). Before 4.18 the afinfo carried the seq
-plumbing itself: at v4.17, [`struct tcp_seq_afinfo`](https://elixir.bootlin.com/linux/v4.17/source/include/net/tcp.h#L1752) has
+plumbing itself. At v4.17, [`struct tcp_seq_afinfo`](https://elixir.bootlin.com/linux/v4.17/source/include/net/tcp.h#L1752) has
 [`seq_fops`](https://elixir.bootlin.com/linux/v4.17/source/include/net/tcp.h#L1755) and an embedded
-[`seq_ops`](https://elixir.bootlin.com/linux/v4.17/source/include/net/tcp.h#L1756), and
+[`seq_ops`](https://elixir.bootlin.com/linux/v4.17/source/include/net/tcp.h#L1756).
 [`tcp_proc_register`](https://elixir.bootlin.com/linux/v4.17/source/net/ipv4/tcp_ipv4.c#L2224) passes the afinfo as the
 entry's data through [`proc_create_data`](https://elixir.bootlin.com/linux/v4.17/source/net/ipv4/tcp_ipv4.c#L2233)
-([`tcp4_seq_afinfo`](https://elixir.bootlin.com/linux/v4.17/source/net/ipv4/tcp_ipv4.c#L2387),
-[`udp4_seq_afinfo`](https://elixir.bootlin.com/linux/v4.17/source/net/ipv4/udp.c#L2753)). Either way `pde->data` is the afinfo.
+([`tcp4_seq_afinfo`](https://elixir.bootlin.com/linux/v4.17/source/net/ipv4/tcp_ipv4.c#L2387)), and the UDP code does the
+same through [`proc_create_data`](https://elixir.bootlin.com/linux/v4.17/source/net/ipv4/udp.c#L2693)
+([`udp4_seq_afinfo`](https://elixir.bootlin.com/linux/v4.17/source/net/ipv4/udp.c#L2753)). Either way `pde->data` is the afinfo.
 
 ## How Pakunoda finds it
 
@@ -101,8 +102,8 @@ The objects are walked to, not searched for.
    kernel image, and its `family` must read `AF_INET` (2) or `AF_INET6` (10) as the name
    promises.
 5. **Seq tables.** For the nine entry names, read `seq_ops`. It must lie in the kernel image, and
-   all four callbacks must be kernel text and, when the table names every text symbol, text
-   symbol starts.
+   all four callbacks must be kernel text. When the table names every text symbol, they must also
+   be text symbol starts.
 6. **Code cross-check.** When text symbols exist, decode the per-net init functions
    (`tcp4_proc_init_net`, `tcp6_proc_init_net` or `tcp6_proc_init`, `udp4_proc_init_net`,
    `raw_init_net`, `arp_net_init`, `unix_net_init`, `packet_net_init` and the rest). Every
@@ -245,9 +246,12 @@ maps an entry to the seq table its `seq_ops` holds:
 | `udp6` | `udp6_seq_afinfo` (`AF_INET6`) | `udp6_seq_ops` |
 | `raw`, `raw6`, `arp`, `unix`, `packet` | – | `raw_seq_ops`, `raw6_seq_ops`, `arp_seq_ops`, `unix_seq_ops`, `packet_seq_ops` |
 
-`udplite` and `udplite6` share `udp_seq_ops` and `udp6_seq_ops`, but they are not walked.
-Volatility also lists a `tcp_seq_ops`; no mainline `/proc/net` entry registers an object of that
-name, so it has no entry to walk to and is left out.
+`udplite` and `udplite6` share `udp_seq_ops` and `udp6_seq_ops`, but neither fixed table maps
+those two entries. So Pakunoda never recovers their afinfo objects,
+[`udplite4_seq_afinfo`](https://elixir.bootlin.com/linux/v4.17/source/net/ipv4/udplite.c#L84) and
+[`udplite6_seq_afinfo`](https://elixir.bootlin.com/linux/v4.17/source/net/ipv6/udplite.c#L103), although
+`core/vol3_contract.py` lists both for kernels before 4.18. Volatility also lists a `tcp_seq_ops`. No mainline `/proc/net`
+entry registers an object of that name, so the walk cannot reach it and Pakunoda leaves it out.
 
 **Why exactly once.** The kernel cannot hold two entries with one name in one directory.
 [`pde_subdir_insert`](https://elixir.bootlin.com/linux/v6.12/source/fs/proc/generic.c#L90) orders
@@ -281,11 +285,12 @@ object `data` points at, at the offset BTF gives for `tcp_seq_afinfo.family` or
 
 **The check**
 ([`_validate_afinfo`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/proc_net.py#L517)).
-In order: `data` must not be 0 (`NULL_DATA_REFUSAL`); it must lie in the kernel image window
-(`OUTSIDE_IMAGE_REFUSAL`, and the pointer is handed to the module route); BTF must describe the
-afinfo's `family` (`AFINFO_TYPE_MISSING_REFUSAL`); and `family` must read exactly 2 for "tcp" and
-"udp" or 10 for "tcp6" and "udp6" (`FAMILY_MISMATCH_REFUSAL`). Each name is decided on its own:
-one bad entry never takes the other three with it.
+In order, `data` must not be 0 (`NULL_DATA_REFUSAL`). It must lie in the
+[kernel-image window](../../reference/glossary.md#kernel-image-window) (`OUTSIDE_IMAGE_REFUSAL`),
+and a pointer outside it goes to the module route. BTF must describe the afinfo's `family`
+(`AFINFO_TYPE_MISSING_REFUSAL`). `family` must read exactly 2 for "tcp" and "udp", or 10 for
+"tcp6" and "udp6" (`FAMILY_MISMATCH_REFUSAL`). The check decides each name on its own: one bad
+entry never takes the other three with it.
 
 **Why these values.**
 [`AF_INET`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/socket.h#L193) is 2 and
@@ -321,10 +326,10 @@ all nine are refused with `SEQ_OPERATIONS_TYPE_MISSING_REFUSAL`
 For each entry the `seq_ops` word must read (`UNREADABLE_SEQ_OPS_REFUSAL`) and must not be 0
 (`NULL_SEQ_OPS_REFUSAL`). A pointer outside the image window is refused with
 `SEQ_OPS_OUTSIDE_IMAGE_REFUSAL` and handed to the module route. An in-image pointer passes only if
-every callback passes
-([`_callback_refusal`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/proc_net.py#L725)):
-it reads, it is not NULL, it is kernel text, and, when a symbol-start test exists, it is the start
-of a text symbol. Otherwise `SEQ_OPS_CALLBACK_REFUSAL` names the member and the reason.
+each callback reads, is not NULL, is kernel text and, with a symbol-start test, starts a text
+symbol
+([`_callback_refusal`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/proc_net.py#L725)).
+Otherwise `SEQ_OPS_CALLBACK_REFUSAL` names the member and the reason.
 
 Kernel text is `[_stext, _etext)` when the table names both bounds; `_text` takes the place of a
 missing `_stext`. Otherwise it is an address in
@@ -332,7 +337,7 @@ the image window that also lies in the architecture's text window
 ([`_kernel_text_predicate`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/code_reads.py#L336)).
 The symbol-start test exists only when the table names every text symbol
 ([`_text_symbol_starts`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/code_reads.py#L288)).
-A table filled by a `__ksymtab` carve names only exports, so when a carve ran, at least
+A table filled by a `__ksymtab` carve names only exports. So when a carve ran, at least
 [`_TEXT_TIER_MIN_UNEXPORTED`](../../reference/thresholds.md#text-tier-min-unexported) (256) text
 values must lie outside the carve's exports. Below that the test is dropped and the in-image and
 in-text tests remain. The post-merge tier passes no carve exports, so it always keeps the test.
@@ -353,9 +358,9 @@ module-resident table, a missing `seq_ops` member in BTF).
 
 ### Code nominations
 
-**What is read.** The per-net init functions that register each entry, by name from the symbol
-table, up to [`_FUNCTION_READ_LIMIT`](../../reference/thresholds.md#function-read-limit) (512)
-bytes each, decoded by the architecture's instruction decoder:
+**What is read.** The per-net init functions that register each entry. Pakunoda reads each by name
+from the symbol table, up to [`_FUNCTION_READ_LIMIT`](../../reference/thresholds.md#function-read-limit)
+(512) bytes, and decodes it with the architecture's instruction decoder:
 
 | Symbols | Functions decoded |
 |---|---|
@@ -372,14 +377,15 @@ At v6.12 the kernel defines only
 [`udp6_proc_init`](https://elixir.bootlin.com/linux/v6.12/source/net/ipv6/udp.c#L1746); the code
 also tries `tcp6_proc_init_net` and `udp6_proc_init_net`.
 
-**The check.** Every address a decoded body builds without reading memory is a nomination: an
-x86 `lea`, an arm64 `adrp`+`add`, or an address assembled from immediates
+**The check.** Every address that a decoded body builds without reading memory is a nomination.
+That is an x86 `lea`, an arm64 `adrp`+`add`, or an address assembled from immediates
 ([`address_targets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/code_anchored.py#L251)).
 A body the decoder does not see to its end nominates nothing
 ([`decode_whole`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/code_anchored.py#L188)).
-The nominations of a symbol are the union over its listed functions, a deliberate superset: the
-function also builds the entry name and the other family's object. Then
-[`_corroborate_one`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/code_anchored.py#L499)
+The nominations of a symbol are the union over its listed functions. This is a deliberate
+superset: the function also builds the entry name and the other family's object.
+
+Then [`_corroborate_one`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/code_anchored.py#L499)
 decides. A walked answer with no nominations stands. A walked answer among the nominations stands.
 A walked answer outside a non-empty nomination set is refused with *"walk 0x… disagrees with code
 nominations […]"*. A nomination is never promoted without a walked answer: this route passes no
@@ -390,11 +396,16 @@ function reader, that is, when the table names text symbols.
 v6.12, [`tcp4_proc_init_net`](https://elixir.bootlin.com/linux/v6.12/source/net/ipv4/tcp_ipv4.c#L3300)
 calls [`proc_create_net_data`](https://elixir.bootlin.com/linux/v6.12/source/net/ipv4/tcp_ipv4.c#L3302)
 with `&tcp4_seq_ops` and `&tcp4_seq_afinfo`, so both addresses are built in its body. The code is
-independent of the walk: it is read from the image, not from the `/proc/net` entries.
+independent of the walk: it is read from the image, not from the `/proc/net` entries. Without
+`CONFIG_NET_NS`,
+[`__net_init`](https://elixir.bootlin.com/linux/v6.12/source/include/net/net_namespace.h#L412)
+means `__init`, so the kernel frees these bodies after boot. Pakunoda does not test for this: it
+reads the freed address like any other body.
 
-**Why 512 bytes.** Every code-anchored decoder shares this read limit. The code's comment states
-that it covers an inlined `lookup_mountpoint` in `get_mountpoint`. Too small, and an init function whose `proc_create_net_data` call lies late in the body stops
-early; that decode is incomplete and nominates nothing, so the walk stands alone. Too large costs
+**Why 512 bytes.** Every [code-anchored](../../reference/glossary.md#code-anchored) decoder shares
+this read limit. The code's comment states that it covers an inlined `lookup_mountpoint` in
+`get_mountpoint`. If it were too small, the read would end before a late `proc_create_net_data`
+call. That decode is incomplete and nominates nothing, so the walk stands alone. Too large costs
 only reads.
 
 **Pinned by.**
@@ -412,18 +423,21 @@ is a tristate option, and the ipv6 module's
 [`tcp6_proc_init`](https://elixir.bootlin.com/linux/v6.12/source/net/ipv6/af_inet6.c#L996). The
 "tcp6" entry's `data` and `seq_ops` then point into that module's memory, outside the image
 window. The walk does not discard such a pointer. It records it as module-resident, provided the
-name was found exactly once and the pointer is not NULL. The module route then reads the loaded
-modules from the `modules` list head (the [`modules`](modules.md) step's answer), each module's
-memory regions, and its own symbol table through `struct module`'s kallsyms, all with BTF offsets
+name was found exactly once and the pointer is not NULL.
+
+The module route then reads the loaded modules from the `modules` list head, which is the
+[`modules`](modules.md) step's answer. For each module it reads the memory regions and its own
+symbol table through `struct module`'s kallsyms, all with BTF offsets
 ([`recovery/module_symbols.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/module_symbols.py)).
-A module's own table keeps its text symbols even with `CONFIG_KALLSYMS_ALL=n`:
+A module's own table keeps the text symbols outside its init sections, even with
+`CONFIG_KALLSYMS_ALL=n`. In that configuration,
 [`is_core_symbol`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/kallsyms.c#L78)
-drops only symbols outside executable sections in that configuration.
+also drops every symbol outside an executable section.
 
 **The check.** Only names the caller lacks are considered
 ([`_wanted_resident`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/proc_net_completion.py#L218)).
-For a seq table, the four callbacks are read first; if any is unreadable or NULL, it is refused
-with `CALLBACKS_UNREADABLE_REFUSAL`. Then
+For a seq table, the route reads the four callbacks first. If BTF lacks their offsets, or any
+callback is unreadable or NULL, the route refuses the name with `CALLBACKS_UNREADABLE_REFUSAL`. Then
 [`resolve_module_resident`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/module_symbols.py#L627)
 requires, in order:
 
@@ -444,9 +458,9 @@ object is refused with `MODULES_HEAD_UNKNOWN_REFUSAL`. Each published module add
 and the run emits one `CAPTURE_SPECIFIC_WARNING`.
 
 **Why.** A module's load address belongs to the capture, not to the kernel build, so the address
-is valid for this image only. A seq table published without its handlers would do harm:
-`check_afinfo` compares each callback with the profile's symbol starts and would report an unnamed
-module handler as a hook. The table is therefore withheld unless every module handler can be
+is valid for this image only. A seq table published without its handlers would do harm.
+`check_afinfo` compares each callback with the profile's symbol starts, and it would report an
+unnamed module handler as a hook. The table is therefore withheld unless every module handler can be
 named.
 
 **Pinned by.**
@@ -456,11 +470,12 @@ and
 
 ### The post-merge tier
 
-**What is read.** The same walk, translated through a reader anchored at the merged table's
-`swapper_pg_dir`, starting from the merged table's `init_net` and using its `modules` head
+**What is read.** The tier runs the same walk from the merged table's `init_net`, with that
+table's `modules` head
 ([`recover_proc_net_symbols`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/proc_net.py#L157)).
+Its reader translates addresses through the merged table's `swapper_pg_dir`.
 
-**The check.** The tier needs BTF, or the table of types that stands in for BTF under
+**The check.** The tier needs a type table: the real `.BTF` one, or the research table under
 `--research`
 ([`_tier_demand`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/post_merge_tiers.py#L263)).
 It is skipped when the symbol synthesis already ran, that is, when the run metadata holds a
@@ -478,8 +493,8 @@ It publishes the walked seq tables and the module route's answers, de-shifted, a
 afinfo. A table with no `init_net` stops the tier with *"the merged table holds no 'init_net' to
 start the /proc/net walk from"*.
 
-**Why.** The seq tables are optional: they serve one optional plugin, and with ipv6 or af_packet
-built as modules some of them are module objects that no vmlinux table carries. Demanding them
+**Why.** The seq tables are optional: they serve one optional plugin. With ipv6 or af_packet
+built as modules, some of them are module objects that no vmlinux table carries. Demanding them
 would hold the synthesis open on every such image. The tier instead fills them cheaply once the
 table is merged.
 
@@ -491,9 +506,9 @@ table is merged.
 
 ## Why the answer is unique
 
-The kernel records each object in exactly one place a profile can reach: the `/proc/net` entry it
-registered. The walk follows that pointer, so there is no candidate set to choose from, and a name
-that appears twice under `init_net` is refused as ambiguous. The checks then confirm the type. An
+The kernel records a pointer to each object in the `/proc/net` entry that registered it. The walk
+follows that pointer, so there is no candidate set, and it refuses a name that appears twice under
+`init_net` as ambiguous. The checks then confirm the type. An
 afinfo must carry the address family its name promises, and a seq table must have four kernel-text
 callbacks, the property `check_afinfo` itself tests. The code nominations come from an
 independent source, the init function that registered the entry, and a disagreement is a refusal,

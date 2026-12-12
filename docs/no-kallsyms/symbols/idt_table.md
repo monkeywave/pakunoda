@@ -15,7 +15,7 @@ tests:
 
 # `idt_table`
 
-The x86-64 Interrupt Descriptor Table: 256 gate descriptors that tell the CPU where each
+The x86_64 Interrupt Descriptor Table: 256 gate descriptors that tell the CPU where each
 exception and interrupt handler lives. Volatility 3's `linux.check_idt` requires it
 (`core/vol3_contract.py`).
 
@@ -24,9 +24,9 @@ exception and interrupt handler lives. Volatility 3's `linux.check_idt` requires
 | | |
 |---|---|
 | Kernel object | `static gate_desc idt_table[IDT_ENTRIES]` defined in [`idt_table`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/idt.c#L173) |
-| Used when | kallsyms does not name it: it is a `.bss` object, so a `CONFIG_KALLSYMS_ALL=n` table drops it, and a `CONFIG_KALLSYMS=n` kernel has no table |
-| Architectures | x86_64 only. aarch64 has no IDT; its vector table is carved, but it is not `idt_table` |
-| Kernel versions | every release; the descriptor alias sits in the fixmap on 3.10 to 4.14 and in the CPU entry area from 4.15 (module docstring) |
+| Used when | [kallsyms](../../reference/glossary.md#kallsyms) does not name it: it is a `.bss` object, so a [`CONFIG_KALLSYMS_ALL=n`](../../reference/glossary.md#kallsyms-all) table drops it, and a `CONFIG_KALLSYMS=n` kernel has no table |
+| Architectures | x86_64 only. aarch64 has no IDT; the carve finds its vector table, but that table is not `idt_table` |
+| Kernel versions | every release; the descriptor alias sits in the fixmap on 3.10 to 4.14 and in the CPU entry area from 4.15 (module docstring). Without an alias, as before 3.10, only the carve can answer |
 | Pakunoda function | `hardware.HardwareTablesStep`, `idt_descr.recover_idt_table_via_descr`, `hardware_anchors.carve_hardware_anchors` |
 
 ## What it is in the kernel
@@ -38,12 +38,16 @@ a typedef of [`struct gate_struct`](https://elixir.bootlin.com/linux/v6.12/sourc
 Each 16-byte gate splits the handler address across
 [`offset_low`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc_defs.h#L135),
 [`offset_middle`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc_defs.h#L138)
-and [`offset_high`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc_defs.h#L140),
-and carries a code [`segment`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc_defs.h#L136)
+and [`offset_high`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc_defs.h#L140).
+It also carries a code [`segment`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc_defs.h#L136)
 selector, type and present bits in
 [`struct idt_bits`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc_defs.h#L119),
 and a [`reserved`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc_defs.h#L141)
-dword. The table is page-aligned and exactly one 4 KiB page.
+dword. The table is page-aligned and exactly one 4 KiB page. Up to v3.10, x86_64 declared
+[`idt_table`](https://elixir.bootlin.com/linux/v3.10/source/arch/x86/kernel/head_64.S#L517) in
+`.bss` with only cache-line alignment, so its page alignment depended on where the linker put it.
+From v3.11 the declaration page-aligns it
+([`idt_table`](https://elixir.bootlin.com/linux/v3.11/source/arch/x86/kernel/traps.c#L77)).
 
 The CPU finds the table through `lidt`, which loads a
 [`struct desc_ptr`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc_defs.h#L164):
@@ -60,7 +64,7 @@ which disappears from v5.8. From v5.8 `idt_table` is also `static`; on v5.7 it w
 
 ## How Pakunoda finds it
 
-`HardwareTablesStep` runs after the page-table walker is built, because the alias in the CPU
+`HardwareTablesStep` runs after Pakunoda builds the page-table walker, because the alias in the CPU
 entry area is reachable only by a walk.
 
 1. **Descriptor route.** In the [data window](../../reference/glossary.md#data-window), search
@@ -70,24 +74,27 @@ entry area is reachable only by a walk.
    tables. The page there must pass the gate-table validator. Its physical address must map back,
    under the [image delta](../../reference/glossary.md#image-delta), to a page-aligned address
    inside the kernel image.
-3. **Confirm handlers by name.** When the symbol table names exception entry points, each of
-   vectors 0, 3, 13 and 14 whose names it holds must carry one of their known spellings
-   (`asm_exc_divide_error` or `divide_error`, and so on), and at least two vectors must confirm.
-4. **Keep only the alias.** A descriptor that points straight into the kernel image is a debug or
-   trace copy, or a stale initialiser. Only descriptors whose target lies *outside* the image, the
-   read-only alias, can name `idt_table`, and they must all reach one table.
-5. **Page carve, when needed.** If the descriptor route is silent, the
-   [hardware-anchor](../../reference/glossary.md#hardware-anchor) carve is asked for. It visits
+3. **Confirm handlers by name.** When the symbol table names exception entry points, the route
+   checks vectors 0, 3, 13 and 14. Each of them whose names the table holds must carry one of their
+   known spellings (`asm_exc_divide_error` or `divide_error`, and so on). At least two vectors must
+   confirm.
+4. **Keep only the alias.** A descriptor that points straight into the kernel image can be a debug or
+   trace copy. A kernel that maps no alias also leaves its live `idt_descr` pointing there. Only
+   descriptors whose target lies *outside* the image, the read-only alias, can name `idt_table`, and
+   they must all reach one table.
+5. **Page carve, when needed.** If the descriptor route is silent, the step asks for the
+   [hardware-anchor](../../reference/glossary.md#hardware-anchor) carve. It visits
    every page-aligned frame of the dump and keeps the highest-scoring gate table. It stops at the
    first page that scores 1.0: all 256 gates valid, and a text base that the architecture accepts.
-   A carve result the run already holds is compared even when the descriptor route answered.
+   The step also compares a carve result that the run already holds, even when the descriptor route
+   answered.
 6. **Reconcile.** Two answers must agree. One answer stands alone. The result must also lie in the
-   [kernel-image window](../../reference/glossary.md#kernel-image-window) before it is published.
+   [kernel-image window](../../reference/glossary.md#kernel-image-window) before Pakunoda publishes it.
 
-The gate-table validator is shared by both routes. Every populated gate must carry selector
+Both routes share the gate-table validator. Every populated gate must carry selector
 [`__KERNEL_CS`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/segment.h#L213)
-(`0x10`), one of the attributes `0x8E`, `0x8F`, `0xEE`, `0xEF`, a zero reserved dword, and a
-handler inside kernel text. At least 32 gates must be populated. A single malformed populated
+(`0x10`) and one of the attributes `0x8E`, `0x8F`, `0xEE`, `0xEF`. It must also hold a zero
+reserved dword and a handler inside kernel text. At least 32 gates must be populated. A single malformed populated
 gate rejects the whole page.
 
 ```mermaid
@@ -97,15 +104,14 @@ config:
   themeVariables: {fontSize: 13px}
 ---
 flowchart TD
-    A(scan data window for desc_ptr) --> B(validate target page)
-    B --> C{via the alias?}
-    C -->|yes, one table| D(descriptor answer)
-    C -->|no or ambiguous| E(carve every page)
-    B -->|no survivor| E
-    D --> F{routes agree?}
-    E --> F
-    F -->|agree or lone answer| R[idt_table, if image-resident]
-    F -->|disagree or none| X[refused]
+    A(scan data window for desc_ptr) --> B(validate page, check names)
+    B --> C(keep the one alias table)
+    C --> E(earlier carve, or carve if no answer)
+    E --> F{answers agree?}
+    F -->|agree, or only one| G{in image window?}
+    G -->|yes| R[published]
+    G -->|no| X[refused]
+    F -->|disagree, or none| X
 ```
 
 ## Details
@@ -118,10 +124,11 @@ The descriptor scan and the on-demand carve run only when `idt_table` is still u
 the `hardware` [demand gate](../../reference/glossary.md#demand-gate) is lifted
 ([`_seeks_hardware_tables`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/synthesis.py#L235)).
 Two settings lift it: `PakunodaConfig.verify_data_symbol_recovery` and `--force-recovery hardware`.
-A carve made earlier in the run, for example for KASLR, is used whenever it exists. Constants with a
+The step uses a carve made earlier in the run, for example for
+[KASLR](../../reference/glossary.md#kaslr), whenever it exists. Constants with a
 row in [Thresholds](../../reference/thresholds.md) link to it.
 
-![One 16-byte gate split into offset_low, segment, ist, attr, offset_middle, offset_high and reserved; the handler reassembled from the three offset fields; the four checks on a populated gate; and the 10-byte idt_descr with limit 0x0fff pointing at the read-only alias](../../assets/diagrams/idt-gate-descriptor.svg)
+![The figure splits one 16-byte IDT gate into offset_low, segment, ist, attr, offset_middle, offset_high and reserved. It reassembles the handler from the three offset fields and lists the four checks that every populated gate must pass. Below, the 10-byte idt_descr holds the limit 0x0fff and the address of the read-only alias, which a page walk resolves to the page of idt_table.](../../assets/diagrams/idt-gate-descriptor.svg)
 
 ### Scanning the data window for `idt_descr`
 
@@ -134,7 +141,7 @@ Its size is [`IDT_TABLE_SIZE`](https://elixir.bootlin.com/linux/v6.12/source/arc
 minus one. Pakunoda reads the synthesis [data window](../../reference/glossary.md#data-window) in
 [1 MiB](../../reference/thresholds.md#window-chunk) chunks. Each read runs 9 bytes past its chunk,
 one byte less than the 10-byte descriptor. So a descriptor on a chunk seam is whole in the earlier
-chunk, and it is found once.
+chunk, and the scan finds it once.
 
 **The check**
 ([`_descriptors_in_chunk`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/idt_descr.py#L138)).
@@ -148,7 +155,7 @@ the descriptor pointer"*.
 (256) gates of 16 bytes make 4096 bytes, and the CPU's limit is the size minus one. Packing puts
 `address` right after `size`, with no padding. The stride of 2 is the code's assumption that
 `idt_descr` sits at an even address; packing alone guarantees only byte alignment. At an odd
-address the descriptor route stays silent, and the carve is asked for.
+address the descriptor route stays silent, and the step asks for the carve.
 
 **Pinned by.**
 [`test_odd_address_descriptor_is_not_scanned`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_idt_descr.py#L220),
@@ -160,15 +167,15 @@ and
 
 **What is read.** The 4096 bytes at the descriptor's target, through the page-table walk, as 256
 gates. Each gate is a
-[`struct gate_struct`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc_defs.h#L134):
-[`offset_low`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc_defs.h#L135)
-(bytes 0–1), [`segment`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc_defs.h#L136)
-(2–3), [`struct idt_bits`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc_defs.h#L119)
-(4–5: `ist`, then `type`, `dpl` and the present bit `p` in byte 5),
-[`offset_middle`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc_defs.h#L138)
-(6–7), [`offset_high`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc_defs.h#L140)
-(8–11) and [`reserved`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc_defs.h#L141)
-(12–15). The layout is the same at v3.10, where the type is
+[`struct gate_struct`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc_defs.h#L134).
+Bytes 0–1 hold [`offset_low`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc_defs.h#L135),
+bytes 2–3 [`segment`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc_defs.h#L136)
+and bytes 4–5 [`struct idt_bits`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc_defs.h#L119).
+Byte 4 holds `ist`, and byte 5 holds `type`, `dpl` and the present bit `p`. Bytes 6–7 hold
+[`offset_middle`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc_defs.h#L138),
+bytes 8–11 [`offset_high`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc_defs.h#L140)
+and bytes 12–15 [`reserved`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc_defs.h#L141).
+The layout is the same at v3.10, where the type is
 [`struct gate_struct64`](https://elixir.bootlin.com/linux/v3.10/source/arch/x86/include/asm/desc_defs.h#L51)
 and the last dword is [`zero1`](https://elixir.bootlin.com/linux/v3.10/source/arch/x86/include/asm/desc_defs.h#L57).
 
@@ -177,8 +184,8 @@ and the last dword is [`zero1`](https://elixir.bootlin.com/linux/v3.10/source/ar
 A gate whose byte 5 has bit 7 clear is empty and skipped. A populated gate must have
 `segment == 0x0010`, byte 5 in `{0x8E, 0x8F, 0xEE, 0xEF}` and `reserved == 0`. Its handler is
 `offset_low | offset_middle << 16 | offset_high << 32`, the same sum as the kernel's
-[`gate_offset`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc_defs.h#L148),
-and it must lie in the x86_64 text window
+[`gate_offset`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc_defs.h#L148).
+The handler must lie in the x86_64 text window
 [`0xffffffff80000000`](../../reference/thresholds.md#x86-64-text-window-low) to
 [`0xffffffffc0000000`](../../reference/thresholds.md#x86-64-text-window-high), both ends inclusive.
 One malformed populated gate rejects the page, and at least
@@ -189,19 +196,37 @@ Before it reads the page, the descriptor route needs the target page-aligned and
 After the page validates, its physical address plus the image delta must be a page-aligned image
 address. That address must translate back to the same physical address
 ([`_resolve`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/idt_descr.py#L164)).
-The name check below comes last. Each failure is counted by its reason.
+The name check below comes last. The route counts each failure by its reason.
 
 **Why these values.** [`__KERNEL_CS`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/segment.h#L213)
 is [`GDT_ENTRY_KERNEL_CS`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/segment.h#L170)
-(2) times 8. Byte 5 is `p << 7 | dpl << 5 | type`, with
+(2) times 8. Byte 5 is `p << 7 | dpl << 5 | type`. An x86_64 kernel writes only
 [`GATE_INTERRUPT`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc_defs.h#L91)
-(`0xE`) or [`GATE_TRAP`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc_defs.h#L92)
-(`0xF`) and DPL 0 or 3; `int3` is a DPL 3 gate
-([`asm_exc_int3`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/idt.c#L65)). Long
-mode has no task gates. [`pack_gate`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc.h#L81)
-writes no other combination. The 32-gate floor is a heuristic, not calibrated: a real kernel fills
-all 256 vectors. Too high would miss an IDT with damaged gates; too low would let a page that
-merely opens like a gate table pass.
+(`0xE`) gates, with DPL 0 ([`INTG`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/idt.c#L33))
+or DPL 3 ([`SYSG`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/idt.c#L37)), so a
+live table holds only `0x8E` and `0xEE`. `int3` is a DPL 3 gate
+([`asm_exc_int3`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/idt.c#L65)), and
+v3.10 wrote the same two values
+([`GATE_INTERRUPT`](https://elixir.bootlin.com/linux/v3.10/source/arch/x86/include/asm/desc.h#L375)).
+The validator also accepts the
+[`GATE_TRAP`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/desc_defs.h#L92)
+(`0xF`) values `0x8F` and `0xEF`, which x86_64 never writes into `idt_table`. Long mode has no task
+gates.
+
+The 32-gate floor is a heuristic, not calibrated. A higher floor misses an IDT with damaged gates;
+a lower floor lets a page that only opens like a gate table pass.
+
+A native kernel fills all 256 vectors:
+[`idt_setup_early_handler`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/idt.c#L320)
+fills vectors 0 to 31, and
+[`idt_setup_apic_and_irq_gates`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/idt.c#L284)
+fills the rest. A Xen PV (paravirtualised) guest never calls the second function
+([`xen_init_IRQ`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/xen/irq.c#L58)). From
+v6.9, a kernel that runs FRED (Flexible Return and Event Delivery) does not call it either
+([`X86_FEATURE_FRED`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/irqinit.c#L100)).
+Their tables leave nearly all of vectors 32 to 255 empty. A Xen PV guest calls
+[`idt_setup_early_handler`](https://elixir.bootlin.com/linux/v4.15/source/arch/x86/xen/enlighten_pv.c#L1289)
+only from 4.15; before that, its table falls below the 32-gate floor.
 
 **Worked example** (illustrative values). Gate 14 at byte `14 × 16 = 0xe0` reads
 `10 0a 10 00 00 8e 00 82 ff ff ff ff 00 00 00 00`. Selector `0x0010`, attribute `0x8e` (present,
@@ -218,7 +243,7 @@ the attribute, reserved-dword and non-kernel-handler tests after it, and
 **What is read.** The handler of four vectors in the validated page, and the runtime addresses of
 the recipe names the symbol table holds
 ([`_idt_handler_names`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/hardware.py#L281)).
-Only these exception entry points are looked up, never `idt_table` itself.
+The check looks up only these exception entry points, never `idt_table` itself.
 
 | Vector | Names accepted |
 |---|---|
@@ -232,8 +257,8 @@ Only these exception entry points are looked up, never `idt_table` itself.
 A vector is checkable when the table names at least one of its spellings. Every checkable vector's
 handler must equal one of them (*"handler name mismatch at vector N"*). If one to
 [`_MIN_CONFIRMED_HANDLERS`](../../reference/thresholds.md#idt-descr-confirmed-handlers) − 1
-vectors are checkable, the page is refused (*"too few handlers confirmable by name"*). With no
-checkable vector, as on a `CONFIG_KALLSYMS=n` kernel, the check is skipped.
+vectors are checkable, the check refuses the page (*"too few handlers confirmable by name"*). With
+no checkable vector, as on a `CONFIG_KALLSYMS=n` kernel, the route skips the check.
 
 **Why these vectors.** Their handler names change rarely, and the recipe lists every spelling that
 a release has used. The kernel installs them as
@@ -242,10 +267,12 @@ a release has used. The kernel installs them as
 [`asm_exc_general_protection`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/idt.c#L94)
 and [`asm_exc_page_fault`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/idt.c#L246).
 The bare names are the pre-5.8 spellings, and the `xen_` names are the Xen PV trampolines. Before
-5.8, a KVM guest replaces the #PF gate with
+5.8, a KVM guest whose host offers
+[`KVM_FEATURE_ASYNC_PF`](https://elixir.bootlin.com/linux/v5.7/source/arch/x86/kernel/kvm.c#L635)
+replaces the #PF gate with
 [`async_page_fault`](https://elixir.bootlin.com/linux/v5.7/source/arch/x86/kernel/kvm.c#L597).
-The floor of two is a heuristic, not calibrated. With one, a coincidental name match could confirm
-a wrong table; with more, a kernel that names few handlers is refused.
+The floor of two is a heuristic, not calibrated. A floor of one lets a coincidental name match
+confirm a wrong table; a higher floor refuses a kernel that names few handlers.
 
 **Pinned by.**
 [`test_matching_handler_names_confirm`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_idt_descr.py#L277)
@@ -272,8 +299,20 @@ and points `idt_descr.address` there. On 3.10 to 4.14 the alias was the fixmap s
 byte copies, such as
 [`debug_idt_table`](https://elixir.bootlin.com/linux/v4.14/source/arch/x86/kernel/idt.c#L177) with
 its [`debug_idt_descr`](https://elixir.bootlin.com/linux/v4.14/source/arch/x86/kernel/idt.c#L197),
-pass the fingerprint just as well, but their descriptors are never re-pointed: they point straight
-into the image. So the alias, and only the alias, names the live table.
+pass the gate-table validator just as well. The kernel never re-points their descriptors, so they
+point straight into the image. So the alias, and only the alias, names the live table.
+
+Some kernels map no alias, and there the descriptor route is silent. Kernels before 3.10 have none.
+From 3.10 to v5.7, `trap_init` maps the alias on every kernel
+([`CPU_ENTRY_AREA_RO_IDT`](https://elixir.bootlin.com/linux/v5.7/source/arch/x86/kernel/traps.c#L977)).
+From v5.8 only
+[`idt_setup_apic_and_irq_gates`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/idt.c#L284)
+calls [`idt_map_in_cea`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/idt.c#L308).
+A Xen PV guest never runs it
+([`xen_init_IRQ`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/xen/irq.c#L58)), and from
+v6.9 neither does a kernel that runs FRED
+([`X86_FEATURE_FRED`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/irqinit.c#L100)).
+On those kernels only the carve can answer.
 
 **Pinned by.**
 [`test_debug_decoy_loses_to_alias_descriptor`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_idt_descr.py#L152),
@@ -285,30 +324,30 @@ and
 
 **What is read.** Every page-aligned 4 KiB frame inside the dump's physical ranges
 ([`carve`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/hardware_anchors.py#L359)).
-Only gate 0 (16 bytes) is read first; the full page only when gate 0 passes.
+The carve reads only gate 0 (16 bytes) first, and the full page only when gate 0 passes.
 
 **The check.** Gate 0 must be populated, well-formed and point into the text window
 ([`_prefix_ok`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/hardware_anchors.py#L428)),
-because a real IDT always fills #DE. The page must then pass the fingerprint above. Each passing
-page scores `0.6 + 0.4 × valid_gates / 256`, halved when the architecture rejects the slide the
-lowest handler implies. A page replaces the best only with a strictly higher score, and the sweep
+because a real IDT always fills #DE. The page must then pass the gate-table validator above. Each
+passing page scores `0.6 + 0.4 × valid_gates / 256`, halved when the architecture rejects the
+[slide](../../reference/glossary.md#slide) the lowest handler implies. A page replaces the best only with a strictly higher score, and the sweep
 stops at the first page scoring 1.0.
 
 The step then adds the [image delta](../../reference/glossary.md#image-delta) to the page's
 physical address. The translator must map that address back to the same physical address
 ([`_recover_hardware_anchor_table`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/hardware.py#L90)).
-The code calls this a regime-membership test, not a second reading: it fails only when the address
-is not a kernel-image address. It involves the page walk only where the translator walks
+The code calls this a regime-membership test, not a second reading. It fails when the address is
+not a kernel-image address, or when the translator walks there and the walk maps it elsewhere
 ([comparing translations](../../how-it-works/address-frames.md#comparing-translations)). When the
-round trip fails, the carve is silent with *"the table carved at physical … reads as …"*. The slide
-bound that the carve also reports is never used for this.
+round trip fails, the carve is silent with *"the table carved at physical … reads as …"*. The step
+never uses the slide bound that the carve also reports for this.
 
 **Why.** The carve needs no symbol. On a `CONFIG_KALLSYMS=n` kernel the descriptor route runs too,
 but without the name check. Either answer becomes `idt_table` only inside the synthesis, and the
 no-BTF leg runs no synthesis. The carve runs on demand only when the descriptor route is silent,
 because it sweeps the whole dump. A carve already made earlier in the run (for KASLR) is still
 compared. The score weights are heuristics, not calibrated; they only rank pages that already
-passed the fingerprint.
+passed the gate-table validator.
 
 **Pinned by.**
 [`test_x86_carves_idt_and_recovers_text_base`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_hardware_anchors.py#L129),
@@ -321,10 +360,10 @@ and
 **The check**
 ([`_reconcile_table_routes`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/hardware.py#L190)).
 Both answer and agree: published. Both answer and differ: refused with *"two independent routes
-that disagree publish neither"*. One answers: it stands. Neither: both silences are reported. The
-answer then passes the [residency gate](../../reference/glossary.md#residency-gate)
+that disagree publish neither"*. One answers: it stands. Neither: the step reports both silences.
+The answer then passes the [residency gate](../../reference/glossary.md#residency-gate)
 ([`adopt_static_global`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/sources.py#L187))
-and is de-shifted.
+and is [de-shifted](../../reference/glossary.md#de-shift).
 
 **Pinned by.**
 [`TestRecoverHardwareTable`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_data_symbols_carved_symbols.py#L830)
@@ -336,15 +375,16 @@ and
 The descriptor route and the carve are independent. One follows the kernel's own `lidt` operand,
 the other judges every page by gate geometry. The byte copies of the table pass the geometry check
 just as well, so the geometry alone cannot tell them apart. What separates them is the alias: the
-kernel re-points only `idt_descr` at the read-only CPU entry area mapping, while every copy's
-descriptor points straight at its own table inside the image. When the two routes both answer and
+kernel re-points only `idt_descr` at the read-only alias. Every copy's descriptor points straight
+at its own table inside the image. When the two routes both answer and
 disagree, one of them landed on a copy, and Pakunoda publishes neither.
 
-Neither route needs corroboration, by design. Either route can be silent on a given dump. The
-descriptor route needs a data window and a walker, and the carve can find no page. So a lone answer
-stands, and two answers must agree. What the carve result does pass is a round trip: the page's physical address
-plus the image delta must translate back to the same physical address. That stops a physical
-offset reaching the profile as a virtual address.
+Neither route needs [corroboration](../../reference/glossary.md#corroboration), by design,
+because either route can be silent on a given dump. The descriptor route needs a data window, a
+walker and an alias, and the carve can find no page. So a lone answer stands, and two answers must
+agree. The carve result does pass a round trip. The page's physical address plus the image delta
+must translate back to the same physical address. That stops a physical offset reaching the profile
+as a virtual address.
 
 ### When it declines
 
@@ -367,7 +407,7 @@ offset reaching the profile as a virtual address.
   […]"*. When the architecture cannot place the image, the reason is *"… the architecture declines
   to place the kernel image at this address width …"*.
 
-Each is filed as *"'idt_table' was not recovered from hardware geometry: … -- …"*. See
+The step files each one as *"'idt_table' was not recovered from hardware geometry: … -- …"*. See
 [regimes](../../how-it-works/regimes.md) and [page tables](../../how-it-works/page-tables.md) for
 the walker, and the [symbol index](index.md) for the other recovered names.
 

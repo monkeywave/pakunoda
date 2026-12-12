@@ -26,9 +26,9 @@ walk. Volatility 3's `LinuxStacker` takes its address, and `linux.pslist`, `linu
 | | |
 |---|---|
 | Kernel object | `struct task_struct init_task` defined in [`init_task`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L65) |
-| Used when | kallsyms does not name it: a `CONFIG_KALLSYMS_ALL=n` table holds only text symbols and `__start_`/`__stop_` section markers, and a `CONFIG_KALLSYMS=n` kernel has no table |
+| Used when | kallsyms does not name it: a `CONFIG_KALLSYMS_ALL=n` table holds only text symbols and, from v6.10, `__start_`/`__stop_` section markers, and a `CONFIG_KALLSYMS=n` kernel has no table |
 | Architectures | x86_64, aarch64 and x86_32; every route reads words at the architecture's pointer width, and the self-reference tests run on x86_64, x86_32 and 32-bit MIPS |
-| Kernel versions | every release; the idle `comm` reads `swapper/0` once booted and bare `swapper` on old kernels such as 2.6.26 |
+| Kernel versions | every release. Once booted, an SMP kernel from v3.2 names the idle task `swapper/0`. A `CONFIG_SMP=n` build and an older kernel such as 2.6.26 keep bare `swapper` |
 | Pakunoda function | `init_task.synthesize_init_task_va`, `init_task.find_init_task_blind` |
 
 ## What it is in the kernel
@@ -41,13 +41,18 @@ initialiser leaves three marks that Pakunoda reads:
 
 - [`comm`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L123) is
   [`INIT_TASK_COMM`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/init_task.h#L38),
-  `"swapper"`. A booted kernel renames it to `swapper/0`.
+  `"swapper"`. Only an SMP kernel from v3.2 renames it to `swapper/0` at boot
+  ([`CONFIG_SMP`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/core.c#L7741);
+  [`CONFIG_SMP`](https://elixir.bootlin.com/linux/v3.2/source/kernel/sched.c#L6116) at v3.2).
 - Several list heads point at themselves, such as
   [`ptraced`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L114) and
-  [`ptrace_entry`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L115). Older
-  kernels also have
-  [`thread_group`](https://elixir.bootlin.com/linux/v6.1/source/init/init_task.c#L135). PID 0 is
-  single-threaded and never traced, so these stay empty.
+  [`ptrace_entry`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L115). Before
+  v2.6.27 the initialiser sets
+  [`ptrace_children`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/init_task.h#L143)
+  and [`ptrace_list`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/init_task.h#L144)
+  instead. From v2.6.35 to v6.6 it also points
+  [`thread_group`](https://elixir.bootlin.com/linux/v6.1/source/init/init_task.c#L135) at itself.
+  PID 0 is single-threaded and never traced, so these stay empty.
 - [`real_parent`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L116),
   [`parent`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L117) and
   [`group_leader`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L120) all point
@@ -63,30 +68,35 @@ The [init_task explainer](../../how-it-works/init-task.md) covers the struct in 
 
 ## How Pakunoda finds it
 
-When the symbol table already names `init_task`, from kallsyms or an earlier carve, that address
+When the symbol table already names `init_task`, from
+[kallsyms](../../reference/glossary.md#kallsyms) or an earlier carve, that address
 wins. The synthesis still computes its own anchor when another recovery needs it, or when a
 forced or verifying run asks for it. It records the anchor in the run metadata. Otherwise
 `synthesize_init_task_va` derives it from memory, and `absorb_init_task_anchor` writes the
-result into the symbol table. The pipeline runs this synthesis on the BTF path only. The chart
+result into the symbol table. The pipeline runs this synthesis on the
+[BTF](../../reference/glossary.md#btf) path only. The chart
 is the overview; [Details](#details) gives every check and number, and the
 [init_task explainer](../../how-it-works/init-task.md#details) covers the shared machinery.
 
-1. **Find `comm` hits.** Physical memory is scanned for `swapper/0\0` and `swapper\0\0`, at
-   most 256 hits per spelling, `swapper/0` first.
-2. **Validate each hit and vote the image delta.** `validate_init_task_at` needs a zero 32-bit
+1. **Find `comm` hits.** The synthesis scans physical memory for `swapper/0\0` and
+   `swapper\0\0`, at most 256 hits per spelling, `swapper/0` first.
+2. **Validate each hit and vote the [image delta](../../reference/glossary.md#image-delta).** `validate_init_task_at` needs a zero 32-bit
    word (a proxy for `pid`) followed by a pointer-aligned pair of kernel virtual addresses in the
    bytes before `comm`. Every self-pointing list head near the hit then votes for `VA − PA`. The
    most common delta wins only with at least two votes, and only when it is a whole number of
    pages.
 3. **Place the base.** With the `comm` offset from BTF, the base is `comm_phys − offset`,
-   accepted only when it is 64-byte aligned. Without it, the self-pointer vote runs first: every
-   pointer-aligned address 64 to 4096 bytes below a hit is scored by the words that hold its
-   virtual address, and a base must lead on both counts. Weaker, never-verified strategies
-   follow when neither decides, and also when the `comm` base of one hit fails.
-4. **Check the `_stext` bound.** The de-shifted address must be a kernel virtual address at
-   most 128 MiB past `_stext` (or `_text`, or the x86_64 IDT text base). 128 MiB is 2.5 times
-   the largest `init_task − _stext` gap in the ground-truth profiles, 51.2 MiB.
-5. **Publish.** The chosen base is published, de-shifted to the
+   accepted only when it is 64-byte aligned. Without it, the
+   [self-pointer](../../reference/glossary.md#self-pointer) vote runs first. The vote scores
+   every pointer-aligned address 64 to 4096 bytes below a hit by the words that hold its virtual
+   address. A base must lead both on the words inside the struct and on those outside it.
+   Weaker, never-verified strategies follow when neither decides, and also when the `comm` base
+   of one hit fails.
+4. **Check the `_stext` bound.** The [de-shifted](../../reference/glossary.md#de-shift) address
+   must be a kernel virtual address at most 128 MiB past `_stext` (or `_text`, or the x86_64 IDT
+   [hardware anchor](../../reference/glossary.md#hardware-anchor)). 128 MiB is 2.5 times the
+   largest `init_task − _stext` gap in the ground-truth profiles, 51.2 MiB.
+5. **Publish.** Pakunoda publishes the chosen base, de-shifted to the
    [link frame](../../reference/glossary.md#link-frame), only where the symbol table left
    `init_task` unnamed.
 
@@ -112,18 +122,20 @@ flowchart TD
 The result is an `InitTaskResult` that carries `source` (`btf_comm`, `self_reference`,
 `heuristic` and others) and `verified`.
 
-On a kernel without BTF, such as the 32-bit x86 kernels Pakunoda has been run on, the pipeline
-does not run this synthesis. There the donor leg (`donor_data_symbols.py`) can supply
+On a kernel without BTF, such as an [x86_32](../../reference/glossary.md#x86-32) kernel built
+without `CONFIG_DEBUG_INFO_BTF`, the pipeline does not run this synthesis. There the
+[donor](../../reference/glossary.md#donor) leg (`donor_data_symbols.py`) can supply
 `init_task`. It adopts the donor profile's link address when the first nine bytes of `comm`
 there, cut at the first NUL, read `swapper/0` or `swapper`.
 
 ## Details
 
 The five steps below follow the chart. Each says what is read, the exact check, where every
-number comes from, and which test pins it. The shared steps (the validator's windows, the
-delta vote, the self-pointer scoring) are explained once in the
-[init_task explainer](../../how-it-works/init-task.md#details); this section adds what decides
-the published symbol. Constants link to their rows in [Thresholds](../../reference/thresholds.md).
+number comes from, and which test pins it. The
+[init_task explainer](../../how-it-works/init-task.md#details) explains the shared steps once:
+the validator's windows, the delta vote and the self-pointer scoring. This section adds what
+decides the published symbol. Constants link to their rows in
+[Thresholds](../../reference/thresholds.md).
 
 ### The comm hits
 
@@ -138,8 +150,9 @@ one more NUL to the bare needle, `"swapper\0\0"`
 ([`SWAPPER_COMM_HIT_PATTERNS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1524)). The pipeline scans once per
 pattern, `swapper/0` first, and keeps at most
 [256 hits of each](../../reference/thresholds.md#swapper-comm-pattern-hits)
-([`_swapper_comm_hit_groups`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1569)). Hits are tried in that order,
-so a running kernel's `swapper/0` is always tried before any bare `swapper`.
+([`_swapper_comm_hit_groups`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1569)). The pipeline tries
+the hits in that order. On an SMP kernel from v3.2, the live `swapper/0` therefore comes before any
+bare `swapper`.
 
 **Why these values.** The static initialiser sets
 [`comm`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L123) to
@@ -148,12 +161,16 @@ so a running kernel's `swapper/0` is always tried before any bare `swapper`.
 calls [`init_idle`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/core.c#L8549) on
 the boot task, which renames it with
 [`sprintf`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/core.c#L7742)
-`"%s/%d"`, so a running modern kernel reads `swapper/0`. Old kernels such as 2.6.26 keep the
-bare name, and so does a kernel image that never booted. The NUL in each needle keeps bare
+`"%s/%d"`. The rename sits inside
+[`CONFIG_SMP`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/core.c#L7741) and
+first appears in v3.2 ([`CONFIG_SMP`](https://elixir.bootlin.com/linux/v3.2/source/kernel/sched.c#L6116)),
+so a running SMP kernel from v3.2 reads `swapper/0`. A `CONFIG_SMP=n` build, an older kernel such
+as 2.6.26 and a kernel image that never booted keep the bare name. The NUL in each needle keeps bare
 `swapper` from matching `swapper/0`, `swapper/1` or `swapper_pg_dir`
-([comm pinning](../../reference/glossary.md#comm-pinning)). The cap of 256 is a heuristic bound,
-not calibrated. Too small, and the live `comm` could sit behind page-cache and log copies of the
-string. Too large, and more decoys are validated.
+([comm pinning](../../reference/glossary.md#comm-pinning)).
+
+The cap of 256 is a heuristic bound, not calibrated. Too small, and the live `comm` can sit behind
+page-cache and log copies of the string. Too large, and the validator checks more decoys.
 
 **Pinned by.** [`TestSwapperCommHitPatterns`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_init_task_shared_predicates.py#L62)
 pins the two patterns and their order. No test pins the pipeline's 256-hit cap or its visiting
@@ -205,8 +222,8 @@ strategies like this:
    delta ([`_synthesize_by_self_reference`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1935)). Per hit, the
    base must be the unique leader on self-pointers (at least
    [3](../../reference/thresholds.md#self-base-min-self-pointers)) and on outside references (at
-   least [1](../../reference/thresholds.md#self-base-min-external-refs)) and pass the `_stext`
-   bound. Among hits that each pass, the copy with the unique most outside references wins
+   least [1](../../reference/thresholds.md#self-base-min-external-refs)). It must also pass the
+   `_stext` bound. Among hits that each pass, the copy with the unique most outside references wins
    ([`_pick_among_copies`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L1924)). Source `self_reference`,
    `verified`.
 3. **Neither decided.** Each remaining hit, in order, tries a vote over BTF's self-referential
@@ -224,28 +241,45 @@ a verified `btf_comm` base from a later hit.
 but the pipeline's synthesis stage passes none
 ([`_sweep_for_init_task`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/synthesis_stage.py#L95)).
 
-**Why these values.** `init_task` is declared
+**Why these values.** From v5.9, `init_task` is declared
 [`init_task`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L65)
-`__aligned(L1_CACHE_BYTES)`, and the initialiser points
+`__aligned(L1_CACHE_BYTES)`. The initialiser points
 [`real_parent`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L116),
 [`parent`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L117) and
 [`group_leader`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L120) at itself:
-three [self-pointers](../../reference/glossary.md#self-pointer). `L1_CACHE_BYTES` is 64 on
-x86_64 and most arm64 builds. An x86_32 build with a 32-byte cache line can place `init_task` off
-the 64-byte grid. The `comm` anchor, the field vote and the heuristic all apply the same 64-byte
-test, so each of them then rejects the right base. The derivations of 64, 3 and 1
-are in [Base from a known comm offset](../../how-it-works/init-task.md#base-from-a-known-comm-offset)
-and [Base from self-pointers](../../how-it-works/init-task.md#base-from-self-pointers). The cap of
-8 hits is a heuristic bound, not calibrated: too small and the running copy can sit behind it,
-too large and more copies are scored. The heuristic's lower bound of 200 bytes is likewise
-uncalibrated.
+three [self-pointers](../../reference/glossary.md#self-pointer). `L1_CACHE_BYTES` is 64 or 128
+on every x86_64 and arm64 build, and both are multiples of 64. On x86 the CPU type sets it
+([`X86_L1_CACHE_SHIFT`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/Kconfig.cpu#L318)),
+and arm64 used 128 from v4.4 to v4.17
+([`L1_CACHE_SHIFT`](https://elixir.bootlin.com/linux/v4.17/source/arch/arm64/include/asm/cache.h#L36)).
 
-![Physical words around a swapper/0 hit: three candidate bases, the true one named by real_parent, parent and group_leader inside the struct and by one word outside it](../../assets/diagrams/init-task-self-base.svg)
+`task_struct` itself also keeps `init_task` on the 64-byte grid on every x86_64, x86_32 and arm64
+kernel with BTF, which first appears in v4.18. On x86 from v4.2 it embeds the FPU state
+([`struct fpu`](https://elixir.bootlin.com/linux/v4.2/source/arch/x86/include/asm/processor.h#L420)),
+whose [`xregs_state`](https://elixir.bootlin.com/linux/v4.2/source/arch/x86/include/asm/fpu/types.h#L174-L178)
+is 64-byte aligned. On an SMP build from v4.17 it embeds
+[`struct sched_avg`](https://elixir.bootlin.com/linux/v4.17/source/include/linux/sched.h#L397-L407),
+which is cache-line aligned, and every arm64 build from v4.18 is
+[`SMP`](https://elixir.bootlin.com/linux/v4.18/source/arch/arm64/Kconfig#L243). An x86_32 build
+for an older CPU type can have a 16- or 32-byte line, but the FPU state still keeps `init_task` on
+the grid. From v6.16 the FPU state leaves `task_struct`, and `task_struct` is then
+[64-byte aligned](https://elixir.bootlin.com/linux/v6.16/source/include/linux/sched.h#L1661) itself.
+
+The `comm` anchor, the field vote and the heuristic all apply the same 64-byte test, so none of
+them accepts an off-grid base. The derivations of 64, 3 and 1
+are in [Base from a known comm offset](../../how-it-works/init-task.md#base-from-a-known-comm-offset)
+and [Base from self-pointers](../../how-it-works/init-task.md#base-from-self-pointers).
+
+The cap of 8 hits is a heuristic bound, not calibrated. Too small, and the running copy can sit
+behind it. Too large, and the route scores more copies. The heuristic's lower bound of 200 bytes
+is likewise uncalibrated.
+
+![Physical words around a swapper/0 hit, with three candidate bases. Inside the struct, real_parent, parent and group_leader name the true base, and one word outside it does too](../../assets/diagrams/init-task-self-base.svg)
 
 **Worked example** (illustrative values). BTF puts `comm` at `+0xbc0`. A `swapper/0` hit sits at
 physical `0x11a0cd00`, so the base is `0x11a0c140`, which is 64-byte aligned. The voted delta is
-`0xffffffff71000000`, so the runtime address is `0xffffffff82a0c140`; with a slide of
-`0x1600000` it de-shifts to `0xffffffff8140c140`.
+`0xffffffff71000000`, so the runtime address is `0xffffffff82a0c140`; with a
+[slide](../../reference/glossary.md#slide) of `0x1600000` it de-shifts to `0xffffffff8140c140`.
 
 **Pinned by.** [`TestSynthesizeProvenance`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_init_task_self_reference.py#L398)
 (`test_btf_comm_offset_is_verified_and_skips_self_reference`),
@@ -269,14 +303,15 @@ The other routes reject a candidate past the bound without a log line.
 **Why this value.** [`MAX_STEXT_TO_INIT_TASK`](../../reference/thresholds.md#stext-to-init-task)
 is 128 MiB. `init_task` lives in `.data`, which the linker places after `.text`, so the gap is
 never negative. The bound is 2.5 times the largest `init_task − _stext` gap across the
-ground-truth profiles: 51.2 MiB (53,648,000 bytes, arm64 6.8.0-106-generic) across 32 kernels;
-x86_64 peaks at 38.1 MiB (39,915,392 bytes). Both figures are `stext_to_init_task` in
-`docs/_tools/measurements.json`. It is a margin over link-time profiles, not a
-distance observed in memory images. A smaller bound would reject a real `init_task` on a large
-build. A larger one would admit a candidate de-shifted against a second, never-booted copy of
-the image.
+ground-truth profiles of 32 kernels: 51.2 MiB (53,648,000 bytes, arm64 6.8.0-106-generic).
+On x86_64 the largest gap is 38.1 MiB (39,915,392 bytes). Both figures are `stext_to_init_task` in
+`docs/_tools/measurements.json`.
 
-![A link-frame address line from _stext: the 128 MiB accepted window, the measured maxima at 38.1 and 51.2 MiB, and rejected candidates before _stext and beyond the bound](../../assets/diagrams/init-task-stext-bound.svg)
+The bound is a margin over link-time profiles, not a distance observed in memory images. A
+smaller bound can reject a real `init_task` on a large build. A larger one can admit a candidate
+derived against a different copy of the kernel image.
+
+![A link-frame address line from _stext, with the 128 MiB accepted window and the measured maxima at 38.1 and 51.2 MiB. Rejected candidates lie before _stext and beyond the bound](../../assets/diagrams/init-task-stext-bound.svg)
 
 **Pinned by.** [`TestPlausibilityGuard`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_validate_init_task.py#L1130),
 [`TestImplausibilityReason`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_validate_init_task.py#L1188) and
@@ -303,9 +338,9 @@ the address only when the result equals `swapper/0` or `swapper`
 self-referential witnesses agreed on one slide. A longer name that starts with `swapper/0` also
 passes, because the read stops after nine bytes.
 
-**Why.** Volatility's `LinuxStacker` reads ISF symbols in the
-[link frame](../../reference/glossary.md#link-frame) and adds its own measured shift, so a
-runtime address would be shifted twice ([de-shift](../../reference/glossary.md#de-shift)).
+**Why.** Volatility's `LinuxStacker` reads [ISF](../../reference/glossary.md#isf) symbols in the
+[link frame](../../reference/glossary.md#link-frame) and adds its own measured shift. A runtime
+address in the ISF therefore gets the shift twice ([de-shift](../../reference/glossary.md#de-shift)).
 
 ![init_task's pointer chains: active_mm to init_mm to swapper_pg_dir, and tasks to PID 1 and kthreadd](../../assets/diagrams/init-task-chain.svg)
 
@@ -316,25 +351,43 @@ runtime address would be shifted twice ([de-shift](../../reference/glossary.md#d
 
 ## Why the answer is unique
 
-The secondary CPUs' idle tasks are the closest relatives. They are created by
-[`fork_idle`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2694), so they live in
-the slab, and `init_idle` names them `swapper/1`, `swapper/2` and so on. The NUL in each needle
-keeps them out of the scan: `swapper/1\0` matches neither `swapper/0\0` nor `swapper\0\0`. The
-donor check compares the NUL-cut name with whole names, so `swapper/1` fails there too.
+The secondary CPUs' idle tasks are the closest relatives.
+[`fork_idle`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2694) creates them, so
+they live in the slab. On an SMP kernel from v3.2, `init_idle` names them `swapper/1`, `swapper/2`
+and so on. The NUL in each needle keeps them out of the scan: `swapper/1\0` matches neither
+`swapper/0\0` nor `swapper\0\0`. The donor check compares the NUL-cut name with whole names, so
+`swapper/1` fails there too.
+
+Before v3.2, [`init_idle`](https://elixir.bootlin.com/linux/v3.1/source/kernel/sched.c#L5915)
+does not rename them. Each keeps the `comm` that
+[`fork_idle`](https://elixir.bootlin.com/linux/v3.1/source/kernel/fork.c#L1450) copied from its
+caller, which can be bare `swapper`. Then the needles cannot keep them out by name. Their PID is
+0 too ([`init_struct_pid`](https://elixir.bootlin.com/linux/v3.1/source/kernel/fork.c#L1456)), so
+`find_init_task_blind` validates them like `init_task` and chooses by the rules in
+[When it declines](#when-it-declines).
 
 A byte copy of the live struct is just as self-consistent as the original, because its list heads
 still hold the live virtual addresses. A copy at a different in-page offset votes a delta that is
 not a page multiple, and the vote rejects it. A whole-page copy votes a page multiple and passes
-this test. A never-booted kernel image is a genuine copy with its own consistent delta. Its `comm`
-still reads bare `swapper`, so its hits are tried after every `swapper/0` hit. The self-reference
-route counts outside references only within
-[4 MiB](../../reference/thresholds.md#self-base-external-span) of each hit. No word there points
-at the never-booted copy, so the outside-reference count separates it: *"A copy of the kernel
-nobody points at is a never-booted image, not the running one."*
+this test.
 
-In the self-reference route a base is trusted only when it is the unique leader on both counts,
-with at least three self-pointers (`SELF_BASE_MIN_SELF_POINTERS`) and at least one external
-reference (`SELF_BASE_MIN_EXTERNAL_REFS`). The three pointers are `real_parent`, `parent` and
+A never-booted kernel image is a genuine copy with its own consistent delta. Its `comm` reads bare
+`swapper`. On an SMP kernel from v3.2 the live copy reads `swapper/0`, so the never-booted copy's
+hits are tried after every `swapper/0` hit. On a `CONFIG_SMP=n` build or an older kernel both
+copies read bare `swapper`, and the hit order does not separate them.
+
+The self-reference route counts outside references only within
+[4 MiB](../../reference/thresholds.md#self-base-external-span) of each hit. It assumes that no
+word there points at the never-booted copy, so the outside-reference count separates it. The code
+states the rule as *"A copy of the kernel nobody points at is a never-booted image, not the running
+one."* The `btf_comm` route counts no outside references and takes the first hit whose base
+passes. There, only the [`_stext` bound](#the-_stext-bound) can reject a never-booted copy
+([`MAX_STEXT_TO_INIT_TASK`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/init_task.py#L46-L56)).
+A copy whose de-shifted address passes the bound wins when its hit comes first.
+
+The self-reference route trusts a base only when it is the unique leader on both counts. It needs
+at least three self-pointers (`SELF_BASE_MIN_SELF_POINTERS`) and at least one outside reference
+(`SELF_BASE_MIN_EXTERNAL_REFS`). The three pointers are `real_parent`, `parent` and
 `group_leader`.
 
 ### When it declines
@@ -343,16 +396,18 @@ reference (`SELF_BASE_MIN_EXTERNAL_REFS`). The three pointers are `real_parent`,
   no base passes the plausibility bound. When the table lacks `init_task`, the run then warns
   *"init_task absent from kallsyms and VA synthesis failed. Vol3 will lack process listing."*
 - On the `comm`-anchored route, a log line gives the reason for a candidate outside the bound and
-  names the oracle, for example
+  names the oracle. An example is
   *"it follows _stext (…) by … MiB, beyond the 128 MiB bound (2.5 times the largest gap in the
   ground-truth profiles)"*. The bound is 2.5 times the largest measured `init_task − _stext`
   gap, 51.2 MiB.
-- Several self-reference copies tie on external references: that route returns no answer and the
+- Several self-reference copies tie on outside references: that route returns no answer and the
   per-hit sweep continues with the weaker, never-verified strategies.
-- `find_init_task_blind` never declines between validated candidates. Without an anchor it picks
-  the lowest physical address and logs a warning. When the caller passes a run result, it also
-  files *"Multiple init_task candidates detected (…); no kallsyms anchor available; selected
-  lowest-physical candidate …"* once as a run warning.
+- `find_init_task_blind` never declines between validated candidates. With an anchor, a single
+  candidate inside the anchor's `task_struct` window wins. Otherwise it picks the lowest physical
+  address, among the in-window candidates when there are several. It logs a warning and, given a
+  run result, also files a run warning. Without an anchor it files that run warning only once per
+  result: *"Multiple init_task candidates detected (…); no kallsyms anchor available; selected
+  lowest-physical candidate …"*.
 
 See [regimes](../../how-it-works/regimes.md) for when each route runs, and the
 [symbol index](index.md) for the other recovered names.

@@ -23,7 +23,7 @@ tests:
 | | |
 |---|---|
 | Kernel object | `static char *log_buf` and `static u32 log_buf_len`, defined in [`log_buf`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L528) and [`log_buf_len`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L529) |
-| Used when | kallsyms holds only text symbols and `__start_`/`__stop_` section markers (`KALLSYMS_ALL=n`). Both are static and never exported, and neither are their getters, so under `KALLSYMS=n` there is nothing to decode. |
+| Used when | kallsyms holds only text symbols and, from v6.10, the `__start_`/`__stop_` section markers (`KALLSYMS_ALL=n`). Both are static and never exported, and neither are their getters, so under `KALLSYMS=n` there is nothing to decode. The step runs in the symbol synthesis, so it needs BTF, or the research table under `--research`. |
 | Architectures | x86_64 and aarch64, the two architectures with an instruction decoder. Elsewhere the getters cannot be decoded and both names decline. |
 | Kernel versions | Both objects exist on every release. The getters exist from v3.17 ([`log_buf_addr_get`](https://elixir.bootlin.com/linux/v3.17/source/kernel/printk/printk.c#L276)), so before v3.17 the step has no code to decode. |
 | Pakunoda function | `code_anchored.recover_log_buf`, run by `symbol_synthesis.log_buf.LogBufStep` |
@@ -36,28 +36,34 @@ The printk code keeps a static text buffer,
 [`log_buf`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L528) starts out
 pointing at it and
 [`log_buf_len`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L529) holds
-its size. When the `log_buf_len=` boot parameter asks for more,
+its size. When the `log_buf_len=` boot parameter or a large number of possible CPUs
+([`log_buf_add_cpu`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L1097))
+asks for more,
 [`setup_log_buf`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L1159)
 allocates a larger buffer and rewrites both globals. The requested size first goes through
 [`log_buf_len_update`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L1065),
-which rounds it up with
-[`roundup_pow_of_two`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L1073)
-and caps it at
-[`LOG_BUF_LEN_MAX`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L526).
+which caps it at
+[`LOG_BUF_LEN_MAX`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L526)
+and rounds it up with
+[`roundup_pow_of_two`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L1073).
 
 Since 5.10 the buffer is the text half of the lockless printk ringbuffer. The static ringbuffer
 [`printk_rb_static`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L541)
 is built over `&__log_buf[0]`, and the record descriptors live in the ringbuffer, which
 [`prb`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L546) points at.
-So at v6.12 `log_buf` holds only message text: it is the
+So at v6.12 `log_buf` holds no record headers: it is the
 [`data`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk_ringbuffer.h#L69) of
 the ringbuffer's
 [`text_data_ring`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk_ringbuffer.h#L92).
-Before 5.10, [`log_buf`](https://elixir.bootlin.com/linux/v5.9/source/kernel/printk/printk.c#L460)
+Each block in that ring is a descriptor id followed by the message text
+([`prb_data_block`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk_ringbuffer.c#L350)).
+From 3.5 to 5.9, [`log_buf`](https://elixir.bootlin.com/linux/v5.9/source/kernel/printk/printk.c#L460)
 held whole records, each a
 [`struct printk_log`](https://elixir.bootlin.com/linux/v5.9/source/kernel/printk/printk.c#L368)
-header followed by its text and its dictionary. Pakunoda recovers only the two addresses, so the change in what the
-buffer holds does not affect this recovery.
+header followed by its text and its dictionary. Before 3.11 the header was
+[`struct log`](https://elixir.bootlin.com/linux/v3.10/source/kernel/printk.c#L203).
+Pakunoda recovers only the two addresses, so the change in what the buffer holds does not affect
+this recovery.
 
 Two tiny functions return the globals:
 [`log_buf_addr_get`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L586)
@@ -69,14 +75,14 @@ returns `log_buf_len`. Both are text symbols, so `KALLSYMS_ALL=n` keeps their na
 
 !!! note "What decoding a function means here"
     Pakunoda reads a function's machine code out of the image and walks it one instruction at a
-    time. It does not run the code. For each instruction it records the data address the
-    instruction touches and how: a load, a store, or an address that is only built (x86 `lea`,
-    arm64 `adrp`+`add`). The decoders are
+    time. It does not run the code. For each instruction it records the data address that the
+    instruction touches, and the kind of access. The kind is a load, a store, or an address that is
+    only built (x86 `lea` or `mov r64, imm32`, arm64 `adrp`+`add`). The decoders are
     [`arch/decode_x86_64.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/decode_x86_64.py)
     and
     [`arch/decode_aarch64.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/decode_aarch64.py).
     A decode that does not reach the function's end reports itself incomplete, and an incomplete
-    decode nominates nothing.
+    decode [nominates](../../reference/glossary.md#nomination) nothing.
 
 1. `LogBufStep` needs a symbol table that names the getters. With no table at all, both names
    are refused at once.
@@ -110,7 +116,7 @@ flowchart TD
 
 The four steps below follow the chart, and each runs once per name: `log_buf` from
 `log_buf_addr_get`, `log_buf_len` from `log_buf_len_get`. The decode itself is the shared
-code-anchored step that [`modules`](modules.md#details) describes (a function body read by
+[code-anchored](../../reference/glossary.md#code-anchored) step that [`modules`](modules.md#details) describes (a function body read by
 name, decoded, and its data references offered as
 [nominations](../../reference/glossary.md#nomination)). What follows is what is specific to
 the two printk names. Constants link to their rows in [Thresholds](../../reference/thresholds.md).
@@ -119,11 +125,13 @@ the two printk names. Constants link to their rows in [Thresholds](../../referen
 
 **What is read.** The first
 [`_FUNCTION_READ_LIMIT`](../../reference/thresholds.md#function-read-limit) bytes (512) at the
-getter's runtime address, which is the symbol table's link-frame address moved by the slide
+getter's runtime address, which is the symbol table's
+[link-frame](../../reference/glossary.md#link-frame) address moved by the
+[slide](../../reference/glossary.md#slide)
 ([`_function_reader`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/code_reads.py#L31)). The getters are
 [`log_buf_addr_get`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L586)
 and [`log_buf_len_get`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L592).
-Each is one `return` of one global, so the compiled body is a load and a return.
+Each is one `return` of one global, so the compiled body holds one load before its return.
 
 **The check.** [`_recover_log_buf_step`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/log_buf.py#L29) refuses both
 names with `LOG_BUF_NO_SYMBOLS_WARNING` when the run has no symbol table at all. When a table
@@ -147,10 +155,10 @@ itself incomplete. Too large a read only costs bytes, because the decode stops a
 (`ArchDefinition.decode_data_references`). Only x86_64 and aarch64 have one.
 
 **The check.** [`_nominate_from`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/code_anchored.py#L225) asks the decoder for the
-body. A decode that did not reach the body's end is refused as
-*"incomplete decode (<stop reason>)"*, because the next step counts loads, and a count over a
-body that was not seen to its end cannot be trusted. On an architecture without a decoder every
-body is incomplete, so both names are refused there.
+body. It refuses a decode that did not reach the body's end as
+*"incomplete decode (<stop reason>)"*. The next step counts loads, and a count over part of a
+body is not reliable. On an architecture without a decoder every body is incomplete, so the step
+refuses both names there.
 
 **Why this value.** No threshold is involved. The rule is all or nothing.
 
@@ -176,7 +184,9 @@ all reduce to the same LOAD reference.
 `char *` and [`log_buf_len`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L529)
 is a `u32`. Both declarations are the same before 5.10
 ([`log_buf`](https://elixir.bootlin.com/linux/v5.9/source/kernel/printk/printk.c#L460),
-[`log_buf_len`](https://elixir.bootlin.com/linux/v5.9/source/kernel/printk/printk.c#L461)).
+[`log_buf_len`](https://elixir.bootlin.com/linux/v5.9/source/kernel/printk/printk.c#L461)), back
+to v3.17 ([`log_buf`](https://elixir.bootlin.com/linux/v3.17/source/kernel/printk/printk.c#L272),
+[`log_buf_len`](https://elixir.bootlin.com/linux/v3.17/source/kernel/printk/printk.c#L273)).
 The width filter also keeps the two recipes apart: the 4-byte load of `log_buf_len` can never be
 taken for `log_buf`.
 
@@ -207,21 +217,22 @@ records, so the change of buffer format in 5.10 (described above) does not enter
 [`_LOG_BUF_LEN_MIN`](../../reference/thresholds.md#log-buf-len-min) ≤ value ≤
 [`_LOG_BUF_LEN_MAX`](../../reference/thresholds.md#log-buf-len-max), that is 4 KiB to 2 GiB.
 A failure refuses the name with *"0x… does not hold a kernel pointer"* or *"0x… does not hold a
-power-of-two length in [4 KiB, 2 GiB]"*. The two names are decided independently: one can be
-published while the other is refused, and the code does not compare the pointer with the length.
+power-of-two length in [4 KiB, 2 GiB]"*. The step decides the two names independently: it can
+publish one and refuse the other, and it never compares the pointer with the length.
 
 **Why these values.** Both bounds are kernel facts. The static buffer is
 [`__LOG_BUF_LEN`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L525),
 `1 << CONFIG_LOG_BUF_SHIFT`, and
 [`LOG_BUF_SHIFT`](https://elixir.bootlin.com/linux/v6.12/source/init/Kconfig#L737) has
 [`range 12 25`](https://elixir.bootlin.com/linux/v6.12/source/init/Kconfig#L739), so the smallest
-buffer is 4 KiB. A `log_buf_len=` boot parameter is rounded up by
-[`roundup_pow_of_two`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L1073)
-and capped at [`LOG_BUF_LEN_MAX`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L526),
-`1 << 31`. Every legal value is therefore a power of two in that range.
+buffer is 4 KiB. `log_buf_len_update` caps each requested size, from the boot parameter or the
+CPU count, at [`LOG_BUF_LEN_MAX`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L526),
+`1 << 31`, and then rounds it up with
+[`roundup_pow_of_two`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L1073).
+Every legal value is therefore a power of two in that range.
 
 **Worked example** (values from the same test). The word at `0xffffffffb91375e8` reads
-`0xffff888000100000`, a direct-map address, so `log_buf` is published. The `u32` at
+`0xffff888000100000`, a [direct-map](../../reference/glossary.md#direct-map) address, so `log_buf` is published. The `u32` at
 `0xffffffffb91375e0` reads `0x40000` = 2^18 = 256 KiB, so `log_buf_len` is published. A length
 of `0x30000` is not a power of two and is refused. Both addresses are
 [de-shifted](../../reference/glossary.md#de-shift) before publication.
@@ -230,10 +241,10 @@ of `0x30000` is not a power of two and is refused. Both addresses are
 [`SYMBOL(log_buf)`](https://elixir.bootlin.com/linux/v5.9/source/kernel/printk/printk.c#L1083) and
 [`SYMBOL(log_buf_len)`](https://elixir.bootlin.com/linux/v5.9/source/kernel/printk/printk.c#L1084).
 Pakunoda adopts the note's `SYMBOL()` names as a gap-filling name source
-([VMCOREINFO](../../how-it-works/vmcoreinfo.md)), so on such a kernel the names usually arrive
+([VMCOREINFO](../../how-it-works/vmcoreinfo.md)). On such a kernel the names usually arrive
 before this step runs, and the step only fills [gaps](../index.md#gap-fill-only). From 5.10 the
 note names [`prb`](https://elixir.bootlin.com/linux/v6.12/source/kernel/printk/printk.c#L1005)
-instead and neither of these two, so the getters are the only source.
+instead and neither of these two, so it cannot fill them.
 
 **Pinned by.** `test_log_buf_not_holding_a_kernel_pointer_is_refused`,
 `test_log_buf_len_not_power_of_two_is_refused` and the parametrised `test_is_log_buf_len`
@@ -242,11 +253,11 @@ instead and neither of these two, so the getters are the only source.
 
 ## Why the answer is unique
 
-Each getter is one load and a return, so the selector sees one target. The selector keys on what
-the instruction does (a load of a given width), not on its opcode or register, so one rule covers
-both architectures. The address alone does not decide. What the address holds must also look like
-the object: a kernel pointer for `log_buf`, and for `log_buf_len` a power of two inside the range
-`CONFIG_LOG_BUF_SHIFT` (12 to 25) and `LOG_BUF_LEN_MAX` allow.
+Each getter holds one load before its return, so the selector sees one target. The selector keys
+on what the instruction does, a load of a given width, and not on its opcode or register. So one
+rule covers both architectures. The address alone does not decide. What the address holds must
+also look like the object. That is a kernel pointer for `log_buf`, and for `log_buf_len` a power
+of two that `CONFIG_LOG_BUF_SHIFT` (12 to 25) and `LOG_BUF_LEN_MAX` allow.
 
 ### When it declines
 
