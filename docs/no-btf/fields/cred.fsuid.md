@@ -13,45 +13,55 @@ tests:
 
 # `cred.fsuid`
 
-`fsuid` is the user ID the VFS checks file access with, slot 6 of the eight ids in `struct cred`. Pakunoda pins it together with the other seven ids by one population rule, the id octet rule, explained in full on [`cred.uid`](cred.uid.md).
+The VFS uses `fsuid` as the user ID for file access checks. In `struct cred`, the field occupies
+slot 6 of the eight IDs that Pakunoda locates with the ID octet rule (see
+[`cred.uid`](cred.uid.md)).
 
 ## At a glance
 
 | | |
 |---|---|
 | Kernel object | [`cred.fsuid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L119) |
-| Used when | no BTF; leg A population, over the live task ring (Tier B reads), and only when `cred.uid` is pinned |
-| Architectures | x86_64, aarch64 and x86_32; the id is 4 bytes on every port |
-| Kernel versions | every kernel with `struct cred` (2.6.29 and later); no version gate |
-| Tier | ORDINAL; slot 6 of the id octet, at `u + 24` |
-| Emitted to the ISF | yes, as an `unsigned int` member of `cred`, when `cred.uid` is pinned too |
+| Used when | Without BTF, the population stage of leg A reads the live task ring through Tier B. It assigns this ID only with `cred.uid`. |
+| Architectures | x86_64, aarch64 and x86_32. The ID occupies 4 bytes on each architecture. |
+| Kernel versions | Kernels with `struct cred` (v2.6.29 onwards). The population stage has no version check. |
+| Tier | ORDINAL, slot 6 at `u + 24` |
+| Emitted to the ISF | Yes, as an `unsigned int` member of `cred` if `cred.uid` is also available |
 | Pakunoda function | `recovery.layout.population._cred_octet_claims` |
 
 ## What it is in the kernel
 
-[`fsuid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L119) is a [`kuid_t`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/uidgid_types.h#L9),
-a wrapper around one 32-bit id, declared as slot 6 of the eight ids that follow
-[`usage`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L112) in
-[`struct cred`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L111). The static
+In [`struct cred`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L111), the
+eight IDs follow the reference count
+[`usage`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L112). The member
+[`fsuid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L119) occupies slot
+6 and has type
+[`kuid_t`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/uidgid_types.h#L9), a
+wrapper around a 32-bit ID. The initialiser of
 [`init_cred`](https://elixir.bootlin.com/linux/v6.12/source/kernel/cred.c#L44) sets
 [`fsuid`](https://elixir.bootlin.com/linux/v6.12/source/kernel/cred.c#L52) to
-[`GLOBAL_ROOT_UID`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/uidgid.h#L47), which is 0. On a live task it normally equals
-its partners in `uid == suid == euid == fsuid`.
+[`GLOBAL_ROOT_UID`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/uidgid.h#L47)
+(0). For most tasks, `uid == suid == euid == fsuid`.
 
-In 2.6.29, where `struct cred` first appears, the same slot is a plain `uid_t`
-([`fsuid`](https://elixir.bootlin.com/linux/v2.6.29/source/include/linux/cred.h#L122)); 3.5 made it a `kuid_t`
-([`fsuid`](https://elixir.bootlin.com/linux/v3.5/source/include/linux/cred.h#L132)). The width stays 4 bytes and
-the position stays slot 6, so the octet reads the same on every version.
+In v2.6.29, the first kernel with `struct cred`,
+[`fsuid`](https://elixir.bootlin.com/linux/v2.6.29/source/include/linux/cred.h#L122) had type
+`uid_t`. In v3.5, the type of
+[`fsuid`](https://elixir.bootlin.com/linux/v3.5/source/include/linux/cred.h#L132) changed to
+`kuid_t`. The width of 4 bytes and the position in the sequence remained unchanged.
 
 ## How Pakunoda finds it
 
-1. The [population leg](../leg-a-population.md) reads every distinct `cred` the ring's tasks
-   point at, through `task_struct.cred`.
-2. The id octet rule ([`cred.uid`](cred.uid.md#how-pakunoda-finds-it)) finds the one 4-aligned
-   base `u` where the even words and the odd words of the octet agree. All creds and,
-   separately, the non-root creds must reach 90 % (`CRED_CONSISTENT_FRACTION`), rounded up.
-   Each count forgives at least one inconsistent cred whenever there are two or more.
-3. `_cred_octet_claims` names `fsuid` as slot 6 of the verified octet, at `u + 24`, tier `ORDINAL`, with the evidence *"cred.fsuid: slot 6 of the verified id octet (ordinal by declaration order)"* and the same witness count as `uid`.
+1. For each sampled task on the ring, the [population leg](../leg-a-population.md) follows
+   `task_struct.cred`. Each distinct object counts once if Pakunoda can read its first 128
+   bytes.
+2. The ID octet rule (see [`cred.uid`](cred.uid.md#how-pakunoda-finds-it)) requires a unique
+   4-byte-aligned base `u`. In a consistent sequence, the even-numbered words agree and the
+   odd-numbered words agree. The solver applies the 90 % threshold (`CRED_CONSISTENT_FRACTION`)
+   separately to all readable credentials and to those with a non-zero candidate UID. It rounds
+   the required count up, but allows at least one exception in any group of two or more.
+3. From the declaration order, `_cred_octet_claims` assigns `fsuid` to slot 6 at `u + 24`. The
+   claim has tier `ORDINAL` and the same witness count as `uid`. The evidence reads
+   *"cred.fsuid: slot 6 of the verified id octet (ordinal by declaration order)"*.
 
 ```mermaid
 ---
@@ -66,57 +76,77 @@ flowchart TD
     B -->|0 or 2+| X[refused with cred.uid]
 ```
 
-[Leg B](../leg-b-code-offsets.md) cannot claim `cred.fsuid`. The accessor model names it in 1 aarch64 and 1 x86_64 function ([accessor members](../reference/accessor-members.md)), and a member only one function votes for is never claimed. The population claim is the only source.
+For `cred.fsuid`, the model contains one aarch64 function and one x86_64 function (see
+[accessor members](../reference/accessor-members.md)). Since [Leg B](../leg-b-code-offsets.md)
+requires agreement between two functions on the same architecture, only the population stage can
+supply this offset.
 
 ## Details
 
-`fsuid` has no step of its own until the last one. Finding `task_struct.cred`, reading the creds
-and testing every base `u` are shared by all eight ids and explained once on
-[`cred.uid`](cred.uid.md#details) ([the cred slot](cred.uid.md#cred-slot),
-[the creds](cred.uid.md#cred-objects), [the octet test](cred.uid.md#octet-test)); the family
-section is [the cred ids](../leg-a-population.md#pin-cred-ids) on the population page. This
-section covers what is specific to `fsuid`.
+The first steps apply to all eight IDs. The page on [`cred.uid`](cred.uid.md#details) describes
+how Pakunoda finds [the cred slot](cred.uid.md#cred-slot), reads
+[the creds](cred.uid.md#cred-objects) and performs [the octet test](cred.uid.md#octet-test). For
+the rule in the context of the other population checks, see
+[the cred ids](../leg-a-population.md#pin-cred-ids). Only the final assignment depends on the
+position of `fsuid`.
 
 ### Slot 6 of the octet {#octet-slot}
 
-**What is read.** No further memory: the one base `u` the octet test left. The member is
-[`fsuid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L119), slot 6 of the eight ids after
-[`usage`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L112); `init_cred` sets
-[`fsuid`](https://elixir.bootlin.com/linux/v6.12/source/kernel/cred.c#L52) to 0.
+**What is read.** This step needs only the base `u` from the preceding check. It requires no
+further reads. The member
+[`fsuid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L119) occupies slot
+6 in the sequence after
+[`usage`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/cred.h#L112). In
+`init_cred`, the initial value of
+[`fsuid`](https://elixir.bootlin.com/linux/v6.12/source/kernel/cred.c#L52) is 0.
 
-**The check.** One surviving base `u` gives `fsuid` at `u + 24` (`u + 4 × 6`), 4 bytes, tier `ORDINAL`,
-with the witness count of `uid` and the evidence *"cred.fsuid: slot 6 of the verified id
-octet (ordinal by declaration order)"* ([`_cred_octet_claims`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L880)). Zero or several bases withhold `fsuid` together with `uid`.
+**The check.** For a unique base `u`,
+[`_cred_octet_claims`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L880)
+places the 4-byte `fsuid` field at `u + 4 × 6`, i.e. `u + 24`. The claim receives `ORDINAL` and
+as many witnesses as `uid`. Its evidence reads *"cred.fsuid: slot 6 of the verified id octet
+(ordinal by declaration order)"*. If no base qualifies or several remain, the population stage
+withholds both `fsuid` and `uid`.
 
-**Why this value.** The octet rule proves only that slots 0, 2, 4, 6 agree and slots 1, 3, 5, 7 agree. `fsuid` is
-the fourth of the uid-type words (`uid`, `suid`, `euid`, `fsuid`), which read the same value on almost every
-cred, so the data cannot name it; the name comes from its declaration position in
-`CRED_ID_MEMBERS`. That is an [ordinal set](../leg-a-anchors.md#ordinal-sets), and it is
-only as good as declaration order: `struct cred` is `__randomize_layout`, and what that
-means on a RANDSTRUCT build is on [`cred.uid`](cred.uid.md#octet-claims). The offset `4 × 6` is the kernel's: each id is 4 bytes and
-`fsuid` is declared in slot 6 on every version since 2.6.29.
+**Why this value.** The rule checks agreement within slots 0, 2, 4 and 6 and within slots 1, 3,
+5 and 7. The user IDs (`uid`, `suid`, `euid` and `fsuid`) usually have identical values. To
+identify the file system user ID, the solver therefore uses the fourth position in this group
+according to `CRED_ID_MEMBERS`.
 
-**Illustration.** The `fsuid` column of the octet figure.
+The names form an [ordinal set](../leg-a-anchors.md#ordinal-sets). Since v2.6.29, `fsuid` has
+occupied slot 6 in the declaration, `4 × 6` bytes from the base. The kernel marks `struct cred`
+with `__randomize_layout`, so the order in memory can differ on a RANDSTRUCT build. See
+[`cred.uid`](cred.uid.md#octet-claims) for the consequences.
 
-![The head of struct cred with the eight ids for init_cred, a root daemon, a user shell and a sudo process; the true octet is consistent except on sudo, and the octet shifted by four bytes fails on the user shell](../../assets/diagrams/population-cred-octet.svg)
+**Illustration.** The `fsuid` column shows the file system user ID in the four example
+credentials.
 
-**Worked example** (octet base from the unit test). With `cred.user` anchored at `0x28` the octet
-test keeps only `u = 0x8`, so `fsuid` is claimed at `0x8 + 0x18 = 0x20`, tier `ORDINAL`.
+![The eight IDs at the start of struct cred are shown for init_cred, a root daemon, a user shell and a sudo process. The correct sequence is consistent except for sudo. A sequence displaced by four bytes fails on the user shell.](../../assets/diagrams/population-cred-octet.svg)
 
-**Pinned by.** [`test_every_id_of_the_verified_octet_is_claimed_in_declaration_order`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L364)
-(offset `u + 4 × index`, width 4, `ORDINAL`, same witnesses as `uid`) and
+**Worked example** (base from the unit test). With `cred.user` at `0x28`, only `u = 0x8`
+satisfies the rule. This places `fsuid` at `0x8 + 0x18 = 0x20` with tier `ORDINAL`.
+
+**Pinned by.**
+[`test_every_id_of_the_verified_octet_is_claimed_in_declaration_order`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L364)
+checks the offset `u + 4 × index`, the width of 4 bytes, the `ORDINAL` tier and the witness
+count shared with `uid`. The refusal is covered by
 [`test_the_octet_is_withheld_with_uid`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L377).
 
 ## Why the answer is unique
 
-The octet rule proves the eight slots as a set: it only holds where uid-type and gid-type words alternate from `u` to `u + 28`, so it fixes the slots but not which uid-type or gid-type id sits in which. Which equal-valued word is `fsuid` follows from declaration order alone, since on almost every cred `fsuid` reads the same value as its partners in `uid == suid == euid == fsuid`. That assumption is why the claim is `ORDINAL`, like the parent pointers of `task_struct`.
+The solver requires a single sequence of alternating user and group IDs from `u` to `u + 28`.
+The values establish the positions of the two groups. They rarely distinguish `fsuid` from the
+other user IDs, as `uid == suid == euid == fsuid` in most credentials.
+
+As with the parent pointers in `task_struct`, the individual name follows from the declaration
+order. This is why the claim receives `ORDINAL`.
 
 ### When it declines
 
-`cred.fsuid` has no refusal of its own. The population leg claims it only together with `cred.uid`, so every
-refusal listed on [`cred.uid`](cred.uid.md#when-it-declines) withholds it too: a missing or
-unreadable `init_cred`, no `task_struct.cred` slot, or zero or several surviving octet bases.
-See [regimes](../../how-it-works/regimes.md) and the [recovered fields](index.md).
+The population stage records no separate refusal for `cred.fsuid`. A missing or unreadable
+`init_cred`, an unresolved `task_struct.cred` pointer or a search that leaves zero or several
+bases prevents the entire assignment. Each refusal listed on
+[`cred.uid`](cred.uid.md#when-it-declines) therefore also applies to `fsuid`. See
+[regimes](../../how-it-works/regimes.md) and the [recovered fields](index.md).
 
 ## Source and tests
 

@@ -1,32 +1,34 @@
 # Leg A: static anchors
 
-Fields pinned by the values the kernel's own static initialisers write.
+The values in a static kernel object can reveal the offsets of its members.
 
-A handful of kernel objects are not allocated at run time. They are static variables, filled in
-by the compiler from a designated initialiser, and they point at other statics whose addresses
-kallsyms names. [`init_task`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L65)
-sets [`fs`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L125) to `&init_fs`;
-[`init_mm`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L32) sets
-[`pgd`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L34) to `swapper_pg_dir`. Read
-the instance's bytes one pointer-sized word at a time, compare each word with the addresses kallsyms
-knows, and the word that equals `&init_fs` sits at the offset of `task_struct.fs`. The code is
-`recover_static_anchors` in
-[`recovery/layout/anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py);
-the rules it applies are data, in
+The compiler initialises several static objects in the kernel image from designated
+initialisers. Many of their members point to other static objects with known symbol addresses.
+For example, [`init_task`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L65)
+sets [`fs`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L125) to `&init_fs`,
+and [`init_mm`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L32) sets
+[`pgd`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L34) to `swapper_pg_dir`.
+
+To identify `task_struct.fs`, Pakunoda reads `init_task` one pointer-sized word at a time and
+compares each word with the address of `init_fs`. If exactly one word matches, its offset gives
+the position of the member in this build. The function `recover_static_anchors` in
+[`recovery/layout/anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py)
+implements the search. The individual rules are defined in
 [`recovery/layout/rules.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py).
 
 ![init_task's words matched against named symbol addresses, each match pinning one task_struct member](../assets/diagrams/init-task-words.svg)
 
-For how `init_task` itself is found, and why it is the anchor of everything else, see
-[init_task](../how-it-works/init-task.md). The full rule table is generated from the code:
-[anchor rules](reference/anchor-rules.md).
+The [init_task](../how-it-works/init-task.md) guide explains how Pakunoda locates the idle task
+and uses it as an anchor. The [anchor rules](reference/anchor-rules.md) table lists all rules
+directly from the implementation.
 
 ## The scan at a glance
 
-Each instance is read once. Its words are matched rule by rule, and each rule's hits are counted
-against the number it expects. The `kthreadd` hop and the `init_files` resolver settle the members
-that matching alone cannot tell apart. The chart is the overview; [Details](#details) walks each
-step with its exact check, its numbers and the tests that pin it.
+The solver reads each instance once. For each rule, it compares the number of matches with the
+expected count. Some members require additional checks. To distinguish them, Pakunoda follows a
+link to `kthreadd` or examines pointers within `init_files`. The diagram summarises the
+procedure. The [Details](#details) section gives the checks, numerical limits and tests for each
+step.
 
 ```mermaid
 ---
@@ -50,7 +52,7 @@ flowchart TD
 
 ## The instances
 
-`INSTANCE_STRUCTS` names six instances and the struct each one is:
+The table `INSTANCE_STRUCTS` associates six static objects with their structure types.
 
 | Instance | Struct | Initialised in |
 |---|---|---|
@@ -61,225 +63,250 @@ flowchart TD
 | `init_struct_pid` | `pid` | [`init_struct_pid`](https://elixir.bootlin.com/linux/v6.12/source/kernel/pid.c#L49) |
 | `init_files` | `files_struct` | [`init_files`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L454) |
 
-An instance that the symbol table does not name is refused as *"<instance>: not in kallsyms"*.
-On a text-only table (`CONFIG_KALLSYMS_ALL=n`), the layout leg first derives the names the table
-lacks
+If an instance has no address in the symbol table, the solver reports *"`<instance>`: not in
+kallsyms"*. With a text-only table (`CONFIG_KALLSYMS_ALL=n`), the layout leg first tries to
+derive the missing addresses
 ([`recovery/layout/derived.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/derived.py)).
-It reads `init_cred`, `init_files` and the `kthreadd` task from `init_task`'s own words, and
-`init_mm` from the data word equal to the page-table root.
-Kallsyms wins any clash, and a derived name is marked `(derived)` in the evidence of every
-`symbol` or `boundary` hit on it. The symbol pages for [`init_cred`](../no-kallsyms/symbols/init_cred.md),
+It can locate `init_cred`, `init_files` and the task of `kthreadd` from `init_task`, and
+`init_mm` from a data word that contains the page-table root.
+
+Existing entries in kallsyms take precedence. For each `symbol` or `boundary` match against a
+derived address, the solver adds `(derived)` to the evidence. See
+[`init_cred`](../no-kallsyms/symbols/init_cred.md),
 [`init_files`](../no-kallsyms/symbols/init_files.md) and
-[`init_mm`](../no-kallsyms/symbols/init_mm.md) describe those derivations.
+[`init_mm`](../no-kallsyms/symbols/init_mm.md) for the derivations.
 
 ## Reading one instance
 
-The window an instance can occupy runs from its base to the next symbol at a higher address in
-the run's symbol table, capped at `WINDOW_CAP` (16 KiB) when there is no closer neighbour. Clipping at the next
-symbol keeps words of the neighbouring object from counting as hits. The same distance is an upper
-bound on the struct's size, so each instance with a following symbol inside the cap also yields a
-`BOUND` size claim (*"init_task+0x… == &… (next kallsyms symbol)"*). It is never an exact size:
-the next symbol may sit after padding, or after an object kallsyms does not name.
+The read starts at the address of the instance and ends at the next higher kernel symbol or
+after 16 KiB (`WINDOW_CAP`), whichever comes first. Stopping at the next symbol prevents a word
+in the neighbouring object from satisfying the rule.
 
-Every word is read at a pointer-aligned offset and passed through the architecture's
-`mask_pointer` before it is compared. On aarch64 the mask clears the top byte, where
-`KASAN_SW_TAGS` and MTE store an allocation tag, and re-asserts the kernel sign extension, so a
-tagged pointer still equals the kallsyms address it points at. NULL is kept as zero, because a
-NULL word is a value the rules compare on. Only kernel virtual addresses are indexed: per-CPU
-symbols sit at small offsets such as `0x4000` and could otherwise collide with a flags word.
+If the next symbol lies within this limit, its distance from the base also gives a `BOUND` claim
+for the size, e.g. *"init_task+0x… == &… (next kallsyms symbol)"*. Padding or an object that
+kallsyms omits can occupy part of the interval. The distance is therefore an upper bound.
 
-The anchors read through Tier B when the page-table walk proved itself, and through Tier A, the
-image-only reader, otherwise (see [two tiers of reads](index.md#two-tiers-of-reads)). The static
-instances live in the image, so most rules need only Tier A. The live list checks below, and the
-parent-triple checks in kthreadd's task and PID 1's, follow pointers into slab and need Tier B.
+At each pointer-aligned offset, the solver applies the architecture's `mask_pointer` function to
+the word before comparing it. On aarch64, `KASAN_SW_TAGS` and MTE can store an allocation tag in
+the top byte. The mask removes the tag and restores the kernel sign extension, which allows the
+pointer to match the symbol address. The solver preserves NULL as zero because some rules
+compare this value explicitly.
+
+The index contains only kernel virtual addresses. Otherwise, a small per-CPU offset such as
+`0x4000` could match a word containing flags.
+
+When the page-table walk passes its self-test, the solver uses Tier B. Otherwise, it uses Tier
+A, which can read only the kernel image (see [two tiers of reads](index.md#two-tiers-of-reads)).
+Most anchor rules need only Tier A because the static objects reside in the image. Checking live
+lists and the three parent and leader pointers in the tasks of kthreadd and PID 1 requires Tier
+B to follow pointers into the slab.
 
 ## Rule kinds
 
-Each `AnchorRule` names a struct, a member, the instance it scans and a kind:
+Each `AnchorRule` specifies the structure, the member, the instance to examine and the kind of
+match.
 
-| Kind | A word hits when | Example |
+| Kind | Condition for a match | Example |
 |---|---|---|
-| `symbol` | it equals the address of one of the rule's target names, or of an alias the architecture declares for one | `task_struct.files == &init_files` |
-| `boundary` | it equals one of the labels the architecture lists for a role (`start_code`, `brk`) | `mm_struct.start_code == _text` |
-| `self` | it equals the instance's own address | `real_parent`, `parent`, `group_leader` all read `&init_task` |
-| `self_list` | it is a `list_head` that points at itself, or a live one whose pointee links back | `mm_struct.mmlist` |
-| `string` | the bytes there read one of the target strings plus its NUL | `task_struct.comm` reads `swapper/0` or `swapper` |
-| `interior` | it points inside the instance (resolved by the `init_files` resolver) | `files_struct.fdt == &init_files.fdtab` |
-| `deref_hop` | resolved by the `kthreadd` hop below; listed so the table is the complete inventory | `children`, `sibling`, `tasks`, `ptraced`, `ptrace_entry` |
+| `symbol` | The word contains a target address or the address of an alias supplied by the architecture. | `task_struct.files == &init_files` |
+| `boundary` | The value matches a label that the architecture associates with the boundary (`start_code` or `brk`). | `mm_struct.start_code == _text` |
+| `self` | The word contains the address of the instance itself. | `real_parent`, `parent` and `group_leader` all contain `&init_task`. |
+| `self_list` | A `list_head` points to itself or a node in a live list links back to it. | `mm_struct.mmlist` |
+| `string` | The bytes match a target string including its terminating NUL. | `task_struct.comm` contains `swapper/0` or `swapper`. |
+| `interior` | The pointer refers to a location inside the instance. The `init_files` resolver checks the destination. | `files_struct.fdt == &init_files.fdtab` |
+| `deref_hop` | The solver follows a link to `kthreadd` as described below. The table includes these rules for completeness. | `children`, `sibling`, `tasks`, `ptraced` and `ptrace_entry` |
 
-Targets are names, not addresses, and a rule matches the union of the addresses those names
-resolve to. Aliases at one address are common: `task_struct.stack` targets both `init_stack` and
-`init_thread_union`. Spellings that only one port has are never written into the table. A `symbol`
-rule's targets are widened by the architecture's `required_symbol_aliases`, which is how
-`mm_struct.pgd` matches x86_64's
-`init_top_pgt` or `init_level4_pgt` (`swapper_pg_dir` is a preprocessor alias there and has no
-kallsyms entry). A `boundary` rule names a role and takes its labels from
-`init_mm_boundary_aliases`: the generic `_text`/`_stext` for `start_code` and `_end` for `brk`, to
-which x86_64 adds `startup_64` and `__brk_base` and x86_32 adds `__brk_base`, because
-[`setup_initial_init_mm`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/setup.c#L843)
-stores `_brk_end` there.
+A rule specifies its targets by name. The solver resolves these names and compares each word
+with the resulting set of addresses. Several names can refer to the same address. For example,
+the targets of `task_struct.stack` include both `init_stack` and `init_thread_union`.
 
-A `string` needle carries its own NUL, so `swapper` never matches as the prefix of `swapper/0`.
-A window that holds both spellings at different offsets counts two hits and refuses.
+The architecture supplies additional spellings separately. For a `symbol` rule,
+`required_symbol_aliases` adds names such as `init_top_pgt` and `init_level4_pgt` for
+`mm_struct.pgd` on x86_64. On this architecture, `swapper_pg_dir` is a preprocessor alias and
+has no separate kallsyms entry.
+
+For a `boundary` rule, `init_mm_boundary_aliases` maps each role to possible labels. The generic
+labels are `_text` and `_stext` for `start_code` and `_end` for `brk`. On x86_64, the lists also
+include `startup_64` and `__brk_base`, respectively. On x86_32, only `__brk_base` is added. Both
+x86 variants pass the value of `_brk_end` to
+[`setup_initial_init_mm`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/setup.c#L843).
+
+Each `string` pattern includes a terminating NUL. Consequently, `swapper` cannot match the
+prefix of `swapper/0`. If the window contains both names at different offsets, the rule counts
+two matches and declines the assignment.
 
 ## Hit counts and tiers
 
-`expect` is the exact number of hits a rule needs. The outcome is mechanical:
+The value of `expect` determines exactly how many matches a rule requires.
 
-- One expected, one found: an `EXACT` claim.
-- Several expected, the same number found, and the rule's `ordinal` tuple names the members in
-  declaration order: one `ORDINAL` claim per named member, assigned by ascending offset. The two
-  words equal to `&init_cred` become
-  [`real_cred`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L121) then
-  [`cred`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L122). A `None` in the
-  tuple is a hit that must exist but names nothing, such as the semaphore wait list ahead of
+- If the rule expects one match and finds one, it produces an `EXACT` claim.
+- If the count matches a larger expected set, the solver orders the offsets and assigns the
+  names in the `ordinal` tuple in declaration order. Each named position gives an `ORDINAL`
+  claim. For example, the two words equal to `&init_cred` identify
+  [`real_cred`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L121) and then
+  [`cred`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L122). A `None` entry
+  requires a match without assigning a name, as for the semaphore wait list that precedes
   `mmlist` in `init_mm`.
-- Any other count: a refusal naming the rule and every hit, *"<rule>: expected <n> <kind> hit(s)
-  in <instance>, found <m> (<offsets>)"*.
+- For any other count, the refusal identifies the rule and every match, *"`<rule>`: expected
+  `<n> <kind>` hit(s) in `<instance>`, found `<m> (<offsets>)`"*.
 
-A `symbol` or `boundary` rule whose targets the table does not name at all is refused before any
-counting, as *"<rule>: target(s) <names> not in kallsyms"*. That keeps a text-only table from
-reading as a window that holds the wrong words.
+Before counting, the solver checks whether the table identifies any target of a `symbol` or
+`boundary` rule. If none is available, it reports *"`<rule>`: target(s) `<names>` not in
+kallsyms"*. This distinguishes an absent symbol from a window that contains no matching value.
 
-`inner_words` handles a match that sits inside the member rather than at its start. Before 4.19,
-`init_task` held an array of
-[`pids`](https://elixir.bootlin.com/linux/v4.18/source/include/linux/sched.h#L778) whose `pid`
-pointer is two words into each entry, so the rule expects three hits on `init_struct_pid` and
-moves the first back by two words. `pid.numbers` matches `init_pid_ns` one word in, at
+A match can occur inside a member. The parameter `inner_words` gives the distance back to its
+start in pointer-sized words. Before v4.19, `init_task` contained the
+[`pids`](https://elixir.bootlin.com/linux/v4.18/source/include/linux/sched.h#L778) array. The
+`pid` pointer lies two words into each entry. The rule therefore expects three matches for
+`init_struct_pid` and subtracts two words from the first offset. For `pid.numbers`, the match
+for `init_pid_ns` occurs one word into the member at
 [`ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/pid.c#L59).
 
 ## Versioned rules
 
-A member that exists only on some kernels carries `since` (inclusive) or `until` (exclusive) as a
-`(major, minor)` release:
+A rule that depends on the kernel release specifies `since`, `until` or both as `(major, minor)`
+pairs. The lower limit is inclusive and the upper limit is exclusive.
 
 | Rule | Range | Why |
 |---|---|---|
 | `task_struct.thread_pid` | from 4.19 | replaced the `pids` array |
-| `task_struct.pids` | before 4.19 | three `init_struct_pid` hits, the first named |
+| `task_struct.pids` | before 4.19 | Three matches for `init_struct_pid` are necessary. The first identifies the array. |
 | `nsproxy.pid_ns` | before 3.11 | renamed to [`pid_ns_for_children`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L39) |
 | `nsproxy.pid_ns_for_children` | from 3.11 | the same word under its new name |
 | `nsproxy.cgroup_ns` | from 4.6 | cgroup namespaces |
-| `nsproxy.{time_ns,time_ns_for_children}` | from 5.6 | time namespaces, an ordinal pair |
+| `nsproxy.{time_ns,time_ns_for_children}` | from 5.6 | The two time namespace members form an ordinal pair. |
 | `mm_struct.user_ns` | from 4.10 | |
-| `mm_struct.owner` | before 3.16 | the member stays, but v3.16 stopped `start_kernel` writing `&init_task` into it ([`dc6f6c97f1d3`](https://github.com/torvalds/linux/commit/dc6f6c97f1d3d58fef81f0f9db0c7d068b2cf392)) |
+| `mm_struct.owner` | before 3.16 | The member remains present. From v3.16 onwards, `start_kernel` no longer writes `&init_task` to it ([`dc6f6c97f1d3`](https://github.com/torvalds/linux/commit/dc6f6c97f1d3d58fef81f0f9db0c7d068b2cf392)). |
 
-A bounded rule needs a kernel version. Without one it is not guessed: every bounded rule is
-refused as *"<rule>: kernel version unknown"*.
+Without a known kernel release, the solver declines each version-dependent rule with *"`<rule>`:
+kernel version unknown"*.
 
 ## Resolving the list members
 
-Self-pointing list heads are everywhere in a static task: every
+The two words of a list head initialised with
 [`LIST_HEAD_INIT`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/list.h#L23)
-member reads its own address twice. Matching alone cannot tell
-[`children`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L118) from
-[`sibling`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L119) or
-[`ptraced`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L114). One hop to
-kthreadd's task does. The hop starts from the task that
-[`kthreadd_task`](https://elixir.bootlin.com/linux/v6.12/source/kernel/kthread.c#L36) points at,
-or from the kthreadd task the layout leg derived when the table does not name the pointer. If
-neither is readable, all five list members are refused together (*"…: kthreadd_task unreadable or
-not in kallsyms"*).
+contain its own address. Several members in a static task have this pattern, so it cannot
+distinguish [`children`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L118),
+[`sibling`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L119) and
+[`ptraced`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L114). The solver
+uses the task of kthreadd as an additional reference. It obtains the address from
+[`kthreadd_task`](https://elixir.bootlin.com/linux/v6.12/source/kernel/kthread.c#L36) or, if
+that symbol is missing, from the layout derivation. Without a usable address, it declines all
+five list members together (*"…: kthreadd_task unreadable or not in kallsyms"*).
 
 ![The task ring: init_task, PID 1, kthreadd and the last task linked through the tasks list_head, with next and prev pointing at embedded nodes](../assets/diagrams/task-ring.svg)
 
-**`children` and `sibling`.** After boot, `init_task`'s children are PID 1 and kthreadd, linked
-through their `sibling` nodes. So `init_task.children.prev` points at kthreadd's `sibling` node:
-the word minus kthreadd's base is the offset of `sibling`, and `sibling` is itself a self-pointing
-list in `init_task`. Exactly one word may land on a self-list offset that way. It fixes `children`
-(one word before it) and `sibling` together, both `EXACT`.
+**`children` and `sibling`.** After boot, PID 1 and kthreadd are children of `init_task`. Their
+`sibling` nodes link them into the list. The last pointer, `init_task.children.prev`, therefore
+refers to the `sibling` node in kthreadd. Subtracting the base of kthreadd's task gives the
+offset of `sibling`.
 
-**`ptraced` and `ptrace_entry`.** Declaration order puts `group_leader` two words after
-`sibling`, then `ptraced` and `ptrace_entry`. The resolver requires the word at `sibling` + 2
-words to be a self-pointer and the list heads at `sibling` + 3 and + 5 words to be self-lists,
-then claims the two as `ORDINAL`. Otherwise it refuses with the offsets it checked.
+At this offset in `init_task`, the list head must point to itself. Exactly one word must satisfy
+the check. It identifies `sibling` and places the start of `children` one word before
+`children.prev`. Both offsets are `EXACT`.
 
-**`tasks`.** [`tasks`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L96) is
-the one live list head left besides `children`: both words point at slab, and the pointees link
-back. When exactly one is live, it is pinned `EXACT`, and kthreadd sitting on its ring adds a
-witness. When several are live, which happens when a text-only table bounds no window and list
-heads of unrelated objects fall inside it, only the list that kthreadd sits two hops along
-survives: the `prev` of kthreadd's node at that offset must equal `init_task`'s `next` there,
-because PID 1 sits between them. Exactly one must survive, otherwise the refusal names the
-survivors and every live candidate.
+**`ptraced` and `ptrace_entry`.** In declaration order, `group_leader` follows `sibling` by two
+words. This position must contain a self-pointer. The list heads at three and five words after
+the start of `sibling` must each point to themselves. If both checks pass, the solver assigns
+`ptraced` and `ptrace_entry` as `ORDINAL`. On failure, it lists the offsets that it checked.
 
-**The parent triple.**
+**`tasks`.** Apart from `children`, the solver expects one live list head for
+[`tasks`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L96). Both pointers
+must lead outside the span of the named kernel objects, and at least one node must link back. A
+single such head gives an `EXACT` offset. If kthreadd also lies two steps along this ring, the
+solver records an additional witness.
+
+With a text-only symbol table, the window can extend into neighbouring objects and contain
+several live lists. PID 1 lies between `init_task` and kthreadd on the task ring. Thus, at the
+candidate offset, the `prev` pointer in kthreadd must equal the `next` pointer in `init_task`.
+Exactly one list must pass this additional check. Otherwise, the refusal names both the
+surviving lists and all live candidates.
+
+**The parent triple.** The members
 [`real_parent`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L116),
 [`parent`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L117) and
-[`group_leader`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L120) all read
-`&init_task`. Once the hop has placed `children` and `sibling`, they are not counted over the
-window. They are read off the members they are declared around: `real_parent` and `parent` are
-the two words before `children`, `group_leader` the word two past `sibling`. Each must be a self-pointer in `init_task`. Each child the hop
-reaches, kthreadd and the task `tasks.next` names (PID 1), must read itself in the leader slot and
-`&init_task` in the two parent slots. `group_leader` is then `EXACT`, `real_parent` and `parent`
-`ORDINAL`. A self-pointer anywhere else is named in the evidence and excluded, never counted: on
-arm64 the saved `current` in the thread context reads `&init_task`, and reads itself in every
-child too. Without `children` and `sibling`, the `self` rule counts the window instead: exactly
-three self-pointers, named in declaration order, all three `ORDINAL`.
+[`group_leader`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L120) all
+contain `&init_task`. Once the solver locates `children` and `sibling`, it checks the two words
+before `children` for `real_parent` and `parent`. It checks the word two positions after
+`sibling` for `group_leader`. All three must point to `init_task`.
+
+The solver checks kthreadd and, if it has located `tasks`, the task identified by `tasks.next`
+(PID 1). In each child, the leader slot must contain the child's own address and both parent
+slots must contain `&init_task`. The leader then receives the `EXACT` tier and the two parents
+receive `ORDINAL`.
+
+The evidence lists and excludes other self-pointers. On arm64, for example, the saved `current`
+in the thread context points to `init_task` and likewise points to each child in its own
+context. If the solver could not place `children` and `sibling`, the `self` rule counts
+self-pointers in the entire window. It requires exactly three and assigns all three names in
+declaration order as `ORDINAL`.
 
 ## Resolving `init_files`
 
-[`init_files`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L454) embeds its first
-file table:
-[`fdt`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L456) points at the embedded
+The first file table lies inside
+[`init_files`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L454). The member
+[`fdt`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L456) points to the embedded
 [`fdtab`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L457), whose
-[`fd`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L459) points further in, at
-`fd_array`. The resolver collects every word that points strictly inside the instance (self-list
-words aside) and keeps the one whose pointee, one pointer-sized word further on, holds an interior
-pointer too: `fdtab` opens with the 32-bit `max_fds`, so `fd` sits one word in. Exactly one
-must survive. It gives `files_struct.fdt` and `files_struct.fdtab` (`EXACT`), and `fdtable.fd`
-and `files_struct.fd_array` (`ORDINAL`).
+[`fd`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L459) points further into the
+object at `fd_array`. To locate these members, the solver collects pointers into the interior of
+the instance and excludes the words of list heads that point to themselves.
+
+Each candidate points to a possible `fdtab`. This structure begins with the 32-bit `max_fds`, so
+the first pointer, `fd`, lies one pointer-sized word into the structure. Exactly one candidate
+must have another interior pointer at this position. It identifies `files_struct.fdt` and
+`files_struct.fdtab` as `EXACT` and `fdtable.fd` and `files_struct.fd_array` as `ORDINAL`.
 
 ## Details
 
-The subsections follow the chart: where each instance's address comes from, how far its window
-runs, each rule kind in turn, how hits become `EXACT` or `ORDINAL` claims, the two resolvers, and
-the decoys every step has to survive. Each rule kind has its own subsection, so a field page can
-link the mechanism it rests on. Constants link to their rows in
+The following sections describe how Pakunoda obtains each address, limits the scan, evaluates
+the individual rules and assigns the `EXACT` and `ORDINAL` tiers. The last steps cover the two
+resolvers and the values that can produce additional matches. Each rule has its own section so
+that field pages can link to it directly. Numerical limits link to their entries in
 [Thresholds](../reference/thresholds.md).
 
 ### Instance addresses {#instance-addresses}
 
-**What is read.** Nothing yet: the solver looks each name of `INSTANCE_STRUCTS`
-([`rules.py#L113`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L113))
-up in the run's symbol table, in the runtime frame. That table is kallsyms plus the names that
-earlier steps added, such as those from the vmcoreinfo note and the
-[`__ksymtab` carve](../no-kallsyms/index.md#ksymtab-carve).
+**What is read.** Before reading memory, the solver looks up each name in `INSTANCE_STRUCTS`
+([`rules.py#L113`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L113)).
+It uses the runtime addresses from kallsyms and the names that earlier steps supplied, e.g. from
+the vmcoreinfo note or the [`__ksymtab` carve](../no-kallsyms/index.md#ksymtab-carve).
 
-**The check.** `recover_static_anchors`
+**The check.** The layout leg first combines the derived names with the symbol table. In
+`effective = {**derived.names, **symbols}`, existing entries take precedence
+([`leg.py#L375`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L375)).
+The function `recover_static_anchors`
 ([`anchors.py#L207-L212`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L207-L212))
-takes the address the table holds and refuses an instance it lacks as *"<instance>: not in
-kallsyms"*. Before that, the leg merges the names it derived under the table, so kallsyms wins
-every clash (`effective = {**derived.names, **symbols}`,
-[`leg.py#L375`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L375)).
-A derived name is marked `(derived)` in the evidence of every `symbol` or `boundary` hit on it.
-The evidence of a `BOUND` size claim does not mark it.
+uses the resulting address or reports *"`<instance>`: not in kallsyms"* if the name is absent.
+
+A `symbol` or `boundary` match against a derived name carries the marker `(derived)` in its
+evidence. A `BOUND` claim for the size omits this marker.
 
 | Instance | Where its address comes from | Page |
 |---|---|---|
-| `init_task` | the table; the gate declines without it. On a text-only table the `__ksymtab` carve names it, because `init_task` is exported | [`init_task`](../no-kallsyms/symbols/init_task.md) |
-| `init_mm` | the table, else rule F: the data word equal to the page-table root with `_etext` after it | [`init_mm`](../no-kallsyms/symbols/init_mm.md) |
-| `init_cred` | the table, else rule C: the one counter-headed pointer pair below `comm` | [`init_cred`](../no-kallsyms/symbols/init_cred.md) |
-| `init_files` | the table, else rule E′: the one `init_task` word whose pointee carries the `fdt` signature | [`init_files`](../no-kallsyms/symbols/init_files.md) |
-| `init_nsproxy` | the table only; the leg derives no `init_nsproxy` (its symbol page describes a BTF route) | [`init_nsproxy`](../no-kallsyms/symbols/init_nsproxy.md) |
-| `init_struct_pid` | the table only | none |
-| kthreadd's task (for the hop) | `*kthreadd_task`, else rule D: the task two hops along a live list that reads `kthreadd` | [`kthreadd`](../no-kallsyms/symbols/kthreadd.md) |
+| `init_task` | The table must supply this address. For a text-only table, the `__ksymtab` carve can recover it because the kernel exports `init_task`. | [`init_task`](../no-kallsyms/symbols/init_task.md) |
+| `init_mm` | Use the table or apply rule F to a data word equal to the page-table root and followed by `_etext` within the search window. | [`init_mm`](../no-kallsyms/symbols/init_mm.md) |
+| `init_cred` | Use the table or apply rule C to the unique pointer pair below `comm` whose target starts with a counter. | [`init_cred`](../no-kallsyms/symbols/init_cred.md) |
+| `init_files` | Use the table or apply rule E′ to the unique word in `init_task` whose target has the `fdt` pattern. | [`init_files`](../no-kallsyms/symbols/init_files.md) |
+| `init_nsproxy` | The table must supply this address. The symbol page describes a separate derivation using BTF. | [`init_nsproxy`](../no-kallsyms/symbols/init_nsproxy.md) |
+| `init_struct_pid` | The table must supply this address. | none |
+| kthreadd's task for the list checks | Read `*kthreadd_task` or use rule D to locate the task named `kthreadd` two steps along a live list. | [`kthreadd`](../no-kallsyms/symbols/kthreadd.md) |
 
-**Why these sources.** Each instance is a static the kernel defines by name, so its address is a
-symbol-table fact. The derivations exist because a
-[`CONFIG_KALLSYMS_ALL=n`](../reference/glossary.md#kallsyms-all) table holds text symbols and, from
-v6.10, the [`__start_`](https://elixir.bootlin.com/linux/v6.12/source/scripts/kallsyms.c#L215) and
-`__stop_` section markers, but not these statics. Each is the unique survivor of one structural
-rule, and the symbol pages give the rule.
+**Why these sources.** Each of the six static objects has a name in the kernel source. A
+[`CONFIG_KALLSYMS_ALL=n`](../reference/glossary.md#kallsyms-all) table omits these objects,
+although it contains text symbols and, since v6.10, the section markers
+[`__start_`](https://elixir.bootlin.com/linux/v6.12/source/scripts/kallsyms.c#L215) and
+`__stop_`. For each missing address that the solver can derive, one structural rule must leave a
+unique candidate. The corresponding symbol pages describe these rules.
 
-**Illustration.** The same figure as at the top of the page: the instance's own words, matched
-against named addresses.
+**Illustration.** The figure from the overview shows how the words of an instance correspond to
+named addresses.
 
 ![init_task's words matched against named symbol addresses, each match pinning one task_struct member](../assets/diagrams/init-task-words.svg)
 
-**Worked example** (illustrative). A text-only table names `init_task` (from the carve) but not
-`init_cred`. Rule C derives `init_cred = 0xffffffff82a5d260`. The `cred` rule then reports its two
-hits as `init_task+0x7a0 == &init_cred (derived)` and `init_task+0x7a8 == &init_cred (derived)`.
+**Worked example** (illustrative). The export carve adds `init_task` to a text-only table. The
+name `init_cred` is still missing. Rule C derives `init_cred = 0xffffffff82a5d260`, so the
+`cred` rule records `init_task+0x7a0 == &init_cred (derived)` and
+`init_task+0x7a8 == &init_cred (derived)`.
 
 **Pinned by.** [`test_missing_instance_is_a_named_refusal`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L333),
 [`test_a_derived_name_is_marked_in_the_evidence`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L822)
@@ -287,35 +314,42 @@ and [`test_solver_kwargs_mark_only_names_kallsyms_lacks`](https://github.com/mon
 
 ### How far the scan reads {#anchor-window}
 
-**What is read.** The instance's bytes from its base, one `raw` read for the string rules, and its
-pointer-sized words at every pointer-aligned offset
-([`_scan_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L258)).
-Each word passes through `canonical_pointer`: the architecture's tag mask, with NULL kept as 0.
+**What is read.** Starting at the base of the instance,
+[`_scan_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L258)
+issues a `raw` read for the string rules and reads a pointer-sized word at each pointer-aligned
+offset. The function `canonical_pointer` applies the architecture's tag mask to each pointer and
+preserves NULL as 0.
 
-**The check.** The window length is the distance to the next kernel-VA symbol in the table, capped
-at [`WINDOW_CAP`](../reference/thresholds.md#layout-window-cap), 16 KiB
-([`window_length`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/sizes.py#L74)).
-Only kernel virtual addresses are indexed
-([`KallsymsIndex.build`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/sizes.py#L46)),
-so a per-CPU offset neither bounds a window nor matches a word. The word loop stops at the first
-word the reader cannot serve, so nothing past an unreadable gap is in the window. When the next
-symbol lies within the cap, the distance is also a `BOUND` size claim
-([`size_bound_claim`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/sizes.py#L82)).
+**The check.** The distance to the next higher kernel virtual address in the index determines
+the length of the window, up to 16 KiB
+([`WINDOW_CAP`](../reference/thresholds.md#layout-window-cap),
+[`window_length`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/sizes.py#L74)).
+The function
+[`KallsymsIndex.build`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/sizes.py#L46)
+indexes only kernel virtual addresses. Small per-CPU offsets can therefore neither limit the
+window nor match a target.
 
-**Why this value.** No kernel constant bounds a static instance. The cap has to hold a whole
-`task_struct`: the largest measured is 14,016 bytes, across 27 kernels (`task_struct_size` in
-`docs/_tools/measurements.json`; 9,280 bytes is the arm64 maximum over 5 kernels). A smaller cap
-cuts the last members of a large `task_struct` off. A larger cap takes in more of the statics that
-follow the instance, whose words can then hit a rule. Clipping at the next symbol removes that
-risk wherever the table names a neighbour. On a text-only table a window runs to the cap unless a
-section marker or a name that an earlier step added lies inside it.
+The word scan stops at the first unreadable word. It excludes all words beyond that gap. If the
+next symbol lies within the cap,
+[`size_bound_claim`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/sizes.py#L82)
+also records the distance as a `BOUND` claim.
 
-![Two address lines: with a full table the window stops at the next kallsyms symbol and that distance is a BOUND claim; with a text-only table the window runs to the 16 KiB cap past the struct](../assets/diagrams/anchor-window-bound.svg)
+**Why this value.** The kernel specifies no single maximum size for these objects. The window
+must accommodate an entire `task_struct`. Across 27 measured kernels, the largest occupied
+14,016 bytes (`task_struct_size` in `docs/_tools/measurements.json`). The maximum for the 5
+arm64 kernels was 9,280 bytes.
 
-**Worked example** (illustrative). `init_task` sits at `0xffffffff82a0c140` and the next named
-symbol 0x2a40 bytes on. The window is 0x2a40 bytes, 1,352 words on x86_64, and the leg records
-`sizeof(task_struct)` as a `BOUND` with the evidence *"init_task+0x2a40 == &… (next kallsyms
-symbol)"*.
+A smaller window could omit the last members of a large structure. A larger one could include
+matching words from subsequent objects. Where available, the next symbol limits this risk. With
+a text-only table, the window usually reaches the cap unless a section marker or a name supplied
+by an earlier step falls within it.
+
+![With a full table, the next kallsyms symbol limits the window and gives a BOUND claim. With a text-only table, the window can extend beyond the structure to the 16 KiB limit.](../assets/diagrams/anchor-window-bound.svg)
+
+**Worked example** (illustrative). Suppose `init_task` starts at `0xffffffff82a0c140`. With the
+next symbol 0x2a40 bytes above this address, the window contains 1,352 words on x86_64. The
+solver records 0x2a40 as a `BOUND` for `sizeof(task_struct)` with the evidence
+*"init_task+0x2a40 == &… (next kallsyms symbol)"*.
 
 **Pinned by.** [`test_next_after_and_window_length`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_sizes.py#L38),
 [`test_size_bound_claim_from_the_next_symbol`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_sizes.py#L54),
@@ -324,32 +358,35 @@ and [`test_tiny_per_cpu_addresses_never_match`](https://github.com/monkeywave/pa
 
 ### `symbol` rules {#kind-symbol}
 
-**What is read.** Every word of the window, compared with the addresses the rule's target names
-resolve to.
+**What is read.** The solver compares each word in the window with the addresses of the named
+targets.
 
-**The check.** [`rule_targets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L235)
-widens the targets by the architecture's `required_symbol_aliases`. The names resolve to a set of
-addresses; if the set is empty the rule is refused as *"<rule>: target(s) <names> not in
-kallsyms"* before any counting
-([`_resolve_rule`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L290)).
-Otherwise every word equal to one of the addresses is a hit
-([`_symbol_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L341)),
-with evidence such as `init_task+0x7d0 == &init_fs`. The hits are then [counted](#counting).
+**The check.** The function
+[`rule_targets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L235)
+extends the target list with `required_symbol_aliases` for the architecture. If none of these
+names resolves to an address,
+[`_resolve_rule`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L290)
+reports *"`<rule>`: target(s) `<names>` not in kallsyms"* before counting. Otherwise, each word
+equal to any address in the set gives one match
+([`_symbol_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L341)).
+The solver records evidence such as `init_task+0x7d0 == &init_fs`. The matches are then
+[counted](#counting).
 
-**Why it works.** A designated initialiser writes the address of one named static into one
-member: [`fs`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L125) is `&init_fs`,
-[`files`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L126) is `&init_files`,
-[`thread_pid`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L143) is
-`&init_struct_pid`. The compiler places that value at the member's offset, whatever the offset is
-on this build. Aliases at one address match as one address, so
-`init_stack`/`init_thread_union` yield one hit, not two.
+**Why it works.** The initialiser assigns `&init_fs` to
+[`fs`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L125), `&init_files` to
+[`files`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L126) and
+`&init_struct_pid` to
+[`thread_pid`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L143). The
+compiler stores each value at the offset of the corresponding member in this build. Since the
+solver compares addresses, a word that matches both `init_stack` and `init_thread_union` at the
+same address still counts only once.
 
-**Illustration.** [`init-task-words.svg`](#instance-addresses) above: each hit row is one `symbol`
-match.
+**Illustration.** In [`init-task-words.svg`](#instance-addresses) above, each highlighted
+matching row represents one `symbol` match.
 
-**Worked example** (illustrative). In a 0x2a40-byte `init_task` window exactly one word,
-at +0x7e8, equals `&init_nsproxy`. The rule expects one hit, so `task_struct.nsproxy` is `EXACT` at
-+0x7e8, pointer-wide.
+**Worked example** (illustrative). In a window of 0x2a40 bytes at `init_task`, only the word at
++0x7e8 equals `&init_nsproxy`. The rule expects one match. It assigns `task_struct.nsproxy` the
+`EXACT` tier at +0x7e8 with a width of one pointer.
 
 **Pinned by.** [`test_tiers_follow_the_rule_kinds`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L111),
 [`test_alias_sets_match_by_address_and_name_every_alias`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L170),
@@ -358,32 +395,39 @@ and [`test_x86_64_resolves_the_alias_sets_the_table_used_to_spell`](https://gith
 
 ### `boundary` rules {#kind-boundary}
 
-**What is read.** The words of `init_mm`, compared with the labels the architecture lists for a
-role.
+**What is read.** For each boundary, the solver compares words in `init_mm` with the
+corresponding labels for the architecture.
 
-**The check.** A `boundary` rule carries a role (`start_code` or `brk`) and no targets.
-`rule_targets` takes the names from `init_mm_boundary_aliases`
-([`anchors.py#L243-L244`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L243-L244)),
-and from there the rule is matched and counted like a `symbol` rule. The lists are architecture
-data: `_text`/`_stext` for `start_code` and `_end` for `brk` on every port
-([`base.py#L42`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L42)),
-plus `startup_64` and `__brk_base` on x86_64 and `__brk_base` on x86_32.
+**The check.** A `boundary` rule specifies a role, `start_code` or `brk`, without listing
+explicit targets. The function `rule_targets` obtains the target names from
+`init_mm_boundary_aliases`
+([`anchors.py#L243-L244`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L243-L244)).
+The solver then applies the same matching and counting rules as for `symbol`.
 
-**Why these labels.** The kernel fills the four boundaries at boot through
-[`setup_initial_init_mm`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L50). x86
-passes `_text`, `_etext`, `_edata` and the value of `_brk_end`
-([`setup_initial_init_mm`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/setup.c#L843));
-arm64 passes `_stext`, `_etext`, `_edata` and `_end`
+All architectures use `_text` and `_stext` for `start_code` and `_end` for `brk`
+([`base.py#L42`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/base.py#L42)).
+On x86_64, `startup_64` is also a possible start of code. Both x86_64 and x86_32 include
+`__brk_base` for `brk`.
+
+**Why these labels.** During boot,
+[`setup_initial_init_mm`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L50) sets
+four boundaries. The x86 implementation passes `_text`, `_etext`, `_edata` and the value of
+`_brk_end`
+([`setup_initial_init_mm`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/setup.c#L843)).
+On arm64, the arguments are `_stext`, `_etext`, `_edata` and `_end`
 ([`setup_initial_init_mm`](https://elixir.bootlin.com/linux/v6.12/source/arch/arm64/kernel/setup.c#L280)).
-`startup_64` is a second name at `_text`. `_brk_end` equals `__brk_base` unless early boot
-reserved brk pages; if it did, no listed label equals the word and the rule refuses on its count.
-`end_code` and `end_data` have one spelling everywhere, so they are plain `symbol` rules.
+
+The symbol `startup_64` shares the address of `_text`. Unless early boot reserved brk pages,
+`_brk_end` equals `__brk_base`. After such a reservation, the stored value can differ from every
+listed label and the count check fails. The labels for `end_code` and `end_data` have the same
+spelling on all architectures, so these members use ordinary `symbol` rules.
 
 ![init_mm's words: pgd matched to init_top_pgt through the x86_64 alias, two self-pointing list heads of which the second is mmlist, start_code and brk matched through the boundary roles, end_code, end_data and user_ns matched by symbol](../assets/diagrams/anchor-init-mm-words.svg)
 
-**Worked example** (illustrative). On x86_64 the role `start_code` resolves to `_text`,
-`_stext` and `startup_64`. `_text` and `startup_64` share `0xffffffff81000000`, and one word of
-`init_mm`, at +0x100, holds it: `mm_struct.start_code` is `EXACT` at +0x100.
+**Worked example** (illustrative). On x86_64, `start_code` has the candidate names `_text`,
+`_stext` and `startup_64`. Both `_text` and `startup_64` refer to `0xffffffff81000000`. One word
+in `init_mm` contains this address at +0x100. The solver thus identifies `mm_struct.start_code`
+as `EXACT` at +0x100.
 
 **Pinned by.** [`test_boundary_rules_carry_a_role_and_no_targets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_rules.py#L135),
 [`test_a_boundary_rule_without_a_role_resolves_nothing`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L662)
@@ -391,28 +435,31 @@ and [`test_aarch64_resolves_only_the_generic_names`](https://github.com/monkeywa
 
 ### `string` rules {#kind-string}
 
-**What is read.** The window's raw bytes, at every byte offset, not only at pointer-aligned
-ones.
+**What is read.** The solver examines the raw bytes at every offset in the window, including
+unaligned offsets.
 
-**The check.** [`_string_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L366)
-searches for each target string followed by a NUL. The one `string` rule is `task_struct.comm`,
-with the targets `swapper/0` and `swapper`
-([`IDLE_TASK_COMMS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/layout_claims.py#L40))
-and a width of `TASK_COMM_LEN`, 16 bytes. It expects one hit.
+**The check.** The function
+[`_string_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L366)
+searches for each target string and its terminating NUL. The only `string` rule applies to
+`task_struct.comm`. It requires exactly one match for `swapper/0` or `swapper`
+([`IDLE_TASK_COMMS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/layout_claims.py#L40)).
+The width is 16 bytes (`TASK_COMM_LEN`).
 
-**Why these strings.** The initialiser names the task
-[`INIT_TASK_COMM`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/init_task.h#L38),
-`"swapper"`, and the scheduler renames the boot CPU's idle task with
-[`"%s/%d", INIT_TASK_COMM`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/core.c#L7742),
-so a running modern kernel reads `swapper/0`; 2.6.26 keeps the bare name. The NUL is part of each
-needle, so `swapper` cannot match as the prefix of `swapper/0`: at most one spelling hits at any
-offset ([comm pinning](../reference/glossary.md#comm-pinning)).
+**Why these strings.** The initialiser sets `comm` to
+[`INIT_TASK_COMM`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/init_task.h#L38)
+(`"swapper"`). On modern SMP kernels, the scheduler uses
+[`"%s/%d", INIT_TASK_COMM`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/core.c#L7742)
+to rename the idle task of the boot CPU to `swapper/0`. Kernels built without SMP and older
+versions such as 2.6.26 retain the bare name.
 
-![The window's bytes at +0x7b8 read swapper/0 and a NUL; the needle swapper/0 with its NUL matches, the needle swapper with its NUL does not because the eighth byte is a slash](../assets/diagrams/anchor-string-needles.svg)
+Including the NUL prevents `swapper` from matching the prefix of `swapper/0`. At any given
+offset, only one spelling can match (see [comm pinning](../reference/glossary.md#comm-pinning)).
 
-**Worked example** (illustrative). The window holds `swapper/0\0` at +0x7b8 and no other idle
-name: one hit, `task_struct.comm` is `EXACT` at +0x7b8, 16 bytes wide. A window that also held
-`swapper\0` at +0x1f40 would count two hits and refuse.
+![The window contains swapper/0 and a NUL at +0x7b8. The eighth byte is a slash, so only the longer NUL-terminated pattern matches.](../assets/diagrams/anchor-string-needles.svg)
+
+**Worked example** (illustrative). The only idle name in the window is `swapper/0\0` at +0x7b8.
+This single match identifies `task_struct.comm` as `EXACT` at +0x7b8 with a width of 16 bytes.
+If the window also contained `swapper\0` at +0x1f40, the two matches would cause a refusal.
 
 **Pinned by.** [`test_bare_swapper_comm_pins_comm_on_a_pre_per_cpu_kernel`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L292),
 [`test_swapper_slash_0_comm_yields_exactly_one_hit`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L302)
@@ -420,75 +467,86 @@ and [`test_both_comm_spellings_in_one_window_refuse_with_two_hits`](https://gith
 
 ### `self_list` rules {#kind-self-list}
 
-**What is read.** Each pair of adjacent words as a [`list_head`](../reference/glossary.md#list-head)
-and, for a live one, the words at the two nodes it points to.
+**What is read.** The solver treats each pair of adjacent words as a possible
+[`list_head`](../reference/glossary.md#list-head). For a candidate live list, it also reads the
+links in the two nodes that the pair references.
 
-**The check.** [`_list_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L380)
-counts a head whose `next` and `prev` both equal its own address (a
-[detached list head](../reference/glossary.md#detached-list-head)) as a hit with two witnesses. A
-head whose two words are both kernel addresses outside the span kallsyms names is a
-[live list head](../reference/glossary.md#live-list-head) candidate
+**The check.** If both `next` and `prev` contain the address of the head,
+[`_list_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L380)
+counts one match with two witnesses (a
+[detached list head](../reference/glossary.md#detached-list-head)). If both words contain kernel
+addresses outside the span of the indexed symbols, the pair is a candidate
+[live list head](../reference/glossary.md#live-list-head)
 ([`_live_list_hit`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L394)).
-It is a hit only when `next->prev` or `prev->next` points back at it, with one witness per
-verified back-link. Those pointees are in slab, so through Tier A no live head is ever a hit. The
-claim is two pointers wide. The one `self_list` rule is `mm_struct.mmlist`, expect 2, the first
-hit unnamed.
 
-**Why it works.** [`LIST_HEAD_INIT`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/list.h#L23)
-points both words at the head itself. In `init_mm` that holds for
-[`mmlist`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L41) and for the wait list of
-[`mmap_lock`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L876), which
-is declared first. Once the system swaps, `mmlist` links slab `mm_struct`s and turns live; the
-back-link test still finds it.
+At least one of `next->prev` and `prev->next` must point back to the head. Each verified link
+adds one witness. Tier A cannot follow these pointers into the slab, so a live list requires
+Tier B. The only `self_list` rule, `mm_struct.mmlist`, expects 2 matches. It leaves the first
+unnamed and assigns the second a claim that spans two pointers.
 
-**Illustration.** `anchor-init-mm-words.svg` [above](#kind-boundary) shows both self-pointing
-heads.
+**Why it works.** The macro
+[`LIST_HEAD_INIT`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/list.h#L23) sets
+both pointers to the address of the list head. In `init_mm`, this applies to
+[`mmlist`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L41) and the wait list of
+[`mmap_lock`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L876),
+which precedes it in declaration order. Once the system swaps, `mmlist` can link `mm_struct`
+objects in the slab. The links back to the head then identify the live list.
 
-**Worked example** (illustrative). `init_mm` reads its own address plus 0x78 twice at +0x78, and
-its own address plus 0xd0 twice at +0xd0. Two hits, expect 2: +0x78 names nothing and
-`mm_struct.mmlist` is `ORDINAL` at +0xd0, 16 bytes wide.
+**Illustration.** The diagram `anchor-init-mm-words.svg` [above](#kind-boundary) shows both list
+heads pointing to themselves.
+
+**Worked example** (illustrative, 64-bit). At +0x78, two words in `init_mm` contain its base
+address plus 0x78. At +0xd0, the corresponding pair contains the base plus 0xd0. The expected
+count of 2 is satisfied. The solver leaves +0x78 unnamed and assigns `mm_struct.mmlist` the
+`ORDINAL` tier at +0xd0 with a width of 16 bytes.
 
 **Pinned by.** [`test_live_mmlist_is_pinned_with_both_back_links`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L603)
 and [`test_a_list_head_with_no_back_link_is_not_live`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L748).
 
 ### Counting hits: `expect`, `inner words` and the claim {#counting}
 
-**What is read.** The hits one rule found, sorted by offset.
+**What is read.** The solver orders the matches of a single rule by offset.
 
-**The check.** [`_resolve_counted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L422):
+**The check.** The function
+[`_resolve_counted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L422)
+applies three rules.
 
-1. The number of hits must equal `expect` exactly. Otherwise the rule is refused as
-   *"<rule>: expected <n> <kind> hit(s) in <instance>, found <m> (<offsets>)"*, and none of its
-   members is claimed.
-2. A rule with no `ordinal` tuple has `expect` 1, and its hit is an `EXACT` claim.
-3. A rule with an `ordinal` tuple pairs the names with the hits in ascending offset. Each named
-   position becomes an `ORDINAL` claim; a `None` position must be hit but claims nothing.
+1. The count must equal `expect`. Otherwise, the rule reports *"`<rule>`: expected `<n> <kind>`
+   hit(s) in `<instance>`, found `<m> (<offsets>)`"* and assigns none of its members.
+2. Without an `ordinal` tuple, `expect` is 1. The single match gives an `EXACT` claim.
+3. With an `ordinal` tuple, the solver assigns the names to the matches in order of increasing
+   offset. Each named position gives an `ORDINAL` claim. A `None` position requires a match but
+   produces no claim.
 
-The claim's offset is the hit's offset minus `inner_words` pointer-sized words
-([`_claim`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L451)).
-Its width is the rule's own (16 for `comm`), two pointers for a `self_list`, unknown when
-`inner_words` is set, and one pointer otherwise
+To obtain the member offset,
+[`_claim`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L451)
+subtracts `inner_words` pointer-sized words from the matching offset. The width is the explicit
+width in the rule (16 for `comm`), two pointers for a `self_list`, unknown when `inner_words` is
+set and one pointer otherwise
 ([`_claim_width`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L468)).
-A rule whose members a resolver already claimed or refused is skipped
+The solver skips rules for members that a resolver has already identified or refused
 ([`_already_settled`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L315)).
 
-**Why these counts.** No count is tuned. Each `expect` is the number of times the initialiser
-writes the value: one `.fs = &init_fs`, two
+**Why these counts.** The initialiser determines `expect`. It assigns `.fs = &init_fs` once and
+uses two
 [`RCU_POINTER_INITIALIZER`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L121)
-lines for the credentials, one entry per pid type before 4.19. A count above `expect` means some
-other word holds the value; a count below it means the window lost one. Either way the rule cannot
-say which word is which, so it refuses. `inner_words` comes from a member's own layout: a
-[`pid_link`](https://elixir.bootlin.com/linux/v4.18/source/include/linux/pid.h#L70) is a two-word
-`hlist_node` followed by the `pid` pointer, and a
-[`upid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/pid.h#L50) holds the `int nr`
-(padded to a word) before [`ns`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/pid.h#L52).
+lines for the credentials. Before v4.19, it also initialised one entry for each PID type. More
+matches indicate an additional occurrence of the value. Fewer matches leave part of the expected
+set missing. In either case, the solver cannot assign the names reliably.
 
-**Illustration.** [`init-task-words.svg`](#instance-addresses): one hit becomes `EXACT`, the two
-`init_cred` hits `ORDINAL` 1/2 and 2/2.
+The member layout determines `inner_words`. A
+[`pid_link`](https://elixir.bootlin.com/linux/v4.18/source/include/linux/pid.h#L70) starts with
+a two-word `hlist_node` followed by the `pid` pointer. In a
+[`upid`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/pid.h#L50), the field
+`int nr` occupies a word including any padding before
+[`ns`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/pid.h#L52).
 
-**Worked example** (illustrative). `pid.numbers` matches `&init_pid_ns` once, at +0x60 of
-`init_struct_pid`. `inner_words` is 1, so on x86_64 the claim is `pid.numbers` at +0x58, width
-unknown.
+**Illustration.** In [`init-task-words.svg`](#instance-addresses), a single match gives an
+`EXACT` claim. The two `init_cred` matches give `ORDINAL` claims 1/2 and 2/2.
+
+**Worked example** (illustrative). The value `&init_pid_ns` occurs once at +0x60 in
+`init_struct_pid`. For `pid.numbers`, `inner_words` equals 1. Subtracting one word on x86_64
+gives +0x58 for `pid.numbers`. The width remains unknown.
 
 **Pinned by.** [`test_wrong_hit_count_refuses_the_whole_set_naming_candidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L241),
 [`test_pid_numbers_is_one_word_before_its_namespace_pointer`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L231),
@@ -497,28 +555,37 @@ and [`test_ordinal_rules_name_exactly_expect_positions`](https://github.com/monk
 
 ### `since` and `until` {#version-bounds}
 
-**What is read.** The run's kernel version, parsed to a `(major, minor)` release
-([`_release_of`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L251)).
+**What is read.** The function
+[`_release_of`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L251)
+extracts the `(major, minor)` pair from the kernel version.
 
-**The check.** [`applies_to`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L90)
-keeps a rule when `since <= release < until`. A rule outside its range is not evaluated and leaves
-no refusal. On that kernel the member does not exist under that name, or nothing writes the
-target into it. With no release, every bounded rule is
-refused as *"<rule>: kernel version unknown"* and the unbounded rules still run
+**The check.** The function
+[`applies_to`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L90)
+tests `since <= release < until` for the limits that the rule specifies. Outside this interval,
+the solver skips the rule without recording a refusal. On that release, the member can be
+absent, have a different name or receive a different value.
+
+If the release is unknown, the solver reports *"`<rule>`: kernel version unknown"* for every
+bounded rule. The remaining rules still apply
 ([`anchors.py#L213-L218`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L213-L218)).
-The ranges are in [Versioned rules](#versioned-rules).
+See [Versioned rules](#versioned-rules) for the intervals.
 
-**Why these releases.** Each bound is the release where the initialiser changed: `thread_pid`
-replaced the [`pids`](https://elixir.bootlin.com/linux/v4.18/source/include/linux/sched.h#L778)
-array in 4.19, [`pid_ns_for_children`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L39)
-replaced `pid_ns` in 3.11, [`cgroup_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L44)
-arrived in 4.6, [`time_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L47) in
-5.6, `init_mm`'s [`user_ns`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L45) in
-4.10, and 3.16 stopped writing `init_mm.owner`. A rule is not guessed across a boundary because the
-wrong rule would pin a member that does not exist, or miss one that does.
+**Why these releases.** Each limit corresponds to a change in the initialiser. In v4.19,
+`thread_pid` replaced the
+[`pids`](https://elixir.bootlin.com/linux/v4.18/source/include/linux/sched.h#L778) array. In
+v3.11,
+[`pid_ns_for_children`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L39)
+replaced `pid_ns`. The kernel added
+[`cgroup_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L44) in v4.6,
+[`time_ns`](https://elixir.bootlin.com/linux/v6.12/source/kernel/nsproxy.c#L47) in v5.6 and
+[`user_ns`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L45) in `init_mm` in
+v4.10. From v3.16 onwards, the boot code no longer assigned `&init_task` to `init_mm.owner`.
+Applying a rule on the wrong side of a version boundary could identify a nonexistent member or
+omit a valid one.
 
-**Worked example.** A 4.18 kernel applies `task_struct.pids` and skips `thread_pid`. A run
-without a version applies neither and records both as *"… kernel version unknown"*.
+**Worked example.** For v4.18, the solver applies the `task_struct.pids` rule and skips
+`thread_pid`. Without a release, it skips both rules and records *"… kernel version unknown"*
+for each.
 
 **Pinned by.** [`test_pid_rules_split_at_4_19`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_rules.py#L57),
 [`test_nsproxy_pid_ns_rename_at_3_11`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_rules.py#L66),
@@ -527,34 +594,38 @@ and [`test_unknown_kernel_version_withholds_bounded_rules_only`](https://github.
 
 ### Ordinal sets {#ordinal-sets}
 
-An *ordinal set* is a group of members that the evidence finds as a set but cannot tell apart;
-names go to positions by upstream declaration order, and every named member is
-[`ORDINAL`](../reference/glossary.md#layout-tier). The [order witness](index.md#the-randstruct-check)
-withholds them all when the `EXACT` pins contradict that order. Every set in the code:
+An *ordinal set* consists of members whose positions the evidence identifies as a group. To
+distinguish them, the solver assigns names in upstream declaration order. Each member identified
+by order receives the [`ORDINAL`](../reference/glossary.md#layout-tier) tier. If the `EXACT`
+offsets contradict that order, the [order witness](index.md#the-randstruct-check) withholds all
+such claims. The following table lists the sets in the implementation.
 
 | Set | Rule or resolver | Count | Assignment |
 |---|---|---|---|
 | `task_struct.{real_cred,cred}` | `symbol` on `init_cred` ([`rules.py#L184-L186`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L184-L186)) | expect 2 | lower offset `real_cred`, higher `cred` |
-| `task_struct.pids` (before 4.19) | `symbol` on `init_struct_pid`, `inner_words` 2 ([`rules.py#L173-L183`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L173-L183)) | expect 3 | the first hit names `pids`; the other two must exist and name nothing |
+| `task_struct.pids` (before 4.19) | `symbol` on `init_struct_pid`, `inner_words` 2 ([`rules.py#L173-L183`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L173-L183)) | expect 3 | The first match identifies `pids`. The other two matches must exist and remain unnamed. |
 | `nsproxy.{time_ns,time_ns_for_children}` (from 5.6) | `symbol` on `init_time_ns` ([`rules.py#L221-L230`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L221-L230)) | expect 2 | lower `time_ns`, higher `time_ns_for_children` |
-| `mm_struct.mmlist` | `self_list` on `init_mm` ([`rules.py#L204`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L204)) | expect 2 | the first (the `mmap_lock` wait list) names nothing, the second is `mmlist` |
-| `task_struct.{real_parent,parent,group_leader}` | the hop places them ([`anchors.py#L709-L711`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L709-L711)) | by position | `group_leader` `EXACT`; `real_parent` and `parent` `ORDINAL` |
+| `mm_struct.mmlist` | `self_list` on `init_mm` ([`rules.py#L204`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L204)) | expect 2 | The first match, the `mmap_lock` wait list, remains unnamed. The second identifies `mmlist`. |
+| `task_struct.{real_parent,parent,group_leader}` | the link to kthreadd ([`anchors.py#L709-L711`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L709-L711)) | by position | `group_leader` is `EXACT`. Both `real_parent` and `parent` are `ORDINAL`. |
 | the same triple, without the hop | `self` on `init_task` ([`rules.py#L187`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L187)) | expect 3 | all three `ORDINAL`, in declaration order |
 | `task_struct.{ptraced,ptrace_entry}` | the hop, by position after `sibling` ([`anchors.py#L538-L539`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L538-L539)) | 2 self-lists | `sibling` + 3 words, then + 5 words |
-| `fdtable.fd`, `files_struct.fd_array` | the `init_files` resolver ([`anchors.py#L815-L818`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L815-L818)) | by position | `fd` one pointer into `fdtab`; `fd_array` is that word's target |
-| `cred.{suid,sgid,euid,egid,fsuid,fsgid}` | the population leg's id octet ([`population.py#L880`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L880)) | 6 slots after `gid` | `CRED_ID_MEMBERS` order; see [Leg A: population](leg-a-population.md) |
+| `fdtable.fd`, `files_struct.fd_array` | the `init_files` resolver ([`anchors.py#L815-L818`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L815-L818)) | by position | `fd` lies one pointer-sized word into `fdtab`. It points to `fd_array`. |
+| `cred.{suid,sgid,euid,egid,fsuid,fsgid}` | the eight ID fields in the population stage ([`population.py#L880`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L880)) | 6 slots after `gid` | Order from `CRED_ID_MEMBERS` (see [Leg A: population](leg-a-population.md)) |
 
-**Why ordinal and not exact.** Within each set the observed values are identical, so nothing in
-memory separates the members. `real_cred` and `cred` both read `&init_cred`. `real_parent` and
-`parent` read `&init_task` in `init_task`, in kthreadd and in PID 1, whose parent is `init_task`
-on both counts; `group_leader` alone reads the task itself in each child, so it is `EXACT`.
-`ptraced` and `ptrace_entry` are two empty lists. The six ids after `gid` are all 0 for root. Only
-declaration order, for example
-[`real_parent`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1032) before
-[`parent`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1035), names them.
-The population leg re-emits `group_leader` as `EXACT` and the parent pair as `ORDINAL` once the
-whole ring agrees ([`_promote_anchors`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L925)),
-which adds witnesses but not a tier.
+**Why ordinal and not exact.** Several members can contain the same value. Both `real_cred` and
+`cred` contain `&init_cred`. The two parent pointers, `real_parent` and `parent`, refer to
+`init_task` in the idle task, kthreadd and PID 1. In each child, only `group_leader` points to
+the task itself. This gives the member the `EXACT` tier when the child checks succeed.
+
+Similarly, `ptraced` and `ptrace_entry` are both empty lists, and the six IDs after `gid` are
+all 0 for root. In these cases, only the declaration order, e.g.
+[`real_parent`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1032)
+before [`parent`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1035),
+distinguishes the names. Once the task ring confirms the result, the population stage records
+`group_leader` as `EXACT` and both parent pointers as `ORDINAL`
+([`_promote_anchors`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L925)).
+For a triple identified by position, this adds witnesses without changing the tiers. After the
+counting fallback, the same check can promote `group_leader` from `ORDINAL` to `EXACT`.
 
 **Pinned by.** [`test_ordinal_pairs_follow_declaration_order`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L178),
 [`test_pre_4_19_pids_array_is_ordinal_from_its_first_hit`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L188),
@@ -563,58 +634,70 @@ and [`test_every_id_of_the_verified_octet_is_claimed_in_declaration_order`](http
 
 ### `deref_hop` rules: the kthreadd hop {#kind-deref-hop}
 
-**What is read.** `init_task`'s words, kthreadd's task base and, for `tasks`, the `prev` word of
-kthreadd's node at each live offset.
+**What is read.** The solver examines the words of `init_task` and the base address of
+kthreadd's task. To identify `tasks`, it also reads the `prev` pointer in kthreadd's list node
+at each candidate offset.
 
-**The check.** The five `deref_hop` rules (`children`, `sibling`, `tasks`, `ptraced`,
-`ptrace_entry`) are never counted; [`_resolve_task_links`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L481)
-settles them.
+**The check.** The function
+[`_resolve_task_links`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L481)
+resolves the five `deref_hop` members (`children`, `sibling`, `tasks`, `ptraced` and
+`ptrace_entry`) separately from the counted rules.
 
-1. **kthreadd's base** ([`_kthreadd_base`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L491)):
-   the task rule D derived, else the pointer read from `kthreadd_task`. It must be a non-NULL
-   kernel virtual address, or all five members are refused together.
-2. **`children` and `sibling`** ([`_resolve_children`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L501)):
-   a word at offset ≥ one pointer qualifies when `word − kthreadd` is the offset of a
-   self-pointing list head in `init_task`. Exactly one word may qualify. That offset is
-   `sibling`, and the word sits at `children.prev`, so `children` is one word lower. Both are
-   `EXACT`, two pointers wide.
-3. **`ptraced` and `ptrace_entry`** ([`_resolve_ptrace_pair`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L523)):
-   the word at `sibling` + 2 words must equal `&init_task`, and the heads at `sibling` + 3 words
-   and `sibling` + 5 words must be self-pointing. Both are then `ORDINAL`.
-4. **`tasks`** ([`_resolve_tasks`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L544)):
-   the live heads other than `children`. One live head is `EXACT`, with one more witness when
-   kthreadd's node there has `prev == init_task.tasks.next`
+1. **Locate kthreadd**
+   ([`_kthreadd_base`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L491)).
+   Use the task address derived by rule D when available. Otherwise, read the pointer in
+   `kthreadd_task`. The address must be a non-NULL kernel virtual address. Without one, the
+   solver declines all five members together.
+2. **Locate `children` and `sibling`**
+   ([`_resolve_children`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L501)).
+   At each offset of at least one pointer, calculate `word − kthreadd`. Exactly one result must
+   equal the offset of a self-pointing list head in `init_task`. This result identifies
+   `sibling`. The matching word is `children.prev`, so `children` starts one word earlier. Both
+   members are `EXACT` and two pointers wide.
+3. **Check `ptraced` and `ptrace_entry`**
+   ([`_resolve_ptrace_pair`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L523)).
+   Two words after the start of `sibling`, the value must equal `&init_task`. The list heads at
+   `sibling` + 3 words and `sibling` + 5 words must point to themselves. Both claims are then
+   `ORDINAL`.
+4. **Identify `tasks`**
+   ([`_resolve_tasks`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L544)).
+   Exclude `children` from the live heads. One remaining head gives an `EXACT` claim. If the
+   node in kthreadd satisfies `prev == init_task.tasks.next`, it adds a witness
    ([`_kthreadd_on_ring`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L570)).
-   Several live heads are narrowed to those that pass that test, and exactly one must remain.
-   With none live, `tasks` is refused; through Tier A no head is ever live.
+   With several live heads, exactly one must pass this test. If none is live, the solver
+   declines `tasks`. Tier A alone cannot verify a live list.
 
-**Why it works.** `rest_init` starts PID 1 as
-[`kernel_init`](https://elixir.bootlin.com/linux/v6.12/source/init/main.c#L712) and then
-[`kthreadd`](https://elixir.bootlin.com/linux/v6.12/source/init/main.c#L725), and `copy_process`
-appends each new child to its parent's `children` with
-[`list_add_tail`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2571). Idle tasks have pid 0 and skip that
-step ([`p->pid`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2549)), so
-`init_task` has exactly these two children and `children.prev` points at kthreadd's
-[`sibling`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1041). In
-`init_task` itself `sibling` is empty and points at itself. The same `copy_process` appends every
-task to `init_task.tasks`
-([`tasks`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2572)), so kthreadd is two
-hops along that ring. Declaration order puts
+**Why it works.** The function `rest_init` starts PID 1 as
+[`kernel_init`](https://elixir.bootlin.com/linux/v6.12/source/init/main.c#L712) and then starts
+[`kthreadd`](https://elixir.bootlin.com/linux/v6.12/source/init/main.c#L725). Each call to
+`copy_process` that links a child appends its `sibling` node to the parent's `children` list
+with [`list_add_tail`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2571). Idle
+tasks have PID 0 and skip this step
+([`p->pid`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2549)). Consequently,
+`init_task` has these two children and `children.prev` points to the
+[`sibling`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1041) node of
+kthreadd. In `init_task` itself, `sibling` remains empty and points to itself.
+
+The same `copy_process` code links the processes into `init_task.tasks`
+([`tasks`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2572)), placing kthreadd
+two steps from the head. In declaration order,
 [`group_leader`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1042),
 [`ptraced`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1050) and
-[`ptrace_entry`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1051) directly
-after `sibling`.
+[`ptrace_entry`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1051)
+immediately follow `sibling`.
 
-![init_task's words from +0x5a0: children.prev holds kthreadd's base plus 0x5c0, a self-list offset, so sibling is +0x5c0 and children +0x5b0; real_parent and parent sit two and one words before children, group_leader two words after sibling, and ptraced and ptrace_entry are the self-lists after it; kthreadd's task confirms the parent and leader slots](../assets/diagrams/anchor-children-hop.svg)
+![In init_task, children.prev contains kthreadd's base plus 0x5c0. A self-pointing list at this offset identifies sibling at +0x5c0 and children at +0x5b0. Starting at +0x5a0, real_parent and parent precede children by two words and one word. Two words after sibling, group_leader precedes the self-pointing ptraced and ptrace_entry lists. The task of kthreadd confirms the parent and leader slots.](../assets/diagrams/anchor-children-hop.svg)
 
-The `tasks` ring itself is drawn in the shared figure:
+The following figure shows the corresponding `tasks` ring.
 
 ![The task ring: init_task, PID 1, kthreadd and the last task linked through the tasks list_head, with next and prev pointing at embedded nodes](../assets/diagrams/task-ring.svg)
 
-**Worked example** (illustrative). kthreadd's base is `0xffff8880041a8000`. The word at
-`init_task+0x5b8` holds `0xffff8880041a85c0`; minus the base that is 0x5c0, and
-`init_task+0x5c0` points at itself. So `sibling` is +0x5c0 and `children` +0x5b0. +0x5d0 holds
-`&init_task`, and +0x5d8 and +0x5e8 point at themselves: `ptraced` +0x5d8, `ptrace_entry` +0x5e8.
+**Worked example** (illustrative). The base address of kthreadd's task is `0xffff8880041a8000`.
+Subtracting it from `0xffff8880041a85c0`, the value at `init_task+0x5b8`, gives 0x5c0. The head
+at `init_task+0x5c0` points to itself. This places `sibling` at +0x5c0 and `children` at +0x5b0.
+
+At +0x5d0, the word contains `&init_task`. The next two heads point to themselves, identifying
+`ptraced` at +0x5d8 and `ptrace_entry` at +0x5e8.
 
 **Pinned by.** [`test_hop_fixes_children_sibling_tasks_and_the_parent_triple`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L351),
 [`test_two_words_reaching_a_self_list_in_kthreadd_refuse_children_and_sibling`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L709),
@@ -625,41 +708,51 @@ and [`test_kthreadd_task_absent_from_kallsyms_refuses_the_hop`](https://github.c
 
 ### `self` rules: the parent triple {#kind-self}
 
-**What is read.** Words of `init_task` equal to `init_task`'s own address
-([self-pointers](../reference/glossary.md#self-pointer)), and the same slots in kthreadd's task and
-in PID 1's.
+**What is read.** The solver examines words that contain the address of `init_task` itself
+([self-pointers](../reference/glossary.md#self-pointer)). It also checks the corresponding
+positions in the tasks of kthreadd and PID 1 when the links identify them.
 
-**The check.** When the hop placed `children` and `sibling`, the triple is placed by position,
-not counted ([`_resolve_parent_triple`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L613)):
-`real_parent` = `children` − 2 words, `parent` = `children` − 1 word, `group_leader` =
-`sibling` + 2 words ([`_triple_slots`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L628)).
-All three slots must be self-pointers in `init_task`. Each child the hop reaches, kthreadd and,
-once `tasks` is pinned, the task `tasks.next` names, must read `&init_task` in both parent slots
-and its own base in the leader slot
-([`_triple_failures`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L654)).
-Any failure refuses the triple with every failure named, and no fallback runs. Self-pointers
-outside the three slots are listed in the evidence as excluded. Without the hop, the `self` rule
-counts the window instead: exactly three self-pointers, all `ORDINAL`
+**The check.** Once `children` and `sibling` have known offsets,
+[`_resolve_parent_triple`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L613)
+uses the positions of the three members
+([`_triple_slots`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L628)).
+The offset of `real_parent` is two words before `children`. The next word is `parent`. Two words
+after the start of `sibling` lies `group_leader`. All three must point back to `init_task`.
+
+For kthreadd and, once `tasks` is known, the task identified by `tasks.next`,
+[`_triple_failures`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L654)
+checks both parent slots for `&init_task` and the leader slot for the child's own base. On any
+failure, the solver declines all three members and lists every failed check. It cannot then use
+the counting rule. The evidence identifies any self-pointers outside these positions as
+excluded.
+
+If the solver could not place the two list members, the `self` rule applies to the whole window
 ([`_self_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L358)).
+It requires exactly three self-pointers. All three claims are then `ORDINAL`.
 
-The child reads are in slab. Through Tier A they all fail, so with a named `kthreadd_task` but
-no page-table walk the triple is refused rather than counted.
+The child tasks reside in the slab. Even with a named `kthreadd_task`, Tier A alone cannot
+verify the children. Once the list positions are known, a missing page-table walk therefore
+causes the solver to decline the triple.
 
-**Why it works.** The initialiser sets
+**Why it works.** The initialiser assigns `&init_task` to
 [`real_parent`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L116),
 [`parent`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L117) and
-[`group_leader`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L120) to
-`&init_task`. PID 1 and kthreadd are children of `init_task` and lead their own thread groups,
-which is what the child test checks. Placing the triple by position rather than by count is what
-makes a stray self-pointer harmless.
+[`group_leader`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L120). PID 1 and
+kthreadd both have `init_task` as their parent and lead their own thread groups. The child
+checks use these relationships to distinguish the leader from the parents. Checking specific
+positions also prevents an additional self-pointer elsewhere from affecting the result.
 
-**Illustration.** `anchor-children-hop.svg` [above](#kind-deref-hop): the three slots around
-`children` and `sibling`, the child's confirming reads, and a stray self-pointer that is excluded.
+**Illustration.** The diagram `anchor-children-hop.svg` [above](#kind-deref-hop) shows the three
+positions around `children` and `sibling`, the confirming reads in a child and an excluded
+self-pointer.
 
-**Worked example** (illustrative). With `children` at +0x5b0 and `sibling` at +0x5c0 the slots are
-+0x5a0, +0x5a8 and +0x5d0. kthreadd reads `&init_task` at +0x5a0 and +0x5a8 and its own base at
-+0x5d0, and so does PID 1. `group_leader` is `EXACT` at +0x5d0; `real_parent` +0x5a0 and `parent`
-+0x5a8 are `ORDINAL`, each with three witnesses. A self-pointer at +0x1a48 is named as excluded.
+**Worked example** (illustrative). If `children` starts at +0x5b0 and `sibling` at +0x5c0, the
+three slots lie at +0x5a0, +0x5a8 and +0x5d0. In both kthreadd and PID 1, the first two slots
+contain `&init_task` and the third contains the base of the respective task.
+
+The solver assigns `group_leader` the `EXACT` tier at +0x5d0. The offsets +0x5a0 for
+`real_parent` and +0x5a8 for `parent` are `ORDINAL`. Each claim has three witnesses. The
+evidence lists a self-pointer at +0x1a48 as excluded.
 
 **Pinned by.** [`test_a_self_pointer_away_from_children_and_sibling_is_excluded`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L499),
 [`test_a_child_contradicting_the_triple_refuses_without_the_ordinal_fallback`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L520),
@@ -668,38 +761,49 @@ and [`test_without_the_hop_a_fourth_self_pointer_refuses_the_counted_triple`](ht
 
 ### `interior` rules: the `init_files` resolver {#kind-interior}
 
-**What is read.** The words of the `init_files` window that point strictly inside it.
+**What is read.** The solver examines words in the `init_files` window that point strictly
+inside it.
 
-**The check.** [`_interior_targets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L796)
-maps each such word to its target offset, leaving out both words of every self-pointing list
-head. [`_resolve_files_interiors`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L782)
-keeps the words whose target plus one pointer is itself an interior word. Exactly one must remain,
-or the four members are refused together as *"files_struct.{fdt,fdtab}: expected 1 interior
-pointer whose pointee holds an interior pointer, found <n> (…)"*. The survivor is `fdt` and its
-target `fdtab`, both `EXACT`. The word one pointer into `fdtab` is `fdtable.fd`, at offset one
-pointer, and its target is `fd_array`; both are `ORDINAL`
+**The check.** The function
+[`_interior_targets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L796)
+associates each such word with the offset of its target. It excludes both words of each
+self-pointing list head. For every remaining pointer,
+[`_resolve_files_interiors`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L782)
+examines the word one pointer width after the target. This word must also point into the window.
+
+Exactly one candidate must satisfy this condition. Otherwise, the resolver declines all four
+members with *"files_struct.{fdt,fdtab}: expected 1 interior pointer whose pointee holds an
+interior pointer, found `<n>` (…)"*. The matching word identifies `fdt` and its target
+identifies `fdtab`. Both are `EXACT`. At an offset of one pointer within `fdtab`, `fdtable.fd`
+points to `fd_array`. These two members are `ORDINAL`
 ([`_files_claims`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L805)).
 
-**Why it works.** [`init_files`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L454) sets
-[`fdt`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L456) to its own embedded
-[`fdtab`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/fdtable.h#L47). An
-`fdtable` opens with the 32-bit
-[`max_fds`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/fdtable.h#L27), so
-[`fd`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/fdtable.h#L28) lands one
-pointer-aligned word in, and the initialiser points it at
-[`fd_array`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/fdtable.h#L56). The other
-interior pointers, `close_on_exec`, `open_fds` and `full_fds_bits`, point at one-word bitmaps, and
-the word after each bitmap is another bitmap or an `fd_array` slot. `fd` and `fd_array` follow
-from `fdtab` by declaration order, so they are `ORDINAL`. The figure is laid out as in v6.12: the
-self-pointing `resize_wait` head it shows excluded is initialised only from v5.1, and before v4.4
-there is no `full_fds_bits`, so older builds hold fewer interior words (see
+**Why it works.** In
+[`init_files`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L454),
+[`fdt`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L456) points to the embedded
+[`fdtab`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/fdtable.h#L47). The first
+member of `fdtable` is the 32-bit
+[`max_fds`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/fdtable.h#L27). At the
+next pointer boundary,
+[`fd`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/fdtable.h#L28) points to
+[`fd_array`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/fdtable.h#L56). The
+other interior pointers, `close_on_exec`, `open_fds` and `full_fds_bits`, refer to one-word
+bitmaps. Each bitmap is followed by another bitmap or a slot of `fd_array`.
+
+The solver uses the declaration order in `fdtable` to locate `fd` and follows this pointer to
+`files_struct.fd_array`. Both assignments depend on that order and receive the `ORDINAL` tier.
+The diagram shows the v6.12 layout. Only kernels from v5.1 onwards initialise the excluded
+`resize_wait` head to point to itself. Before v4.4, `full_fds_bits` was absent, so earlier
+layouts contain fewer interior pointers (see
 [`files_struct.fdt`](fields/files_struct.fdt.md#details)).
 
-![init_files' words: five interior pointers, of which only fdt's target is followed by another interior pointer; the wait-queue list head is excluded](../assets/diagrams/anchor-init-files-interiors.svg)
+![Of the five interior pointers in init_files, only fdt points to a location followed by another interior pointer. The resolver excludes the wait-queue list head.](../assets/diagrams/anchor-init-files-interiors.svg)
 
-**Worked example** (illustrative, x86_64). Interior words sit at +0x20 (to +0x28), +0x30 (to
-+0xa0), +0x38, +0x40 and +0x48 (to +0x88, +0x90, +0x98). Only +0x28 + 8 = +0x30 is interior, so
-`fdt` is +0x20, `fdtab` +0x28, `fdtable.fd` +0x8 and `fd_array` +0xa0.
+**Worked example** (illustrative, x86_64). The words at +0x20 and +0x30 point to +0x28 and
++0xa0, respectively. Three more words at +0x38, +0x40 and +0x48 point to +0x88, +0x90 and +0x98.
+Only the first target has an interior pointer one word later, at +0x28 + 8 = +0x30. Thus, `fdt`
+lies at +0x20, `fdtab` at +0x28 and `fd_array` at +0xa0. Within the embedded table, `fdtable.fd`
+has offset +0x8.
 
 **Pinned by.** [`test_init_files_interior_chain`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L549),
 [`test_files_refuses_without_an_interior_chain`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L759)
@@ -707,56 +811,61 @@ and [`test_files_refuses_two_interior_chains`](https://github.com/monkeywave/pak
 
 ### Decoys {#decoys}
 
-Every decoy below ends in a refusal or an exclusion, never in a choice:
+The following cases show when a value can resemble an anchor and how the solver excludes it or
+declines the assignment.
 
 | Decoy | Where | What the code does |
 |---|---|---|
-| words of the next object | any window a text-only table leaves at the 16 KiB cap | extra hits break the count and the rule refuses; `tasks` is narrowed by the kthreadd test instead |
-| per-CPU symbols at small offsets such as `0x4000` | every instance | never indexed, so they bound no window and match no word |
-| tagged pointers (arm64 MTE, `KASAN_SW_TAGS`) | every word | masked before comparison, so a tagged word still equals its target |
-| aliases at one address | `symbol`, `boundary` | one address, one hit |
-| both idle names, or a second copy of one | `comm` | two hits, refused |
-| arm64's saved `current` in the thread context, which reads `&init_task` | `self` | excluded and named when the hop placed the triple; a fourth self-pointer refuses the counted fallback |
-| x86 `INIT_MM_CONTEXT`, whose `context.lock` mutex keeps a self-pointing [`wait_list`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mutex.h#L82) ([`INIT_MM_CONTEXT`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/mmu.h#L72)) | `mmlist` | a third self-pointing head in `init_mm`; the count is 3, not 2, and `mmlist` is refused |
-| `_brk_end` above `__brk_base` | `brk` | no listed label matches and the rule refuses |
-| a second word landing on a self-list offset in kthreadd | `children`/`sibling` | refused together |
-| live list heads other than `tasks` | `tasks` | only the one kthreadd sits two hops along survives |
-| `close_on_exec`, `open_fds`, `full_fds_bits` | `init_files` | their targets are not followed by an interior pointer |
+| Words of the next object | A window that reaches the 16 KiB limit with a text-only table | Additional matches cause a count failure. For `tasks`, the solver uses the kthreadd check to distinguish several live lists. |
+| Small per-CPU offsets such as `0x4000` | Every instance | The index excludes these offsets. They cannot limit a window or match a target. |
+| Tagged pointers (arm64 MTE, `KASAN_SW_TAGS`) | Every word | The mask removes the tag before comparison. |
+| Aliases at the same address | `symbol`, `boundary` | A word that matches this address counts once. |
+| Both idle names or a second copy of one name | `comm` | Two matches cause a refusal. |
+| The saved `current` in the arm64 thread context, which contains `&init_task` | `self` | The position check lists this pointer as excluded. With the counting rule, a fourth self-pointer causes a refusal. |
+| The x86 `INIT_MM_CONTEXT` initialiser, where the `context.lock` mutex has a self-pointing [`wait_list`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mutex.h#L82) ([`INIT_MM_CONTEXT`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/mmu.h#L72)) | `mmlist` | A third self-pointing head in `init_mm` exceeds the expected count of 2. The solver declines `mmlist`. |
+| `_brk_end` above `__brk_base` | `brk` | If no listed label matches, the rule declines. |
+| A second word that gives a self-list offset after subtraction of kthreadd's base | `children`/`sibling` | The solver declines both members. |
+| Other live list heads | `tasks` | With several candidates, exactly one must reach kthreadd in two steps. |
+| `close_on_exec`, `open_fds`, `full_fds_bits` | `init_files` | The word after each target contains no interior pointer. |
 
-The `mmlist` row is read from the v6.12 source and the rule as written; no tracked test runs it on
-an x86 image.
+The `mmlist` case follows from the v6.12 source and the current rule. No test in the repository
+exercises this case on an x86 image.
 
 ## Why the answers are unique
 
-No rule picks between candidates. A count other than the expected one is a refusal; an `ORDINAL`
-assignment needs the exact candidate set first; every list resolver needs exactly one survivor.
-The [order witness](index.md#the-randstruct-check) then checks the `EXACT` `task_struct` pins
-against declaration order, and on a contradiction withholds every `ORDINAL` claim. The
-[merge](index.md#the-merge-rule) drops any member the population leg or leg B places elsewhere.
-The anchor module states it plainly: *"Nothing here guesses or prefers."*
+An `ORDINAL` assignment requires the exact set of candidates. A different count causes a
+refusal, and each list resolver must identify a unique result. The
+[order witness](index.md#the-randstruct-check) then compares the `EXACT` offsets in
+`task_struct` with the declaration order. If they contradict this order, the solver withholds
+every `ORDINAL` claim.
+
+If the population stage or leg B assigns a different offset to the same member, the
+[merge](index.md#the-merge-rule) discards the conflicting claims. As the anchor module states,
+*"Nothing here guesses or prefers."*
 
 ## When it declines
 
 | Refusal | Meaning |
 |---|---|
-| `<instance>: not in kallsyms` | the instance has no address, named or derived |
-| `<rule>: target(s) … not in kallsyms` | the table names none of the rule's targets |
-| `<rule>: expected <n> <kind> hit(s) in <instance>, found <m> (…)` | the hit count is wrong |
-| `<rule>: kernel version unknown` | a `since`/`until` rule with no release to test |
-| `task_struct.{children,sibling,tasks,ptraced,ptrace_entry}: kthreadd_task unreadable or not in kallsyms` | no kthreadd task to hop to |
-| `task_struct.{children,sibling}: expected 1 word == *kthreadd_task + a self-list offset, …` | the hop does not land uniquely |
-| `task_struct.{ptraced,ptrace_entry}: …` | the slots after `sibling` are not what declaration order puts there |
-| `task_struct.tasks: expected 1 live list_head besides children in …` | no unique live list, with or without the kthreadd test |
-| `task_struct.{real_parent,parent,group_leader}: declared around children/sibling at …` | a placed slot is not a self-pointer, or a child disagrees |
-| `files_struct.{fdt,fdtab}: expected 1 interior pointer whose pointee holds an interior pointer, …` | no unique `fdt` |
+| `<instance>: not in kallsyms` | Neither a symbol nor a derivation supplied an address for the instance. |
+| `<rule>: target(s) … not in kallsyms` | The symbol table identifies none of the targets. |
+| `<rule>: expected <n> <kind> hit(s) in <instance>, found <m> (…)` | The observed count differs from the expected count. |
+| `<rule>: kernel version unknown` | A `since` or `until` rule requires a release. |
+| `task_struct.{children,sibling,tasks,ptraced,ptrace_entry}: kthreadd_task unreadable or not in kallsyms` | The resolver has no usable address for the task of kthreadd. |
+| `task_struct.{children,sibling}: expected 1 word == *kthreadd_task + a self-list offset, …` | The link to kthreadd does not identify a unique pair of offsets. |
+| `task_struct.{ptraced,ptrace_entry}: …` | The slots after `sibling` differ from the expected layout. |
+| `task_struct.tasks: expected 1 live list_head besides children in …` | No unique live list remains after the applicable checks. |
+| `task_struct.{real_parent,parent,group_leader}: declared around children/sibling at …` | A slot lacks the expected self-pointer or a child fails a check. |
+| `files_struct.{fdt,fdtab}: expected 1 interior pointer whose pointee holds an interior pointer, …` | The interior pointers fail to identify a unique `fdt`. |
 
-Each refusal drops only its own members. Everything is recorded under `layout_types.refusals`.
+Each refusal affects only the members of the corresponding rule. The run records all refusals
+under `layout_types.refusals`.
 
 ## Related pages
 
 - [Layouts without BTF](index.md)
-- [Leg A: population](leg-a-population.md), which takes `tasks`, `comm` and the parent pointers
-  from here
-- [Anchor rules](reference/anchor-rules.md), the generated table
+- [Leg A: population](leg-a-population.md) uses the offsets of `tasks`, `comm` and the parent
+  pointers from this stage.
+- [Anchor rules](reference/anchor-rules.md) lists the rules generated from the code.
 - [Recovered fields](fields/index.md)
 - [init_task](../how-it-works/init-task.md) and [Kernel regimes](../how-it-works/regimes.md)

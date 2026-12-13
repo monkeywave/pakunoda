@@ -14,53 +14,60 @@ tests:
 
 # `mm_struct.pgd`
 
-The virtual address of an address space's top-level page table. Pakunoda pins its offset from the
-one word of `init_mm` that equals the address of the kernel's own page-table root.
+The pointer `pgd` holds the virtual address of the top-level page table for an address space. To
+recover its offset, Pakunoda searches `init_mm` for the one word that points to the kernel's
+page-table root.
 
-The `linux.proc.Maps`, `linux.malware.malfind.Malfind`, `linux.psaux.PsAux`,
-`linux.elfs.Elfs` and `linux.bash.Bash` contracts in `core/vol3_contract.py` list
-`mm_struct.pgd`: each builds a process layer from it.
+The contracts in `core/vol3_contract.py` list `mm_struct.pgd` for `linux.proc.Maps`,
+`linux.malware.malfind.Malfind`, `linux.psaux.PsAux`, `linux.elfs.Elfs` and `linux.bash.Bash`.
+Each plugin uses this pointer to construct a process layer.
 
 ## At a glance
 
 | | |
 |---|---|
 | Kernel object | [`pgd`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L817) in [`struct mm_struct`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L790) |
-| Used when | no BTF; leg A anchors on `init_mm`, and the page-table root has a name |
-| Architectures | x86_64, aarch64 and x86_32; one pointer, 8 bytes on x86_64 and aarch64, 4 on x86_32 |
-| Kernel versions | every kernel the leg runs on; the rule has no `since` or `until` |
+| Used when | Without BTF, leg A uses `init_mm` and a name for the page-table root. |
+| Architectures | x86_64, aarch64 and x86_32. The pointer occupies 8 bytes on x86_64 and aarch64 and 4 bytes on x86_32. |
+| Kernel versions | All releases supported by the layout leg. The rule specifies neither `since` nor `until`. |
 | Tier | EXACT |
-| Emitted to the ISF | run metadata only |
+| Emitted to the ISF | No. The claim appears in the run metadata only. |
 | Pakunoda function | `recovery.layout.anchors.recover_static_anchors` (rule kind `symbol`) |
 
-*Run metadata only* means the claim is recorded with the layout leg's results, but the emitter
-writes no `mm_struct` member into the ISF (see [what reaches the ISF](../index.md#what-reaches-the-isf)).
+Pakunoda records the claim with the layout results. The emitter does not write any `mm_struct`
+members to the ISF (see [what reaches the ISF](../index.md#what-reaches-the-isf)).
 
 ## What it is in the kernel
 
-[`init_mm`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L32) is the kernel's static `mm_struct`. Its
-initialiser sets [`pgd`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L34) to `swapper_pg_dir`, and nothing
-changes it afterwards. The [`init_mm` symbol page](../../no-kallsyms/symbols/init_mm.md) covers
-the instance, and the [`swapper_pg_dir` symbol page](../../no-kallsyms/symbols/swapper_pg_dir.md)
-covers the root and its spellings. On x86_64 `swapper_pg_dir` is a `#define` for
-`init_top_pgt` (`init_level4_pgt` before 4.13), so kallsyms never carries the generic name there.
+The kernel uses a static `mm_struct`,
+[`init_mm`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L32). Its initialiser
+sets [`pgd`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L34) to
+`swapper_pg_dir`. The pointer retains this value.
 
-![init_task's words matched against named symbol addresses, each match pinning one member; init_mm is read the same way](../../assets/diagrams/init-task-words.svg)
+On x86_64, `swapper_pg_dir` is a macro for `init_top_pgt` (`init_level4_pgt` before v4.13). When
+kallsyms lists the root, it uses the architecture-specific name. The
+[`init_mm` symbol page](../../no-kallsyms/symbols/init_mm.md) describes the instance and the
+[`swapper_pg_dir` symbol page](../../no-kallsyms/symbols/swapper_pg_dir.md) explains the
+different names of the root.
+
+![The solver compares the words of init_task with symbol addresses to locate individual members. It reads init_mm in the same way.](../../assets/diagrams/init-task-words.svg)
 
 ## How Pakunoda finds it
 
-The rule is `AnchorRule("mm_struct", "pgd", "init_mm", "symbol", (PGD_SYMBOL,))`, with
-`PGD_SYMBOL = "swapper_pg_dir"`: kind `symbol`, expect 1, no inner words, no version window
-([anchor rules](../reference/anchor-rules.md)). The [leg A page](../leg-a-anchors.md) explains the
-solver in full.
+The rule `AnchorRule("mm_struct", "pgd", "init_mm", "symbol", (PGD_SYMBOL,))` specifies
+`PGD_SYMBOL = "swapper_pg_dir"`. This `symbol` rule requires one match, uses the matching word
+itself (`inner_words = 0`) and has no release limits (see
+[anchor rules](../reference/anchor-rules.md)). The [leg A page](../leg-a-anchors.md) describes
+the complete procedure.
 
-1. `_scan_window` reads `init_mm` from its base to the next symbol in the run's symbol table,
-   capped at `WINDOW_CAP` (16 KiB), and masks every pointer-sized word with `arch.mask_pointer`.
-2. `rule_targets` widens `swapper_pg_dir` by the port's `required_symbol_aliases`. x86_64
-   adds `init_top_pgt` and `init_level4_pgt`; aarch64 and x86_32 keep the one name.
-3. `_symbol_hits` collects every word equal to one of those addresses.
-4. Exactly one hit becomes an `EXACT` claim of pointer width, with the evidence
-   `init_mm+0x… == &init_top_pgt` (or whichever name kallsyms gives the address).
+1. From `init_mm`, `_scan_window` reads up to the next symbol in the table or `WINDOW_CAP` (16
+   KiB). It applies `arch.mask_pointer` to non-NULL pointer values.
+2. The function `rule_targets` adds any names in `required_symbol_aliases` to `swapper_pg_dir`.
+   On x86_64, these are `init_top_pgt` and `init_level4_pgt`. The other two ports, aarch64 and
+   x86_32, use only the generic name.
+3. `_symbol_hits` collects the words that contain any of the corresponding addresses.
+4. A single match gives an `EXACT` claim with the width of one pointer. The evidence uses the
+   name at the matching address, e.g. `init_mm+0x… == &init_top_pgt`.
 
 ```mermaid
 ---
@@ -78,149 +85,189 @@ flowchart TD
     D -->|0 or 2+| X
 ```
 
-On a text-only table (`CONFIG_KALLSYMS_ALL=n`) the leg can derive both `init_mm` and
-`swapper_pg_dir`; evidence that uses a derived name marks it `(derived)`.
+With a text-only table (`CONFIG_KALLSYMS_ALL=n`), the layout leg can derive both `init_mm` and
+`swapper_pg_dir`. The evidence marks a derived target name with `(derived)`.
 
-[Leg B](../leg-b-code-offsets.md) can also claim `mm_struct.pgd`: the accessor model names 3
-x86_64 and 3 aarch64 functions that touch it ([accessor members](../reference/accessor-members.md)).
-The [merge](../index.md#the-merge-rule) joins agreeing claims (source `anchor+code`, tier stays
-`EXACT`) and drops both when the offsets differ.
+For `mm_struct.pgd`, the model for [Leg B](../leg-b-code-offsets.md) lists three functions on
+x86_64 and three on aarch64 (see [accessor members](../reference/accessor-members.md)). The
+[merge](../index.md#the-merge-rule) combines agreeing claims as `anchor+code` and retains the
+`EXACT` tier. If the offsets differ, it drops both claims.
 
 ## Details
 
-The three steps below follow the chart. The mechanism every `symbol` rule shares is on the leg A
-page: [where `init_mm`'s address comes from](../leg-a-anchors.md#instance-addresses),
-[`symbol` rules](../leg-a-anchors.md#kind-symbol), [counting hits](../leg-a-anchors.md#counting)
-and the [decoys](../leg-a-anchors.md#decoys). This section covers what is specific to `pgd`.
+The leg A page explains
+[where `init_mm`'s address comes from](../leg-a-anchors.md#instance-addresses), how
+[`symbol` rules](../leg-a-anchors.md#kind-symbol) work and how the solver distinguishes matches
+from other words (see [counting hits](../leg-a-anchors.md#counting) and
+[decoys](../leg-a-anchors.md#decoys)). Here we examine which names identify the root and how the
+solver verifies the offset of `pgd`.
 
 ### Reading `init_mm` and naming the root
 
-**What is read.** The [instance window](../../reference/glossary.md#instance-window) of
-`init_mm`: its pointer-aligned words from the base to the next symbol in the run's symbol table, at most
-[`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap) (16 KiB), each masked by
-`canonical_pointer` ([`_scan_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L258)).
-The member is [`pgd`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L817),
-a `pgd_t *`, declared the same way in 3.10 ([`pgd`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/mm_types.h#L340)).
-The initialiser writes [`pgd`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L34)
-`= swapper_pg_dir`, and did so already in 3.10 ([`pgd`](https://elixir.bootlin.com/linux/v3.10/source/mm/init-mm.c#L18)).
-On x86_64 [`swapper_pg_dir`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/pgtable_64.h#L29)
-is a `#define` for `init_top_pgt`, so kallsyms carries only the x86 spelling.
+**What is read.** Starting at `init_mm`,
+[`_scan_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L258)
+reads the aligned, pointer-sized words in the
+[instance window](../../reference/glossary.md#instance-window). The next symbol or
+[`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap) (16 KiB) limits the window. The
+function stops at an unreadable word and applies `canonical_pointer` to each value it obtains.
 
-**The check.** The rule is
+As in v3.10
+([`pgd`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/mm_types.h#L340)), the
+kernel declares
+[`pgd`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L817) as a
+`pgd_t *`. The initialiser sets
+[`pgd`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L34) to `swapper_pg_dir`, as
+it did for [`pgd`](https://elixir.bootlin.com/linux/v3.10/source/mm/init-mm.c#L18) in v3.10. On
+x86_64 in v6.12, the macro
+[`swapper_pg_dir`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/pgtable_64.h#L29)
+expands to `init_top_pgt`. If kallsyms lists the root, it uses this name.
+
+**The check.** The rule
 [`AnchorRule("mm_struct", "pgd", "init_mm", "symbol", (PGD_SYMBOL,))`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L196)
-with [`PGD_SYMBOL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L132)
-`= "swapper_pg_dir"`: `expect` 1, `inner_words` 0, no `since` or `until`. The table names no
-port-specific spelling; [`rule_targets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L235)
-adds the port's `required_symbol_aliases`. x86_64 maps `swapper_pg_dir` to `init_top_pgt` and
-`init_level4_pgt` ([`x86_64.py#L89-L91`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_64.py#L89-L91));
-aarch64 and x86_32 declare no alias, so they match `swapper_pg_dir` alone. When none of the names
-has an address, [`_resolve_rule`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L290)
-refuses *"mm_struct.pgd: target(s) init_level4_pgt/init_top_pgt/swapper_pg_dir not in kallsyms"*
-(on x86_64; the list follows the port) before any word is counted.
+specifies
+[`PGD_SYMBOL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L132)
+as `"swapper_pg_dir"`, sets `expect` to 1 and `inner_words` to 0, and has no `since` or `until`
+limit. Although the rule table lists only the generic name,
+[`rule_targets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L235)
+adds the names from `required_symbol_aliases`.
 
-When the symbol table names no spelling of the root
+On x86_64, `init_top_pgt` and `init_level4_pgt` are aliases of `swapper_pg_dir`
+([`x86_64.py#L89-L91`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_64.py#L89-L91)).
+Neither aarch64 nor x86_32 defines an alias. If none of the names has an address,
+[`_resolve_rule`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L290)
+stops before counting matches. On x86_64, it reports *"mm_struct.pgd: target(s)
+init_level4_pgt/init_top_pgt/swapper_pg_dir not in kallsyms"*. The list depends on the port.
+
+When the table lacks all names for the root
 ([`_anchored_root`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/reads.py#L602)),
-the leg hands on the root that the page-table walker derived
+the layout leg can use the address that the page-table walker derived
 ([`_derive`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L268)).
-That root carries the name `swapper_pg_dir`, so the rule still has a target, marked `(derived)` in
-the evidence. A [text-only table](../../reference/glossary.md#kallsyms-all) lacks every spelling of
-the root, which is data, unless another source adds one, such as the vmcoreinfo note's
-[`swapper_pg_dir`](https://elixir.bootlin.com/linux/v6.12/source/kernel/vmcore_info.c#L146).
+It assigns this address to `swapper_pg_dir` and marks the name with `(derived)` in the evidence.
 
-**Why this value.** No threshold is tuned here. The target is the name the kernel's own
-initialiser writes into the member; the aliases are the kernel's own `#define`
-([`swapper_pg_dir` symbol page](../../no-kallsyms/symbols/swapper_pg_dir.md#the-x86_64-alias)).
+Since the root is a data symbol, a [text-only table](../../reference/glossary.md#kallsyms-all)
+omits it. Another source can supply a name, e.g. the
+[`swapper_pg_dir`](https://elixir.bootlin.com/linux/v6.12/source/kernel/vmcore_info.c#L146)
+entry in the vmcoreinfo note.
 
-**Illustration.** The `pgd` row of the figure: one word equal to `init_top_pgt`, which x86_64
-declares as a spelling of `swapper_pg_dir`.
+**Why this value.** The kernel initialiser specifies the target. Its `#define` directives
+account for the aliases (see the
+[`swapper_pg_dir` symbol page](../../no-kallsyms/symbols/swapper_pg_dir.md#the-x86_64-alias)).
+No threshold applies.
+
+**Illustration.** The `pgd` row shows one word that contains the address of `init_top_pgt`, an
+x86_64 alias of `swapper_pg_dir`.
 
 ![init_mm's words, one per row: pgd equals init_top_pgt, two self-pointing list heads, the four image labels and init_user_ns](../../assets/diagrams/anchor-init-mm-words.svg)
 
-**Pinned by.** [`test_the_table_spells_no_port_specific_symbol`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_rules.py#L144),
+**Pinned by.** The test
+[`test_the_table_spells_no_port_specific_symbol`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_rules.py#L144)
+checks that the rule table uses generic names. The tests
 [`test_x86_64_resolves_the_alias_sets_the_table_used_to_spell`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L635)
-and [`test_aarch64_resolves_only_the_generic_names`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L640).
+and
+[`test_aarch64_resolves_only_the_generic_names`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L640)
+cover the names on x86_64 and aarch64.
 
 ### One word equals the root
 
-**What is read.** Every word of the window, compared with the root's address.
+**What is read.** The solver compares each word in the window with the address of the page-table
+root.
 
-**The check.** [`_symbol_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L341)
-keeps each word equal to the address, and
+**The check.** The function
+[`_symbol_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L341)
+collects the matching words. If exactly one word matches,
 [`_resolve_counted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L422)
-needs exactly one. One hit is an `EXACT` claim at that offset, one pointer wide, with the
-evidence `init_mm+0x… == &init_top_pgt/swapper_pg_dir` (every name kallsyms has at the address).
-Zero or several hits give *"mm_struct.pgd: expected 1 symbol hit(s) in init_mm, found N (…)"*
-with the candidate offsets.
+assigns its offset to `pgd`. This `EXACT` claim spans one pointer. The evidence lists every name
+at that address, e.g. `init_mm+0x… == &init_top_pgt/swapper_pg_dir`.
 
-**Why this value.** `expect` is 1 because the initialiser writes the root into one member. The
-discriminator is address equality with a page-aligned table that only `pgd` refers to. The one
-known decoy, x86's [`tboot_mm`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/tboot.c#L97),
-also has [`pgd`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/tboot.c#L99)
-`= swapper_pg_dir`, but it is a separate static: its word lands in the window only if the window
-runs past `init_mm`'s end, and then the count is 2 and the rule refuses. When `init_mm` itself was
-derived (rule F, a text-only table), its base was chosen as the struct that holds this very word
-with `_etext` among the [64 words](../../reference/thresholds.md#derived-end-code-words) that start
-at it ([`init_mm` rule F](../../no-kallsyms/symbols/init_mm.md#rule-f-the-pgd-word)). The pin then agrees
-with the derivation by construction; it is a consistency check, not independent evidence. The same
-holds when the walker derived the root from the words of a named `init_mm`
+With zero or several matches, the solver lists the candidate offsets and reports
+*"mm_struct.pgd: expected 1 symbol hit(s) in init_mm, found N (…)"*.
+
+**Why this value.** In `init_mm`, only `pgd` points to the page-aligned root. Thus, the rule
+specifies `expect = 1`. On x86, the separate static object
+[`tboot_mm`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/tboot.c#L97) also
+sets [`pgd`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/kernel/tboot.c#L99) to
+`swapper_pg_dir`. If the window extends past `init_mm` and includes this second pointer, the
+count increases to two and the rule refuses the assignment.
+
+With a text-only table,
+[`init_mm` rule F](../../no-kallsyms/symbols/init_mm.md#rule-f-the-pgd-word) uses the same
+pointer to derive `init_mm`. It requires `_etext` among the
+[64 words](../../reference/thresholds.md#derived-end-code-words) starting with the word that
+points to the root. In this case, the anchor verifies the consistency of the derivation. It
+supplies no independent evidence. The same applies if the walker derived the root from the words
+of a named `init_mm`
 ([`_derived_root`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/reads.py#L575)).
 
 **Illustration.** ![Rule F: init_mm's pgd word with _etext within 64 words, candidate bases back to the first kernel VA, and tboot_mm's pgd without _etext](../../assets/diagrams/init-mm-data-side.svg)
 
-**Worked example.** In the synthetic kernel of the unit tests
+**Worked example.** In the synthetic x86_64 kernel
 ([`synthetic_anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/synthetic_anchors.py)),
-on x86_64, `pgd` is word 10 of `init_mm`. The word at +0x50 is the only one equal to the root, so
-the claim is `mm_struct.pgd` at +0x50, 8 bytes, `EXACT`, with the evidence
+only word 10 of `init_mm` points to the root. The solver assigns `mm_struct.pgd` an offset of
+`+0x50`, a width of 8 bytes and tier `EXACT`. Both names appear in the evidence
 `init_mm+0x50 == &init_top_pgt/swapper_pg_dir`.
 
-**Pinned by.** [`test_every_claim_carries_replayable_evidence`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L137)
-(width 8), [`test_alias_sets_match_by_address_and_name_every_alias`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L170)
-(the evidence) and [`test_pgd_hits_drop_the_tboot_decoy`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_derived.py#L655)
-(rule F's side of the decoy).
+**Pinned by.** The tests
+[`test_every_claim_carries_replayable_evidence`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L137)
+and
+[`test_alias_sets_match_by_address_and_name_every_alias`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L170)
+check the width of 8 bytes and the evidence, respectively. The test
+[`test_pgd_hits_drop_the_tboot_decoy`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_derived.py#L655)
+shows how rule F excludes `tboot_mm`.
 
 ### Merge with leg B
 
-**What is read.** No memory: this claim and leg B's code-offset claim for the same member.
+**What is read.** The solver compares the anchor claim with any claim that leg B made for the
+same member. It reads no further bytes.
 
-**The check.** [Leg B](../leg-b-code-offsets.md#merge-with-leg-a) can claim `pgd` from 3 x86_64 and
-3 aarch64 accessor functions ([accessor members](../reference/accessor-members.md)). Agreeing
-claims join as `anchor+code`; different offsets drop both with *"mm_struct.pgd: offset
-disagreement, …; both dropped"* ([`merge.py#L141`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L141)).
-The [order witness](../../reference/glossary.md#order-witness) checks `task_struct` pins only
+**The check.** The model for [Leg B](../leg-b-code-offsets.md#merge-with-leg-a) lists three
+x86_64 and three aarch64 functions that access `pgd` (see
+[accessor members](../reference/accessor-members.md)).
+
+If both legs find the same offset, the merge records `anchor+code`. If the offsets differ, it
+reports *"mm_struct.pgd: offset disagreement, …; both dropped"*
+([`merge.py#L141`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L141)).
+
+The [order witness](../../reference/glossary.md#order-witness) examines only `EXACT` offsets for
+the `task_struct` members in its declaration list
 ([`order.py#L83`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/order.py#L83)).
-On a contradiction the leg withholds the `ORDINAL` claims and skips population and leg B, but
-keeps every `EXACT` pin, this one included ([`_order_witness`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L221)).
+If they contradict the declaration order, the solver withholds all `ORDINAL` claims and skips
+the population stage and leg B. It keeps every `EXACT` claim, including `pgd`
+([`_order_witness`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L221)).
 
-**Why this value.** Two independent routes to one offset either agree or neither is trusted.
+**Why this value.** When two independent sources supply offsets for the same member, the solver
+accepts the result only if they agree.
 
 **Illustration.** ![Leg A and leg B claims for one member: agreement joins them, disagreement drops both](../../assets/diagrams/accessor-merge-outcomes.svg)
 
-**Pinned by.** [`test_agreeing_with_an_exact_anchor_joins_sources_and_stays_exact`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L124)
-and [`test_disagreeing_with_an_anchor_drops_both_and_names_both_offsets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L153)
-(both shown on `comm`). For the witness: [`test_other_structs_are_ignored`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_order.py#L120)
-(shown on `pgd` and `owner`),
+**Pinned by.** The tests
+[`test_agreeing_with_an_exact_anchor_joins_sources_and_stays_exact`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L124)
+and
+[`test_disagreeing_with_an_anchor_drops_both_and_names_both_offsets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L153)
+cover agreement and disagreement for `comm`. The test
+[`test_other_structs_are_ignored`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_order.py#L120)
+shows why the witness ignores `pgd` and `owner`. For `task_struct`,
 [`test_a_violation_refuses_population_and_withholds_ordinal_claims`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L440)
-and [`test_an_order_violation_skips_the_code_stage`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L692)
-(both shown on `task_struct` pins).
+and
+[`test_an_order_violation_skips_the_code_stage`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L692)
+check the effect of an order violation.
 
 ## Why the answer is unique
 
-The root is a page-aligned table in the image, and `init_mm` stores its address in exactly one
-member. No other word of `init_mm` points at the page-table root, so exactly one word matches.
-The rule demands one hit and has no tie-break: a second match refuses it.
+The page-table root lies on a page boundary in the kernel image. Only `pgd` in `init_mm` refers
+to it. If the window contains a second word with this value, the solver rejects both candidates.
 
 ### When it declines
 
-- *"init_mm: not in kallsyms"*: `init_mm` has no address, named or derived, so no `init_mm`
-  rule runs.
-- *"mm_struct.pgd: target(s) init_level4_pgt/init_top_pgt/swapper_pg_dir not in kallsyms"* (the
-  name list follows the port): no spelling of the root is named.
-- *"mm_struct.pgd: expected 1 symbol hit(s) in init_mm, found N (…)"*: no word, or more than
-  one, equals the root. The candidate offsets are listed.
-- *"mm_struct.pgd: offset disagreement, …; both dropped"*: the merge found leg B placing the
-  member elsewhere.
+- *"init_mm: not in kallsyms"* The solver has no address for `init_mm` and cannot derive one. It
+  skips all rules for this instance.
+- *"mm_struct.pgd: target(s) init_level4_pgt/init_top_pgt/swapper_pg_dir not in kallsyms"* None
+  of the names for the root has an address. The list depends on the port.
+- *"mm_struct.pgd: expected 1 symbol hit(s) in init_mm, found N (…)"* Either no word or several
+  words point to the root. The diagnostic lists the candidate offsets.
+- *"mm_struct.pgd: offset disagreement, …; both dropped"* The two legs reported different
+  offsets.
 
-Every refusal is recorded under `layout_types.refusals`. See
+The run records each refusal under `layout_types.refusals`. See
 [regimes](../../how-it-works/regimes.md) and the [field index](index.md).
 
 ## Source and tests

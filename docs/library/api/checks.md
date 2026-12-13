@@ -1,7 +1,7 @@
 # `pakunoda.checks`
 
-`pakunoda.checks` is the extension point for checking an
-[ISF](../../reference/glossary.md#isf) document. The guide with an example is
+Use `pakunoda.checks` to add your own validation rules for an
+[ISF](../../reference/glossary.md#isf) document. For an example, see
 [Writing a check](../checks.md).
 
 ::: pakunoda.checks

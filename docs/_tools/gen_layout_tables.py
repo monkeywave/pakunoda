@@ -63,9 +63,11 @@ def render_anchor_rules() -> str:
     lines = [
         "# Anchor rules",
         "",
-        "Every static-anchor rule the no-BTF layout leg evaluates, in table order. "
-        "`since` is inclusive and `until` exclusive; `expect` is the exact hit count "
-        "the rule needs, and `inner words` how far inside the member the matched word sits.",
+        "The table lists the static anchor rules for layout recovery without BTF "
+        "in the order in which they are defined. A rule applies from `since` up to, but "
+        "excluding, `until`. The `expect` column gives the exact number of matches required. "
+        "The `inner words` column gives the offset of the matching word from the start "
+        "of the member, in pointer-sized words.",
         "",
         "| Rule | Instance | Kind | Targets | Since | Until | Expect | Inner words |",
         "|---|---|---|---|---|---|---|---|",
@@ -113,10 +115,11 @@ def render_accessor_members(model: AccessorModel) -> str:
     lines = [
         "# Accessor members",
         "",
-        "Every `struct.member` the bundled accessor model can name, with the number of "
-        "modelled kernel functions per architecture whose access sequence carries it. "
-        "The model holds no offsets as truth; leg B votes on each image from its own code. "
-        f"Mined from {_kernel_counts(model, arches)} kernels.",
+        "For each `struct.member` in the bundled accessor model, the table shows how many "
+        "kernel functions on each architecture include that member in their modelled "
+        "access sequence. Leg B uses the code in the memory image to vote on offsets. "
+        "The model supplies no reference offsets. "
+        f"Its source kernels are grouped by architecture ({_kernel_counts(model, arches)}).",
         "",
         header,
         rule,

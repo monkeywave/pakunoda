@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from _generated import generated_banner, run
 from inventory import DOCS_ROOT
-from thresholds import GROUP_ORDER, THRESHOLDS, Resolved, Threshold, resolve
+from thresholds import GROUP_ORDER, NO_DERIVATION, THRESHOLDS, Resolved, Threshold, resolve
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -32,18 +32,19 @@ _SUFFIXED_UNITS = frozenset({"words", "slots", "bits"})
 INTRO = """\
 # Thresholds
 
-Every decision Pakunoda takes on a memory image rests on a bound: how far to search,
-how many hits to keep, how much agreement to demand. This page lists each such
-constant with the value the code runs with, what it decides, and why it has that
-value. The values are read from the code when the page is built, so they cannot
-drift from the tool.
+Pakunoda uses thresholds to limit the search range, the number of matches it keeps
+and the amount of agreement it requires. Each row gives the value of a constant,
+the decision it affects and the reason for choosing it. The generator reads the
+values directly from the code when it builds this page.
 
-The **Basis** column says how far the reason goes. *kernel* restates a fact of the
-kernel source. *measured* comes from a measurement across a corpus of kernels.
-*code* means the code states a sound argument, such as a probability or a cost
-bound. *heuristic* means no derivation exists; for those rows the page says what
-goes wrong when the value is too small or too large. Link to a row with its anchor,
-for example `thresholds.md#layout-window-cap`.
+The **Basis** column identifies the source of each value. A *kernel* value follows
+from the kernel source, while a *measured* value comes from measurements across
+a corpus of kernels. For entries marked *code*, the implementation explains the
+choice, for example through a probability or cost bound.
+
+For a *heuristic*, the code gives no derivation. The table describes what can
+go wrong if the value is too small or too large. To link to a specific row, use
+its anchor, for example `thresholds.md#layout-window-cap`.
 """
 
 
@@ -112,7 +113,8 @@ def _constant_cell(entry: Threshold, where: Resolved) -> str:
 
 
 def _why_cell(entry: Threshold, value: int | float, measurements: dict[str, Any]) -> str:
-    parts = [entry.reason]
+    # The Basis column and the introduction already explain uncalibrated heuristics.
+    parts = [] if entry.reason == NO_DERIVATION and entry.breaks_if else [entry.reason]
     if entry.kernel_link is not None:
         link = entry.kernel_link
         parts.append(f"Kernel: [`{link.identifier}`]({link.url}).")
@@ -120,7 +122,7 @@ def _why_cell(entry: Threshold, value: int | float, measurements: dict[str, Any]
     if note:
         parts.append(note)
     if entry.breaks_if:
-        parts.append(f"*Breaks if:* {entry.breaks_if}")
+        parts.append(entry.breaks_if)
     return " ".join(parts)
 
 

@@ -15,55 +15,62 @@ tests:
 
 # `task_struct.group_leader`
 
-`group_leader` points at the first thread of the task's thread group, the task whose PID is the
-group's TGID. Pakunoda pins it together with [`real_parent`](task_struct.real_parent.md) and
-[`parent`](task_struct.parent.md), and uses it to sharpen the [`pid`](task_struct.pid.md) rule.
+The pointer `group_leader` refers to the first thread of a thread group. Its PID is the TGID of
+the group. Pakunoda locates this pointer together with
+[`real_parent`](task_struct.real_parent.md) and [`parent`](task_struct.parent.md). The
+[`pid`](task_struct.pid.md) rule uses the result to narrow the set of candidates.
 
 ## At a glance
 
 | | |
 |---|---|
 | Kernel object | [`group_leader`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1042) in `struct task_struct` |
-| Used when | no BTF; leg A anchors on `init_task`, confirmed over the task ring |
-| Architectures | x86_64, aarch64 and x86_32; the claim is one pointer wide |
-| Kernel versions | every supported kernel (the rule has no `since` or `until`) |
-| Tier | EXACT when the kthreadd hop or the ring confirms it; ORDINAL from the counted fallback alone |
-| Emitted to the ISF | yes, typed as a pointer to `struct task_struct` |
+| Used when | Without BTF, leg A uses `init_task` as the anchor. The population stage can confirm the offset on the task ring. |
+| Architectures | x86_64, aarch64 and x86_32. The pointer occupies 8 bytes on x86_64 and aarch64 and 4 bytes on x86_32. |
+| Kernel versions | All releases supported by the layout leg. The rule specifies neither `since` nor `until`. |
+| Tier | EXACT if the kthreadd hop or the task ring confirms the offset. The counted fallback alone gives ORDINAL. |
+| Emitted to the ISF | Yes, as a pointer to `struct task_struct`. |
 | Pakunoda function | `recovery.layout.anchors._resolve_parent_triple`, then `recovery.layout.population._promote_anchors` |
 
 ## What it is in the kernel
 
-`struct task_struct` declares `group_leader` right after the
-[`children`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1040) and [`sibling`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1041)
-list heads. The static initialiser of `init_task` sets
-[`group_leader`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L120) to `&init_task`. At fork,
-[`copy_process`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2118) makes a new process its own
-[`group_leader`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2445), and a new thread inherits
-[`group_leader`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2442) from the thread that created it. So on every task the
-pointer names a task, and the leader's own pointer names itself.
+In `struct task_struct`, the declaration of `group_leader` immediately follows the two list
+heads [`children`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1040)
+and [`sibling`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1041). The
+static initialiser of `init_task` sets
+[`group_leader`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L120) to
+`&init_task`.
+
+At fork, [`copy_process`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2118)
+makes a new process its own
+[`group_leader`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2445). A new
+thread inherits
+[`group_leader`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2442) from its
+creator. Every task therefore points to a group leader, and this leader points to itself.
 
 ## How Pakunoda finds it
 
-The rule is `AnchorRule("task_struct", "group_leader", "init_task", "self", expect=3,
-ordinal=PARENT_TRIPLE)`, with `PARENT_TRIPLE = ("real_parent", "parent", "group_leader")`; see the
-[anchor rules](../reference/anchor-rules.md) table. The long explanation is on
-[Leg A: static anchors](../leg-a-anchors.md#resolving-the-list-members) and
+The entry in the [anchor rules](../reference/anchor-rules.md) table is
+`AnchorRule("task_struct", "group_leader", "init_task", "self", expect=3, ordinal=PARENT_TRIPLE)`.
+The order is `PARENT_TRIPLE = ("real_parent", "parent", "group_leader")`. For the two stages of
+the analysis, see [Leg A: static anchors](../leg-a-anchors.md#resolving-the-list-members) and
 [Leg A: population](../leg-a-population.md#promoting-the-anchors-parent-pointers).
 
-1. **Place the slot.** Once the kthreadd hop has pinned `children` and `sibling`, declaration
-   order puts `group_leader` two words past `sibling`.
-2. **Check it in `init_task`.** The word there must equal `&init_task`.
-3. **Check it in the children.** kthreadd's task, and PID 1 (the task `init_task.tasks.next`
-   names, once `tasks` is pinned), must each read *itself* in that slot.
-4. **Claim.** The slot is pinned `EXACT`, with one witness per instance checked. Any other
-   self-pointer in `init_task` is named in the evidence as excluded.
-5. **Fallback.** When `children` or `sibling` is not pinned (for example, the address of
-   kthreadd's task is unknown), the rule is counted instead: exactly three words of `init_task` must equal
-   `&init_task`, and the highest is `group_leader`, `ORDINAL`.
-6. **Promote.** The population leg follows the slot on every ring task. When it names a ring task
-   every time and is idempotent (the leader's leader is the leader), it re-emits the claim as
-   `EXACT` with source `anchor+population`. The [merge](../index.md#the-merge-rule) takes the
-   stronger tier, so a counted `ORDINAL` claim becomes `EXACT`.
+1. **Locate the pointer.** Once the kthreadd hop identifies `children` and `sibling`, the
+   declaration order places `group_leader` two pointer-sized words after the start of `sibling`.
+2. **Check `init_task`.** The word at this offset must contain `&init_task`.
+3. **Check the children.** Read the same word in kthreadd and, if `tasks` supplies a valid
+   address, in PID 1. In each child the word must hold that child's own address.
+4. **Record the offset.** The `EXACT` claim has one witness per task checked. Its evidence lists
+   any other self-pointers that the solver excluded.
+5. **Apply the fallback if necessary.** If the hop cannot locate `children` and `sibling`, for
+   example because the address of kthreadd's task is unknown, exactly three words in `init_task`
+   must contain `&init_task`. Assign the highest offset to `group_leader` with tier `ORDINAL`.
+6. **Check the task ring.** For every sampled task, the pointer must refer to a sampled task
+   that in turn points to itself. If this condition holds throughout the sample, the population
+   stage issues an `EXACT` claim with source `anchor+population`. The
+   [merge](../index.md#the-merge-rule) keeps the stronger tier, so an `ORDINAL` claim from the
+   fallback becomes `EXACT`.
 
 ```mermaid
 ---
@@ -73,7 +80,7 @@ config:
 ---
 flowchart TD
     H{hop placed slots?} -->|yes| P("slot = sibling + 2 words")
-    P --> S("self in init_task, kthreadd, PID 1")
+    P --> S("self in init_task, kthreadd and PID 1 if available")
     H -->|no| C("count: exactly 3 self-pointers")
     S -->|EXACT| R{ring agrees?}
     C -->|ORDINAL, highest| R
@@ -83,175 +90,210 @@ flowchart TD
     C -->|not 3| X
 ```
 
-Leg B can claim `group_leader` too on x86_64 and aarch64; the accessor model names it in 3
-functions on each ([accessor members](../reference/accessor-members.md)). An agreeing leg B
-claim joins the sources and never changes the tier; a disagreeing one drops the member.
+On x86_64 and aarch64, leg B can also locate `group_leader`. The accessor model lists three
+functions on each architecture (see [accessor members](../reference/accessor-members.md)). If
+leg B agrees with leg A, the merge combines the sources and retains the tier assigned by leg A.
+A disagreement removes the member.
 
 ## Details
 
-The four subsections follow the chart. The triple's mechanism is shared by all three members and
-explained once on [Leg A: `self` rules](../leg-a-anchors.md#kind-self), with the hop that places it
-on [Leg A: the kthreadd hop](../leg-a-anchors.md#kind-deref-hop) and the ring promotion on
-[Leg A: population](../leg-a-population.md#promote-parents). This section covers what is specific
-to `group_leader`: it is the one member of the triple that the children tell apart, so it is the
-one that reaches `EXACT`.
+The three pointers share the rule described in
+[Leg A: `self` rules](../leg-a-anchors.md#kind-self). See
+[Leg A: the kthreadd hop](../leg-a-anchors.md#kind-deref-hop) for the initial offsets and
+[Leg A: population](../leg-a-population.md#promote-parents) for the checks on the ring. Here we
+examine why the child structures distinguish `group_leader` from both parent pointers. Of the
+three members, only `group_leader` can reach tier `EXACT`.
 
 ### Placing the slot after `sibling` {#leader-slot}
 
-**What is read.** The `children` and `sibling` offsets the hop pinned. `struct task_struct`
-declares [`children`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1040),
-[`sibling`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1041) and then
-[`group_leader`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1042). The
-order is the same on 2.6.26
-([`sibling`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/sched.h#L1114),
+**What is read.** The solver uses the offsets of `children` and `sibling` from the kthreadd hop.
+In `struct task_struct`, the kernel declares
+[`children`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1040),
+[`sibling`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1041) and
+[`group_leader`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1042) in
+this order. The order was the same in v2.6.26 (see
+[`sibling`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/sched.h#L1114) and
 [`group_leader`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/sched.h#L1115)).
 
-**The check.** [`_triple_slots`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L628)
-puts `group_leader` at `sibling` + 2 pointers. Without both `children` and `sibling` it places
-nothing, and the [counted fallback](#counted-fallback) runs instead.
+**The check.** The function
+[`_triple_slots`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L628)
+places `group_leader` two pointer-sized words after the start of `sibling`. If the hop failed to
+locate either `children` or `sibling`, the solver uses the
+[counted fallback](#counted-fallback).
 
-**Why this value.** `sibling` is a [`list_head`](../../reference/glossary.md#list-head), two
-pointers wide, and `group_leader` is declared directly after it. No constant is tuned.
+**Why this value.** The member `sibling` is a
+[`list_head`](../../reference/glossary.md#list-head) and occupies two pointers. The declaration
+places `group_leader` immediately after it.
 
 ![init_task's words around children and sibling: the two parent slots before children, the leader slot two words after sibling, kthreadd's confirming reads, and a stray self-pointer excluded](../../assets/diagrams/anchor-children-hop.svg)
 
-**Worked example** (illustrative, x86_64). The hop pins `children` at +0x5b0 and `sibling` at
-+0x5c0, so the leader slot is +0x5d0.
+**Worked example** (illustrative, x86_64). The hop places `children` at `+0x5b0` and `sibling`
+at `+0x5c0`. With an 8-byte pointer, `group_leader` starts at `+0x5d0`.
 
 **Pinned by.** [`test_hop_fixes_children_sibling_tasks_and_the_parent_triple`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L351).
 
 ### Confirming it in `init_task`, kthreadd and PID 1
 
-**What is read.** The word at the slot in `init_task`, in kthreadd's task, and in PID 1's task,
-which is the task `init_task.tasks.next` names once `tasks` is pinned
-([`_child_tasks`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L642)).
-The two children live in slab, so on x86_64 and aarch64 these reads need [Tier B](../../reference/glossary.md#tier-a-and-tier-b-reads).
-On x86_32, Tier A also reads a child that lies inside the image window
-([`kernel_image_va_range`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_32.py#L290)).
+**What is read.** At the proposed offset, the solver reads one word in `init_task` and one in
+the task structure of kthreadd. When the solver locates `tasks` and can recover a kernel address
+for PID 1 from `init_task.tasks.next`, it also reads this word in PID 1 (see
+[`_child_tasks`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L642)).
 
-**The check.** [`_triple_failures`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L654):
-the slot must be a [self-pointer](../../reference/glossary.md#self-pointer) in `init_task`, and each
-child must read its own base there. This is the discriminator: in the two parent slots each child
-reads `&init_task`, in the leader slot it reads itself. Any failure refuses the whole triple, with
-every failure named (for example *"\*kthreadd_task+0x5d0 != itself"*), and the counted fallback
-does not run, because the refusal settles the rule
-([`_already_settled`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L315)).
-On a pass the claim is `EXACT`, one pointer wide, with one witness per task checked, 2 or 3
+The kernel allocates the two child structures from the slab. On x86_64 and aarch64, the solver
+needs [Tier B](../../reference/glossary.md#tier-a-and-tier-b-reads) to read them. On x86_32,
+Tier A can also read a child within the image window (see
+[`kernel_image_va_range`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_32.py#L290)).
+
+**The check.** The function
+[`_triple_failures`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L654)
+requires a [self-pointer](../../reference/glossary.md#self-pointer) at this offset in
+`init_task`. Each child must also point to itself. This is the decisive check. In a child, both
+parent pointers contain `&init_task`, whereas `group_leader` contains the address of the child.
+
+If any check fails, the solver rejects all three members and lists each failure, e.g.
+*"\*kthreadd_task+0x5d0 != itself"*. This refusal settles the rule
+([`_already_settled`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L315)),
+so the solver does not count self-pointers as a fallback.
+
+If all checks pass, the solver assigns tier `EXACT` to `group_leader`. The claim spans one
+pointer and has two or three witnesses, one per task checked
 ([`_triple_claims`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L709)).
 
-**Why this value.** Kernel facts. `init_task` sets
-[`group_leader`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L120) to itself.
-[`rest_init`](https://elixir.bootlin.com/linux/v6.12/source/init/main.c#L701) creates PID 1 and kthreadd
-as new processes, not threads, and a new process leads its own group
-([`group_leader`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2445)).
+**Why this value.** The initialiser of `init_task` sets
+[`group_leader`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L120) to
+`&init_task`. The function
+[`rest_init`](https://elixir.bootlin.com/linux/v6.12/source/init/main.c#L701) creates PID 1 and
+kthreadd as separate processes. Each new process leads its own thread group (see
+[`group_leader`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2445)).
 
-**Decoys.** A self-pointer elsewhere in `init_task`, such as arm64's saved `current` in the thread
-context, also reads itself in each child. It is not counted: the slot is fixed by position, and the
-stray is named in the evidence as *"self-pointers not adjacent to children/sibling, excluded:
-…"* ([`_excluded_self_pointers`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L725);
-[decoys](../leg-a-anchors.md#decoys)).
+**Decoys.** On arm64, the saved `current` in the thread context can also point to the task
+itself in each structure. Its position excludes it. The evidence lists this offset under
+*"self-pointers not adjacent to children/sibling, excluded: …"* (see
+[`_excluded_self_pointers`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L725)
+and [decoys](../leg-a-anchors.md#decoys)).
 
-**Illustration.** The [hop figure](#leader-slot) above shows the child reads and
-the excluded stray.
+**Illustration.** The [hop figure](#leader-slot) shows the child reads and the position of the
+excluded self-pointer.
 
-**Worked example** (illustrative). kthreadd's task is at `0xffff888003a10000`; the word at its
-+0x5d0 reads `0xffff888003a10000`, and PID 1's does the same with its own base. The evidence is
+**Worked example** (illustrative). The task structure of kthreadd starts at
+`0xffff888003a10000`. Its word at `+0x5d0` contains `0xffff888003a10000`. At the same offset,
+PID 1 holds the address of its own structure. The evidence reads
 `init_task+0x5d0 == &init_task, sibling+0x10; *kthreadd_task+0x5d0 == *kthreadd_task; pid1+0x5d0 == pid1`.
-With only Tier A and a named `kthreadd_task`, the reads in kthreadd's task fail on x86_64 and
-aarch64, and the triple is refused, not counted.
+
+On x86_64 and aarch64, Tier A alone can leave the solver with a known `kthreadd_task` and no
+access to the child structure. If the solver has already placed the three members, the failed
+reads invalidate all three claims. The fallback does not run.
 
 **Pinned by.** [`test_a_self_pointer_away_from_children_and_sibling_is_excluded`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L499)
 and [`test_a_child_contradicting_the_triple_refuses_without_the_ordinal_fallback`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L520).
 
 ### The counted fallback {#counted-fallback}
 
-**What is read.** Every word of the `init_task` window equal to `init_task`'s own address
-([`_self_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L358)).
+**What is read.** The function
+[`_self_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L358)
+collects the offsets of all words in the `init_task` window that contain `&init_task`.
 
-**The check.** It runs only when the hop did not place `children` and `sibling`: the address of
-kthreadd's task can be neither read from `kthreadd_task` nor derived, or not exactly one word of
-`init_task` reaches a self-list in it. Those refusals name the list members, not the triple, so the rule is still open. The rule is
-[`AnchorRule("task_struct", "group_leader", "init_task", "self", expect=3, ordinal=PARENT_TRIPLE)`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L187):
-exactly three self-pointers, named by ascending offset after
+**The check.** The fallback applies only if the hop failed to locate `children` and `sibling`.
+The solver may have no address for kthreadd's task. Even with this address, it may find zero or
+several words in `init_task` that equal the address plus the offset of a self-pointing list in
+`init_task`. These refusals concern the list members and leave the three pointers unresolved.
+
+The rule
+[`AnchorRule("task_struct", "group_leader", "init_task", "self", expect=3, ordinal=PARENT_TRIPLE)`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L187)
+requires exactly three self-pointers. In ascending order of offset, the solver assigns the names
+in
 [`PARENT_TRIPLE`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L139).
-`group_leader` takes the highest, `ORDINAL` like the other two
-([ordinal sets](../leg-a-anchors.md#ordinal-sets)).
+The highest offset belongs to `group_leader`, and all three claims have tier `ORDINAL` (see
+[ordinal sets](../leg-a-anchors.md#ordinal-sets)).
 
-**Why this value.** Three is the count the initialiser writes: `real_parent`, `parent` and
-`group_leader` all read `&init_task`, on v6.12 as on 2.6.26
-([`group_leader`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/init_task.h#L149)). Without the children nothing separates the three, so only
-declaration order names them. A fourth self-pointer, arm64's saved `current`, makes the count 4
-and the rule refuses.
+**Why this value.** In both v6.12 and v2.6.26 (see
+[`group_leader`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/init_task.h#L149)),
+the initialiser sets `real_parent`, `parent` and `group_leader` to `&init_task`. Without the
+child reads, only the declaration order distinguishes these three pointers. A fourth match, such
+as the saved `current` on arm64, invalidates the count.
 
 **Illustration.** ![init_task's words matched against named symbol addresses, each match pinning one task_struct member](../../assets/diagrams/init-task-words.svg)
 
-**Worked example** (illustrative). Self-pointers at +0x5a0, +0x5a8 and +0x5d0: `group_leader` is
-`ORDINAL` at +0x5d0. With a fourth at +0x1a48 the refusal reads *"task_struct.{real_parent,parent,group_leader}:
-expected 3 self hit(s) in init_task, found 4 (…)"*.
+**Worked example** (illustrative). The solver finds self-pointers at `+0x5a0`, `+0x5a8` and
+`+0x5d0`. It assigns `+0x5d0` to `group_leader` with tier `ORDINAL`. With a fourth self-pointer
+at `+0x1a48`, the solver reports *"task_struct.{real_parent,parent,group_leader}: expected 3
+self hit(s) in init_task, found 4 (…)"*.
 
 **Pinned by.** [`test_unreadable_kthreadd_refuses_the_hop_and_keeps_the_triple_ordinal`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L374)
 and [`test_without_the_hop_a_fourth_self_pointer_refuses_the_counted_triple`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L533).
 
 ### Promotion over the ring
 
-**What is read.** The word at the claimed offset on every sampled ring task
-([ring walk](../leg-a-population.md#ring-walk)).
+**What is read.** For each sampled task, the solver reads the word at the claimed offset (see
+[ring walk](../leg-a-population.md#ring-walk)).
 
-**The check.** [`_promote_anchors`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L925)
-re-emits `group_leader` as `EXACT`, source `anchor+population`, when on every task, with no
-tolerance, it names a sampled task whose own `group_leader` names itself
+**The check.** The `group_leader` pointer must refer to a task in the sample. Following the
+pointer a second time must yield the same address
 ([`_leader_idempotent`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L915)).
-The [merge](../index.md#the-merge-rule) keeps the stronger tier
+If every task passes,
+[`_promote_anchors`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L925)
+issues an `EXACT` claim with source `anchor+population`. The [merge](../index.md#the-merge-rule)
+retains the stronger tier
 ([`merge.py#L118-L123`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L118-L123)),
-so a counted `ORDINAL` claim ends `EXACT`. If one task fails, nothing is re-emitted and no refusal
-is recorded.
+which upgrades an `ORDINAL` claim from the fallback to `EXACT`.
 
-**Why this value.** None is tuned: a thread group has one leader, and the leader leads itself.
-Only group leaders are linked on the `tasks` ring
-([`list_add_tail_rcu`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2572), under
-`thread_group_leader(p)`), so on a healthy ring every sampled task names itself.
+A single failure prevents the promotion. In this case, the population stage issues neither a
+claim nor a refusal for this member.
+
+**Why this value.** Each thread group has one leader, and the leader points to itself. The
+kernel adds only group leaders to the `tasks` ring
+([`list_add_tail_rcu`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2572) under
+`thread_group_leader(p)`). On an intact ring, we therefore expect each sampled task to point to
+itself.
 
 **Illustration.** ![The task ring: init_task, PID 1, kthreadd and the last task linked through the tasks list_head, with next and prev pointing at embedded nodes](../../assets/diagrams/task-ring.svg)
 
-**Worked example** (illustrative). 40 sampled tasks, each reading its own base at +0x5d0. The claim is re-emitted with 40 witnesses and evidence *"group_leader: on the
-ring and idempotent on all 40 tasks"*.
+**Worked example** (illustrative). All 40 sampled tasks contain their own address at `+0x5d0`.
+The population claim has 40 witnesses. Its evidence reads *"group_leader: on the ring and
+idempotent on all 40 tasks"*.
 
-**Pinned by.** [`test_promotes_group_leader_to_exact_and_parents_to_ordinal`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L306),
-and for the stronger tier winning in the merge,
+**Pinned by.** The test
+[`test_promotes_group_leader_to_exact_and_parents_to_ordinal`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L306)
+checks the promotion. For `pid`,
 [`test_stronger_tier_wins_regardless_of_which_leg_holds_it`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L198)
-(shown on `pid`).
+verifies that the merge retains the stronger tier.
 
 ## Why the answer is unique
 
-The slot is not chosen among candidates; declaration order fixes it next to `sibling`, which the
-hop pinned uniquely. Two or three instances then have to agree: `init_task` reads
-`&init_task` there, and kthreadd and PID 1 (once `tasks` is pinned) read their own addresses. Only a pointer to the
-task itself passes that test in each child. On arm64 the saved `current` in the thread context
-also reads `&init_task` in `init_task` and itself in every child; it sits away from
-`sibling` and is excluded by position, never counted. In the fallback, the count of exactly
-three self-pointers and the declaration order of the triple make the assignment; that is why it
-is only `ORDINAL` until the ring confirms it.
+The position of `sibling` and the values in the children together identify `group_leader`. At
+the first word after the `sibling` list head, `init_task` must point to itself. So must kthreadd
+and, when available, PID 1. The saved `current` on arm64 can satisfy all these comparisons, but
+it lies elsewhere in the thread context.
+
+Without the hop, the solver needs exactly three self-pointers. Only their order identifies
+`group_leader`, so the claim remains `ORDINAL` until the population stage confirms it.
 
 ### When it declines
 
-- A placed slot is not a self-pointer, or a child disagrees: *"task_struct.{real_parent,parent,group_leader}:
-  declared around children/sibling at …; self-pointers in init_task at …; …"*, listing every
-  failed check (for example *"\*kthreadd_task+… != itself"* for the leader slot). No counted fallback follows.
-- In the fallback, a self-pointer count other than three: *"task_struct.{real_parent,parent,group_leader}:
-  expected 3 self hit(s) in init_task, found … (…)"*.
-- `init_task` has no address: *"init_task: not in kallsyms"*.
-- The population leg does not promote a slot that leaves the ring or is not idempotent on some
-  task; it records no refusal, and the anchor claim stands at its own tier.
+- If a word in `init_task` fails the self-pointer check or a child contains an unexpected value,
+  the solver reports *"task_struct.{real_parent,parent,group_leader}: declared around
+  children/sibling at …; self-pointers in init_task at …; …"*. The message lists each failed
+  check, e.g. *"\*kthreadd_task+… != itself"* for the leader. The fallback does not run.
+- If the fallback finds fewer or more than three self-pointers, it reports
+  *"task_struct.{real_parent,parent,group_leader}: expected 3 self hit(s) in init_task, found …
+  (…)"*.
+- *"init_task: not in kallsyms"* The solver has no address for `init_task`.
+- If a pointer refers to a task outside the sample or following it twice gives a different
+  result, the population stage records no refusal. The anchor claim retains its original tier.
 
-Every anchor refusal names the whole triple, so leg A claims the three members together or not at
-all. The [order witness](../../reference/glossary.md#order-witness) then withholds the `ORDINAL`
-claims and skips population and leg B, but keeps every `EXACT` pin
-([`_order_witness`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L221)).
-The merge drops only a member that disagrees with another leg or does not fit the struct size
-([`_settle_member`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L144),
-[`_fits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L193)). See
-[regimes](../../how-it-works/regimes.md) for when the layout leg runs and the
-[recovered fields](index.md) for the other members.
+The anchor rule accepts or refuses the three pointers together. If the
+[order witness](../../reference/glossary.md#order-witness) detects a contradiction, the solver
+keeps the `EXACT` claims, withholds the `ORDINAL` claims and skips the population stage and leg
+B (see
+[`_order_witness`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L221)).
+
+The merge evaluates each member separately. A disagreement between sources or a member that
+extends beyond the known structure size affects only that member (see
+[`_settle_member`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L144)
+and
+[`_fits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L193)).
+See [regimes](../../how-it-works/regimes.md) for the conditions under which the layout leg runs.
+The list of [recovered fields](index.md) covers the other members.
 
 ## Source and tests
 

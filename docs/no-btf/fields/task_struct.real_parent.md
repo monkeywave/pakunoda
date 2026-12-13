@@ -15,52 +15,67 @@ tests:
 
 # `task_struct.real_parent`
 
-`real_parent` points at this task's parent process. That is its creator, its creator's parent for `CLONE_PARENT` and threads, or the reaper that adopted it after its parent exited. Pakunoda pins it together with [`parent`](task_struct.parent.md) and
-[`group_leader`](task_struct.group_leader.md) from one rule. On Volatility 3 2.27.1 and 2.28.2,
-`linux.pslist.PsList` takes its PPID column from it; the arm64 Volatility fork reads
-[`parent`](task_struct.parent.md) instead
-([`vol3_contract.py#L1167-L1169`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vol3_contract.py#L1167-L1169)).
+The pointer `real_parent` usually refers to the task that created the process. If the caller
+sets `CLONE_PARENT` or creates a thread, `real_parent` points to the caller's parent. If the
+parent exits, the reaper that adopts the task becomes its new parent.
+
+Pakunoda locates `real_parent`, [`parent`](task_struct.parent.md) and
+[`group_leader`](task_struct.group_leader.md) with one rule. In Volatility 3 versions 2.27.1 and
+2.28.2, `linux.pslist.PsList` reads `real_parent` for the PPID column. The arm64 fork reads
+[`parent`](task_struct.parent.md) for this column (see
+[`vol3_contract.py#L1167-L1169`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vol3_contract.py#L1167-L1169)).
 
 ## At a glance
 
 | | |
 |---|---|
 | Kernel object | [`real_parent`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1032) in `struct task_struct` |
-| Used when | no BTF; leg A anchors on `init_task`, confirmed over the task ring |
-| Architectures | x86_64, aarch64 and x86_32; the claim is one pointer wide |
-| Kernel versions | every supported kernel (the rule has no `since` or `until`) |
-| Tier | ORDINAL, the first name of `PARENT_TRIPLE = ("real_parent", "parent", "group_leader")` |
-| Emitted to the ISF | yes, typed as a pointer to `struct task_struct` |
+| Used when | Without BTF, leg A uses `init_task` as the anchor. The population stage can confirm the offset on the task ring. |
+| Architectures | x86_64, aarch64 and x86_32. The pointer occupies 8 bytes on x86_64 and aarch64 and 4 bytes on x86_32. |
+| Kernel versions | All releases supported by the layout leg. The rule specifies neither `since` nor `until`. |
+| Tier | ORDINAL. The first name in `PARENT_TRIPLE = ("real_parent", "parent", "group_leader")` is `real_parent`. |
+| Emitted to the ISF | Yes, as a pointer to `struct task_struct`. |
 | Pakunoda function | `recovery.layout.anchors._resolve_parent_triple`, then `recovery.layout.population._promote_anchors` |
 
 ## What it is in the kernel
 
-`struct task_struct` declares [`real_parent`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1032) and then
-[`parent`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1035), directly before the
-[`children`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1040) list head. The static initialiser of `init_task`
-sets [`real_parent`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L116) to `&init_task`. At fork, [`copy_process`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2118) sets [`real_parent`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2513) to the calling task, or to the caller's own [`real_parent`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2506) for `CLONE_PARENT` and new threads. Unlike [`parent`](task_struct.parent.md), ptrace never changes it.
+In `struct task_struct`, the pointers
+[`real_parent`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1032) and
+[`parent`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1035)
+immediately precede the
+[`children`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1040) list
+head. The static initialiser of `init_task` sets
+[`real_parent`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L116) to
+`&init_task`. At fork,
+[`copy_process`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2118) sets
+[`real_parent`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2513) to the
+calling task. For `CLONE_PARENT` and new threads, it copies the caller's
+[`real_parent`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2506). Attaching a
+tracer can change [`parent`](task_struct.parent.md) but leaves `real_parent` unchanged.
 
 ## How Pakunoda finds it
 
-The rule is `AnchorRule("task_struct", "group_leader", "init_task", "self", expect=3,
-ordinal=PARENT_TRIPLE)`; see the [anchor rules](../reference/anchor-rules.md) table. The long
-explanation is on [Leg A: static anchors](../leg-a-anchors.md#resolving-the-list-members) and
+The entry in the [anchor rules](../reference/anchor-rules.md) table is
+`AnchorRule("task_struct", "group_leader", "init_task", "self", expect=3, ordinal=PARENT_TRIPLE)`.
+For the two stages of the analysis, see
+[Leg A: static anchors](../leg-a-anchors.md#resolving-the-list-members) and
 [Leg A: population](../leg-a-population.md#promoting-the-anchors-parent-pointers).
 
-1. **Place the slot.** Once the kthreadd hop has pinned `children`, declaration order puts
-   `real_parent` two words before `children`.
-2. **Check it in `init_task`.** The word there must equal `&init_task`.
-3. **Check it in the children.** kthreadd's task, and PID 1 (the task `init_task.tasks.next`
-   names, once `tasks` is pinned), must each read `&init_task` in that slot: both are
-   children of the idle task.
-4. **Claim.** The slot is pinned `ORDINAL`, with one witness per instance checked.
-5. **Fallback.** When `children` or `sibling` is not pinned, the rule is counted instead:
-   exactly three words of `init_task` must equal `&init_task`, and they are named
-   `real_parent`, `parent`, `group_leader` by ascending offset, all `ORDINAL`.
-6. **Confirm over the ring.** The population leg follows the slot on every ring task. When it
-   names a ring task every time, it re-emits the claim, still `ORDINAL`, with source
-   `anchor+population`. The [merge](../index.md#the-merge-rule) folds it into the anchor claim
-   and sums the witnesses.
+1. **Locate the pointer.** Once the kthreadd hop identifies `children` and `sibling`, the
+   declaration order places `real_parent` two pointer-sized words before `children`.
+2. **Check `init_task`.** The word at this offset must contain `&init_task`.
+3. **Check the children.** Read the same word in kthreadd and, if `tasks` supplies a valid
+   address, in PID 1. Both are children of the idle task, so each word must contain
+   `&init_task`.
+4. **Record the offset.** An `ORDINAL` claim has one witness per task checked.
+5. **Apply the fallback if necessary.** If the hop cannot locate `children` and `sibling`,
+   exactly three words in `init_task` must contain `&init_task`. In ascending order of offset,
+   assign them to `real_parent`, `parent` and `group_leader`. All three claims have tier
+   `ORDINAL`.
+6. **Check the task ring.** The population stage follows `real_parent` in each sampled task. If
+   every pointer refers to a sampled task, this stage issues an `ORDINAL` claim with source
+   `anchor+population`. The [merge](../index.md#the-merge-rule) combines both claims and adds
+   their witness counts.
 
 ```mermaid
 ---
@@ -70,7 +85,7 @@ config:
 ---
 flowchart TD
     H{hop placed slots?} -->|yes| P("slot = children - 2 words")
-    P --> S("&init_task in init_task, kthreadd, PID 1")
+    P --> S("&init_task in init_task, kthreadd and PID 1 if available")
     H -->|no| C("count: exactly 3 self-pointers")
     S -->|ORDINAL| R{ring agrees?}
     C -->|ORDINAL, lowest| R
@@ -80,168 +95,207 @@ flowchart TD
     C -->|not 3| X
 ```
 
-Leg B can claim `real_parent` too on x86_64 and aarch64; the accessor model names it in 4 x86_64 and 3 aarch64 functions ([accessor members](../reference/accessor-members.md)). An agreeing leg B claim joins the sources and never changes the tier; a disagreeing one
-drops the member.
+On x86_64 and aarch64, leg B can also locate `real_parent`. The accessor model lists four x86_64
+and three aarch64 functions (see [accessor members](../reference/accessor-members.md)). If leg B
+agrees with leg A, the merge combines the sources and retains the tier assigned by leg A. A
+disagreement removes the member.
 
 ## Details
 
-The four subsections follow the chart. The triple's mechanism is shared by all three members and
-explained once on [Leg A: `self` rules](../leg-a-anchors.md#kind-self), with the hop that places it
-on [Leg A: the kthreadd hop](../leg-a-anchors.md#kind-deref-hop) and the ring confirmation on
-[Leg A: population](../leg-a-population.md#promote-parents). This section covers what is specific
-to `real_parent`: nothing in memory tells it from `parent`, so its name comes from declaration order and it
-stays [`ORDINAL`](../../reference/glossary.md#ordinal-set).
+The three members share the rule described in
+[Leg A: `self` rules](../leg-a-anchors.md#kind-self). See
+[Leg A: the kthreadd hop](../leg-a-anchors.md#kind-deref-hop) for the initial offsets and
+[Leg A: population](../leg-a-population.md#promote-parents) for the checks on the ring. Here we
+examine why the values in the three tasks cannot distinguish `real_parent` from `parent` and why
+the claim remains [`ORDINAL`](../../reference/glossary.md#ordinal-set).
 
 ### Placing the slot before `children` {#parent-slot}
 
-**What is read.** The `children` offset the hop pinned. `struct task_struct` declares
+**What is read.** The solver uses the offset of `children` from the kthreadd hop. In
+`struct task_struct`, the kernel declares
 [`real_parent`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1032),
-[`parent`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1035) and then
-[`children`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1040). 2.6.26
-declares the same order
-([`real_parent`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/sched.h#L1107),
-[`parent`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/sched.h#L1108),
-[`children`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/sched.h#L1113)), though
-its comments describe the pair differently; only the order is used.
+[`parent`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1035) and
+[`children`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1040) in this
+order. The comments in v2.6.26 describe the two pointers differently, but the order of
+[`real_parent`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/sched.h#L1107),
+[`parent`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/sched.h#L1108) and
+[`children`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/sched.h#L1113) is the
+same. Only the order matters for this step.
 
-**The check.** [`_triple_slots`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L628)
-puts `real_parent` at `children` − 2 pointers and requires the hop to have pinned `sibling` too. Without both it
-places nothing, and the [counted fallback](#counted-fallback) runs instead.
+**The check.** The function
+[`_triple_slots`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L628)
+requires both `children` and `sibling`. It places `real_parent` two pointer-sized words before
+`children`. If either offset is missing, the solver uses the
+[counted fallback](#counted-fallback).
 
-**Why this value.** The two pointers are declared directly before `children`; v6.12 separates them
-only by comments. No constant is tuned.
+**Why this value.** In v6.12, only comments separate the two pointers immediately before
+`children`. The declaration fixes their positions.
 
 ![init_task's words around children and sibling: the two parent slots before children, the leader slot two words after sibling, kthreadd's confirming reads, and a stray self-pointer excluded](../../assets/diagrams/anchor-children-hop.svg)
 
-**Worked example** (illustrative, x86_64). The hop pins `children` at +0x5b0, so `real_parent` is +0x5a0.
+**Worked example** (illustrative, x86_64). With `children` at `+0x5b0` and a pointer size of 8
+bytes, the offset of `real_parent` is `+0x5a0`.
 
-**Pinned by.** [`test_ordinal_pairs_follow_declaration_order`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L178)
-(`real_parent` below `parent`).
+**Pinned by.** The test
+[`test_ordinal_pairs_follow_declaration_order`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L178)
+checks that the offset of `real_parent` is smaller than that of `parent`.
 
 ### Confirming it in `init_task`, kthreadd and PID 1
 
-**What is read.** The word at the slot in `init_task`, in kthreadd's task, and in PID 1's task,
-which is the task `init_task.tasks.next` names once `tasks` is pinned
-([`_child_tasks`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L642)).
-The two children live in slab, so on x86_64 and aarch64 these reads need [Tier B](../../reference/glossary.md#tier-a-and-tier-b-reads).
-On x86_32, Tier A also reads a child that lies inside the image window
-([`kernel_image_va_range`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_32.py#L290)).
+**What is read.** At the proposed offset, the solver reads one word in `init_task` and one in
+the task structure of kthreadd. When the solver locates `tasks` and can recover a kernel address
+for PID 1 from `init_task.tasks.next`, it also reads this word in PID 1 (see
+[`_child_tasks`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L642)).
 
-**The check.** [`_triple_failures`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L654):
-the slot must be a [self-pointer](../../reference/glossary.md#self-pointer) in `init_task`, and each
-child must read `&init_task` there. Any failure refuses the whole triple with every failure named,
-and the counted fallback does not run, because the refusal settles the rule
-([`_already_settled`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L315)).
-On a pass the claim is `ORDINAL`, one pointer wide, with one witness per task checked, 2 or 3
+The kernel allocates the two child structures from the slab. On x86_64 and aarch64, the solver
+needs [Tier B](../../reference/glossary.md#tier-a-and-tier-b-reads) to read them. On x86_32,
+Tier A can also read a child within the image window (see
+[`kernel_image_va_range`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_32.py#L290)).
+
+**The check.** The function
+[`_triple_failures`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L654)
+requires a [self-pointer](../../reference/glossary.md#self-pointer) at this offset in
+`init_task`. In each child, the word must also contain `&init_task`. If any check fails, the
+solver rejects all three members and lists each failure. This refusal settles the rule
+([`_already_settled`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L315)),
+so the solver does not count self-pointers as a fallback.
+
+If all checks pass, the solver assigns tier `ORDINAL` to `real_parent`. The claim spans one
+pointer and has two or three witnesses, one per task checked
 ([`_triple_claims`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L709-L711)).
 
-**Why this value.** Kernel facts. `init_task` sets
-[`real_parent`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L116) to itself.
-[`rest_init`](https://elixir.bootlin.com/linux/v6.12/source/init/main.c#L701) creates PID 1 and
-kthreadd from the idle task, and
+**Why this value.** The initialiser of `init_task` sets
+[`real_parent`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L116) to
+`&init_task`. When [`rest_init`](https://elixir.bootlin.com/linux/v6.12/source/init/main.c#L701)
+creates PID 1 and kthreadd from the idle task,
 [`copy_process`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2118) makes the
 caller their [`real_parent`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2513).
 
-**The discriminator, and its limit.** The child test separates the parent slots from the leader
-slot, which reads the child itself. It cannot separate `real_parent` from `parent`: both read
-`&init_task` in all three tasks and differ only while a task is traced. The name comes from
-declaration order alone, which is why the claim is `ORDINAL` and why the
-[order witness](../../reference/glossary.md#order-witness) withholds it when the `EXACT` pins
-contradict that order ([the RANDSTRUCT check](../index.md#the-randstruct-check)).
+**The discriminator, and its limit.** Each child points to itself through `group_leader`. Both
+parent pointers refer to `init_task` in all three structures. Although `real_parent` and
+`parent` can differ while a tracer is attached, their values here give no indication of which
+pointer is which.
 
-**Decoys.** A self-pointer elsewhere in `init_task`, such as arm64's saved `current`, is excluded
-by position and named in the evidence ([decoys](../leg-a-anchors.md#decoys)).
+Only the declaration order supplies the names. The
+[order witness](../../reference/glossary.md#order-witness) therefore withholds both `ORDINAL`
+claims if the listed `EXACT` offsets contradict this order (see
+[the RANDSTRUCT check](../index.md#the-randstruct-check)).
 
-**Illustration.** The [hop figure](#parent-slot) above shows the child reads.
+**Decoys.** The position of the two words excludes other self-pointers, such as the saved
+`current` on arm64. The evidence for `group_leader` lists these offsets (see
+[decoys](../leg-a-anchors.md#decoys)).
 
-**Worked example** (illustrative). The evidence for both parent claims holds one line per slot, for
-`real_parent`: `init_task+0x5a0 == &init_task, children-0x10; *kthreadd_task+0x5a0 == &init_task; pid1+0x5a0 == &init_task`.
-With only Tier A and a named `kthreadd_task`, the reads in kthreadd's task fail on x86_64 and
-aarch64, and the triple is refused, not counted.
+**Illustration.** The [hop figure](#parent-slot) shows the values that the solver reads in the
+child.
+
+**Worked example** (illustrative). Both parent claims include one line of evidence for each
+pointer. The line for `real_parent` reads
+`init_task+0x5a0 == &init_task, children-0x10; *kthreadd_task+0x5a0 == &init_task; pid1+0x5a0 == &init_task`.
+
+On x86_64 and aarch64, Tier A alone can leave the solver with a known `kthreadd_task` and no
+access to the child structure. If the solver has already placed the three members, the failed
+reads invalidate all three claims. The fallback does not run.
 
 **Pinned by.** [`test_a_child_contradicting_the_triple_refuses_without_the_ordinal_fallback`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L520)
 and [`test_a_self_pointer_away_from_children_and_sibling_is_excluded`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L499).
 
 ### The counted fallback {#counted-fallback}
 
-**What is read.** Every word of the `init_task` window equal to `init_task`'s own address
-([`_self_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L358)).
+**What is read.** The function
+[`_self_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L358)
+collects the offsets of all words in the `init_task` window that contain `&init_task`.
 
-**The check.** It runs only when the hop did not place `children` and `sibling`: the address of
-kthreadd's task can be neither read from `kthreadd_task` nor derived, or not exactly one word of
-`init_task` reaches a self-list in it. Those refusals name the list members, not the triple, so the rule is still open.
-The rule is
-[`AnchorRule("task_struct", "group_leader", "init_task", "self", expect=3, ordinal=PARENT_TRIPLE)`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L187):
-exactly three self-pointers, named by ascending offset after
+**The check.** The fallback applies only if the hop failed to locate `children` and `sibling`.
+The solver may have no address for kthreadd's task. Even with this address, it may find zero or
+several words in `init_task` that equal the address plus the offset of a self-pointing list in
+`init_task`. These refusals concern the list members and leave the three pointers unresolved.
+
+The rule
+[`AnchorRule("task_struct", "group_leader", "init_task", "self", expect=3, ordinal=PARENT_TRIPLE)`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L187)
+requires exactly three self-pointers. In ascending order of offset, the solver assigns the names
+in
 [`PARENT_TRIPLE`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L139).
-`real_parent` takes the lowest ([ordinal sets](../leg-a-anchors.md#ordinal-sets)).
+The lowest offset belongs to `real_parent`, and all three claims have tier `ORDINAL` (see
+[ordinal sets](../leg-a-anchors.md#ordinal-sets)).
 
-**Why this value.** Three is the count the initialiser writes, on v6.12 as on 2.6.26
-([`real_parent`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/init_task.h#L145)). A fourth self-pointer, arm64's saved `current`, makes the count 4 and the
-rule refuses.
+**Why this value.** In both v6.12 and v2.6.26 (see
+[`real_parent`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/init_task.h#L145)),
+the initialiser sets `real_parent`, `parent` and `group_leader` to `&init_task`. Without the
+child reads, only the declaration order distinguishes these three pointers. A fourth match, such
+as the saved `current` on arm64, invalidates the count.
 
 **Illustration.** ![init_task's words matched against named symbol addresses, each match pinning one task_struct member](../../assets/diagrams/init-task-words.svg)
 
-**Worked example** (illustrative). Self-pointers at +0x5a0, +0x5a8 and +0x5d0: `real_parent` is
-`ORDINAL` at +0x5a0.
+**Worked example** (illustrative). The solver finds self-pointers at `+0x5a0`, `+0x5a8` and
+`+0x5d0`. It assigns `+0x5a0` to `real_parent` with tier `ORDINAL`.
 
 **Pinned by.** [`test_unreadable_kthreadd_refuses_the_hop_and_keeps_the_triple_ordinal`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L374)
 and [`test_without_the_hop_a_fourth_self_pointer_refuses_the_counted_triple`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L533).
 
 ### Confirmation over the ring
 
-**What is read.** The word at the claimed offset on every sampled ring task
-([ring walk](../leg-a-population.md#ring-walk)).
+**What is read.** For each sampled task, the solver reads the word at the claimed offset (see
+[ring walk](../leg-a-population.md#ring-walk)).
 
-**The check.** [`_promote_anchors`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L925)
-re-emits `real_parent` as `ORDINAL`, source `anchor+population`, when on every task it names a sampled task
-([`_all_on_ring`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L907)).
-The [merge](../index.md#the-merge-rule) folds it into the anchor claim and sums the witnesses; the
-tier stays `ORDINAL`. If one task fails, nothing is re-emitted and no refusal is recorded.
+**The check.** If `real_parent` points to a sampled task in every case
+([`_all_on_ring`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L907)),
+[`_promote_anchors`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L925)
+issues a second `ORDINAL` claim with source `anchor+population`. The
+[merge](../index.md#the-merge-rule) adds the witnesses to those of the anchor claim and retains
+the tier. If any pointer fails the check, the population stage issues neither a claim nor a
+refusal for this member.
 
-**Why this value.** None is tuned. The target must be in the sample, not merely on the ring, so a
-task whose parent was not sampled fails the test and the anchor claim stands alone.
+**Why this value.** A parent can be on the ring and still be absent from the sample. In this
+case, the population stage cannot confirm the pointer and the anchor claim stands alone.
 
 **Illustration.** ![The task ring: init_task, PID 1, kthreadd and the last task linked through the tasks list_head, with next and prev pointing at embedded nodes](../../assets/diagrams/task-ring.svg)
 
-**Worked example** (illustrative). 40 sampled tasks, each naming a sampled task at +0x5a0: the
-claim is re-emitted with 40 witnesses and evidence *"real_parent: on the ring for all 40 tasks (ordinal by
-declaration order)"*.
+**Worked example** (illustrative). At `+0x5a0` in each of 40 sampled tasks, the pointer refers
+to a task in the sample. The population claim has 40 witnesses. Its evidence reads
+*"real_parent: on the ring for all 40 tasks (ordinal by declaration order)"*.
 
 **Pinned by.** [`test_promotes_group_leader_to_exact_and_parents_to_ordinal`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L306).
 
 ## Why the answer is unique
 
-The slot is not chosen among candidates: declaration order fixes it next to `children`, which
-the hop pinned uniquely. Two or three instances (PID 1 once `tasks` is pinned) then have to read
-`&init_task` there. What the checks
-cannot prove is which of the two adjacent parent words is which. In `init_task` and in each
-child `real_parent` and `parent` hold the same value, and they differ only on a traced
-task. The name therefore comes from declaration order, `real_parent` first, and the claim is
-`ORDINAL`. When the [order witness](../index.md#the-randstruct-check) finds the `EXACT`
-`task_struct` pins out of declaration order, as `CONFIG_RANDSTRUCT` would leave them, every
-`ORDINAL` claim is withheld, this one included.
+Once the kthreadd hop identifies `children`, the declaration order fixes both parent offsets.
+The solver checks for `&init_task` at these offsets in `init_task`, kthreadd and, when
+available, PID 1.
+
+These reads confirm the pair. They cannot distinguish the two members, since `real_parent` and
+`parent` have the same value in the tasks under examination. The solver assigns the lower offset
+to `real_parent` and the higher one to `parent`. Both claims have tier `ORDINAL`.
+
+If the [order witness](../index.md#the-randstruct-check) detects a violation of the declaration
+order among the listed `EXACT` offsets of `task_struct`, as can occur with `CONFIG_RANDSTRUCT`,
+the solver withholds all `ORDINAL` claims.
 
 ### When it declines
 
-- A placed slot is not a self-pointer, or a child disagrees: *"task_struct.{real_parent,parent,group_leader}:
-  declared around children/sibling at …; self-pointers in init_task at …; …"*, listing every
-  failed check. No counted fallback follows.
-- In the fallback, a self-pointer count other than three: *"task_struct.{real_parent,parent,group_leader}:
-  expected 3 self hit(s) in init_task, found … (…)"*.
-- `init_task` has no address: *"init_task: not in kallsyms"*.
-- The population leg does not confirm a slot that leaves the ring on some task; it records no
-  refusal, and the anchor claim stands on its own.
+- If a word in `init_task` fails the self-pointer check or a child contains an unexpected value,
+  the solver reports *"task_struct.{real_parent,parent,group_leader}: declared around
+  children/sibling at …; self-pointers in init_task at …; …"*. The message lists each failed
+  check. The fallback does not run.
+- If the fallback finds fewer or more than three self-pointers, it reports
+  *"task_struct.{real_parent,parent,group_leader}: expected 3 self hit(s) in init_task, found …
+  (…)"*.
+- *"init_task: not in kallsyms"* The solver has no address for `init_task`.
+- A single pointer to a task outside the sample prevents confirmation. The population stage
+  records no refusal, and the anchor claim stands alone.
 
-Every anchor refusal names the whole triple, so leg A claims the three members together or not at
-all. The [order witness](../../reference/glossary.md#order-witness) then withholds the `ORDINAL`
-claims and skips population and leg B, but keeps every `EXACT` pin
-([`_order_witness`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L221)).
-The merge drops only a member that disagrees with another leg or does not fit the struct size
-([`_settle_member`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L144),
-[`_fits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L193)). See
-[regimes](../../how-it-works/regimes.md) for when the layout leg runs and the
-[recovered fields](index.md) for the other members.
+The anchor rule accepts or refuses the three pointers together. If the
+[order witness](../../reference/glossary.md#order-witness) detects a contradiction, the solver
+keeps the `EXACT` claims, withholds the `ORDINAL` claims and skips the population stage and leg
+B (see
+[`_order_witness`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L221)).
+
+The merge evaluates each member separately. A disagreement between sources or a member that
+extends beyond the known structure size affects only that member (see
+[`_settle_member`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L144)
+and
+[`_fits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L193)).
+See [regimes](../../how-it-works/regimes.md) for the conditions under which the layout leg runs.
+The list of [recovered fields](index.md) covers the other members.
 
 ## Source and tests
 

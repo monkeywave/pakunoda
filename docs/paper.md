@@ -1,20 +1,22 @@
 # Paper and supplementary material
 
-Pakunoda was developed as part of the research presented in:
+The following paper describes the research that led to Pakunoda.
 
 > **Pakunoda: Kernel Profile Reconstruction from Self-Describing Linux Memory**  
 > Daniel Baier and Axel Mahr  
 > Accepted at [Digital Forensics Conference Europe 2027](https://dfrws.org/conferences/dfceurope2027/).
 
-The paper DOI and publication link will be added here once available. To cite the paper, use the [citation file](https://github.com/monkeywave/pakunoda/blob/main/CITATION.cff).
+Use the [citation file](https://github.com/monkeywave/pakunoda/blob/main/CITATION.cff) to cite
+the paper. We will add the DOI and a link to the publication as soon as they are available.
 
 ## Version evaluated in the paper
 
-The evaluation reported in the paper was conducted with **[Pakunoda 1.0.2](https://pypi.org/project/pakunoda/1.0.2/)**. Pakunoda has continued to evolve since that release. The reported results refer specifically to version 1.0.2.
+We evaluated **[Pakunoda 1.0.2](https://pypi.org/project/pakunoda/1.0.2/)**. Development has
+continued since then, so the results in the paper apply specifically to version 1.0.2.
 
 ## Supplementary material
 
-Links to the supplementary material on Zenodo will be added here once available.
+We will link the supplementary material here once it is available on Zenodo.
 
 | Material | Zenodo record |
 | --- | --- |
@@ -23,5 +25,5 @@ Links to the supplementary material on Zenodo will be added here once available.
 
 ## Reproducing the results
 
-Use **Pakunoda 1.0.2** when reproducing the paper's evaluation.
-For instructions on reproducing the results, see the [reproduction guide](https://github.com/monkeywave/pakunoda/blob/main/README_ARTIFACT.md).
+To reproduce the results, use **Pakunoda 1.0.2** and follow the
+[reproduction guide](https://github.com/monkeywave/pakunoda/blob/main/README_ARTIFACT.md).

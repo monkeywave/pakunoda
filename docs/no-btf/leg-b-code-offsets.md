@@ -1,143 +1,172 @@
 # Leg B: code-derived offsets
 
-Member offsets read out of the kernel's own machine code, named by a model mined from BTF kernels.
+Leg B recovers member offsets from the machine code of the kernel under analysis. A model
+derived from kernels with BTF supplies the member names.
 
-A compiled kernel function that touches a struct member carries that member's offset as a
-displacement in its instructions. In
-[`__set_task_comm`](https://elixir.bootlin.com/linux/v6.12/source/fs/exec.c#L1207), the line
-`strscpy_pad(tsk->comm, buf, sizeof(tsk->comm))` becomes an instruction that adds the offset of
-[`comm`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1128) to the
-`tsk` pointer. The image holds those bytes whether or not it holds BTF. What it does not say is
-which member a given displacement belongs to. Leg B supplies that from a model.
+When a kernel function accesses a member of a structure, the compiler can encode the offset as a
+displacement in an instruction. In
+[`__set_task_comm`](https://elixir.bootlin.com/linux/v6.12/source/fs/exec.c#L1207), for example,
+`strscpy_pad(tsk->comm, buf, sizeof(tsk->comm))` requires the address of
+[`comm`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1128). An
+instruction adds its offset to the pointer `tsk`.
 
-Leg B runs on **x86_64 and aarch64 only**. Those are the two ports with a field-access decoder
-(`decode_field_accesses` in
+Even if the kernel lacks BTF, the image still contains this instruction. The displacement alone
+gives no indication of which member the function accesses. Leg B uses the model to identify it.
+
+The bundled model and the field access decoders support **x86_64 and aarch64 only** (see
+`decode_field_accesses` in
 [`arch/decode_x86_64.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/decode_x86_64.py)
 and
-[`arch/decode_aarch64.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/decode_aarch64.py))
-and a section in the bundled model. On every other architecture, x86_32 included, the leg declines
-with *"code leg: the accessor model has no functions for {arch}"* and legs A carry the layout alone.
+[`arch/decode_aarch64.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/decode_aarch64.py)).
+On other architectures, including x86_32, leg B reports *"code leg: the accessor model has no
+functions for {arch}"*. The layout then relies on the two stages of leg A.
 
 ## The accessor model
 
-The model ships in the wheel as `src/pakunoda/vendor/accessor_model.json.gz` and is read by
-[`recovery/accessor_model.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/accessor_model.py).
-For each architecture it lists a fixed set of kernel functions. For each function it holds one or
-more *variants*: an ordered sequence of *labels*, each saying "this function made an access of
-this kind (load, store or address-of), at this width, through this base, and BTF named the member
-`struct.member`, `sub` bytes into it". Every variant lists the kernel releases that produced it.
-The format can also mark a function *absent* for a release that inlined it away. Then its silence
-on a matching image is not read as a gap in the model. The bundled model marks no release absent.
+The wheel includes the accessor model from `src/pakunoda/vendor/accessor_model.json.gz`. The
+module
+[`recovery/accessor_model.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/accessor_model.py)
+reads this file. For each architecture, the model lists a fixed set of kernel functions and one
+or more *variants* of each function.
 
-The model is mined offline by `experiments/mine_accessor_model.py`, a script that is not part of
-the repository (`experiments/` is untracked). For each BTF-carrying kernel it mines, the miner
-decodes the same functions out of the dump's own text, with the same reader the solver uses. It
-names each access with that dump's BTF: the base's struct, the member covering the displacement,
-and the sub-offset into it. The generated [accessor members](reference/accessor-members.md) table lists
-every `struct.member` the model can name and how many functions per architecture carry it.
+A variant consists of an ordered sequence of *labels* and the releases that produced this
+sequence. Each label describes one access. It specifies the base, the width and the operation
+(load, store or address calculation). BTF identifies the corresponding `struct.member`, and
+`sub` gives the number of bytes from the start of that member to the access.
 
-The model holds no offset as truth. A label records the displacement it was seen at on the mined
-kernel, which is evidence about that build only. The vote on an image is always computed from that
-image's own instructions. The model carries no addresses, no struct sizes and no types beyond the
-member path. A missing or unreadable model file costs the run its code leg, with one warning, not
-the run.
+If the compiler inlined a function in a particular release, the format allows the model to mark
+the function as *absent*. On an image of that release, the solver can then account for the
+missing function. The bundled model contains no such entries.
+
+The script `experiments/mine_accessor_model.py` generates the model offline. The repository does
+not include `experiments/`. For each kernel with BTF, the script reads the functions from the
+captured kernel text with the same reader as the solver. It then uses the BTF of that kernel to
+determine the structure at the base address, the member at the displacement and the offset
+within this member.
+
+The generated [accessor members](reference/accessor-members.md) table lists each `struct.member`
+that the model can identify. For each architecture, it also gives the number of functions that
+access the member.
+
+A label records the displacement observed on the kernel from which it was derived. This value
+applies to that build. To calculate an offset for another image, the solver always uses the
+instructions in that image. The model contains no addresses, structure sizes or type information
+beyond the member path.
+
+If the model file is missing or unreadable, Pakunoda issues one warning and continues without
+leg B.
 
 ## How a body is read
 
+For each function in the model,
 [`recovery/layout/bodies.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/bodies.py)
-serves the function bodies. For each name the model lists:
+uses the following procedure.
 
-1. Look the name up in the run's symbol table: kallsyms plus the names that earlier steps and the
-   leg's own derivations added. Refuse a name the table does not carry (*"{name} is not in
-   kallsyms (inlined or absent)"*). Refuse an address outside `[_stext|_text, _etext)` (*"{name}
-   lies outside [_stext,_etext)"*). Refuse an address inside `[__init_begin, __init_end)`
-   (*"{name} lies inside __init text (freed after boot)"*).
-2. Read the body through Tier A (the kernel-image delta, no page tables; see
-   [Layouts without BTF](index.md#two-tiers-of-reads)).
-3. Stop the read at the next symbol in the table, where the function ends. Never read more than
-   4,096 bytes (`BODY_CAP`, the decoders' own sweep limit). Refuse a read that returns nothing or
-   fewer than 4 bytes (*"{name}: the image read came back short"*).
-4. Decode the bytes once with the architecture's `decode_field_accesses`.
+1. Look up the function in the symbol table. This table includes kallsyms and the names derived
+   earlier or by the layout leg itself. Reject a missing entry (*"{name} is not in kallsyms
+   (inlined or absent)"*) or an address outside `[_stext|_text, _etext)` (*"{name} lies outside
+   [_stext,_etext)"*). If both bounds of `[__init_begin, __init_end)` are known, also reject an
+   address in this range (*"{name} lies inside __init text (freed after boot)"*).
+2. Read the function body through Tier A. This read uses the kernel-image delta and requires no
+   page tables (see [Layouts without BTF](index.md#two-tiers-of-reads)).
+3. Stop at the next symbol or after 4,096 bytes, whichever comes first. The limit (`BODY_CAP`)
+   corresponds to the maximum number of bytes that the decoders examine. Reject an empty read or
+   one that returns fewer than 4 bytes (*"{name}: the image read came back short"*).
+4. Call `decode_field_accesses` for the architecture. The decoder processes each function name
+   only once.
 
-The decoder tracks registers symbolically. The *n*-th argument register starts as `arg<n>`. On
-x86_64 a `gs:` load of `current_task` (or `pcpu_hot`, by era) yields `current`; on aarch64
-`current` is `sp_el0`. `mov`, `lea` and `add`/`sub` with an immediate carry a base along, and one
-load from an `arg` or `current` field yields a one-level `deref` base. Every `[base + disp]`
-operand through a tracked register becomes one field access. Absolute references into a named
-static instance such as `init_task` are added as accesses on a `static(...)` base, when they land
-within 16 KiB of that symbol.
+The decoder tracks the contents of registers symbolically. It assigns `arg<n>` to argument
+register *n*. On x86_64, a `gs:` load of `current_task` or, on other kernel versions, `pcpu_hot`
+identifies `current`. On aarch64, the kernel uses `sp_el0` for this purpose.
 
-Text bounds are a hard requirement. Without `_stext` or `_text` and `_etext` in kallsyms, the
-leg declines with *"code leg: kallsyms names no _stext/_text or no _etext, so text has no
-bounds"*. A text-only table (`CONFIG_KALLSYMS_ALL=n`) still names every function, so the leg runs
-there. It names no `current_task` or `pcpu_hot`, though. Unless an earlier step added one of them
-to the run's symbol table, a `gs:` load on x86_64 is then not recognised as `current`.
+The decoder follows a base through `mov`, `lea` and additions or subtractions of an immediate
+value. A load from a field of an argument or of `current` can supply a new base (`deref`), up to
+one level of indirection. Each `[base + disp]` operand that uses a tracked register gives one
+field access. An absolute reference into the first 16 KiB from a named static instance, e.g.
+`init_task`, can also give an access with a `static(...)` base.
+
+The symbol table must identify both ends of kernel text. Leg B uses `_stext` as the start or, if
+that symbol is missing, `_text`. The end is `_etext`. If either bound is missing, leg B reports
+*"code leg: kallsyms names no _stext/_text or no _etext, so text has no bounds"*.
+
+A table with only text symbols (`CONFIG_KALLSYMS_ALL=n`) still identifies the functions.
+However, it lacks `current_task` and `pcpu_hot`. On x86_64, the decoder can then recognise a
+`gs:` load as `current` only if an earlier step supplied the corresponding symbol.
 
 ## Alignment
 
+To associate the decoded accesses with the labels of a variant,
 [`recovery/layout/accessor_align.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py)
-pairs the decoded accesses with a variant's labels. Both sides are sorted by `(base, disp)`.
-Struct member order survives kernel versions even where offsets move, so a correct pairing is
-monotone in the displacement. Two different bases are two different objects, so their relative
-displacements carry no information.
+sorts both sequences by `(base, disp)`. Member offsets can change between releases even when the
+declaration order remains the same. For a given base, the solver therefore preserves the order
+of the displacements when it pairs the entries. Displacements relative to different bases refer
+to separate objects and cannot establish this order.
 
-The pairing is a longest common subsequence. A pair needs the same base, access width and kind.
-Among equally long matchings, the one whose displacements moved least is kept, with a fixed
-tie-break, so the answer is deterministic. Two numbers come out:
+The solver determines a longest common subsequence. An access and a label can form a pair if
+their base, width and kind agree. If several sequences have the same length, the solver selects
+the one with the smallest total change in displacement. A fixed rule resolves any remaining tie.
+
+Three conditions determine whether the solver accepts the alignment.
 
 | Number | Meaning | Accepted at |
 |---|---|---|
-| `score` | matched pairs divided by the variant's label count | at least `MIN_SCORE` = 0.6 |
-| `tau` | Kendall tau-a between the image's instruction order and the variant's label order, over the matched pairs | at least `MIN_TAU` = 0.5 |
-| pairs | number of matched pairs | at least `MIN_PAIRS` = 2 (tau is undefined below two) |
+| `score` | Fraction of the variant's labels that match | `MIN_SCORE` = 0.6 or higher |
+| `tau` | Kendall's tau-a for the instruction order in the image and the original label order of the matched pairs | `MIN_TAU` = 0.5 or higher |
+| pairs | Number of matched pairs | At least `MIN_PAIRS` = 2, as tau is undefined for fewer pairs |
 
-The tau is a second, independent check: it asks whether the code was laid out in the same order
-as the mined function, not only whether the displacements line up.
+The displacements establish the order of members in a structure. Independently of this order,
+tau measures how closely the sequence of accesses in the function agrees with that in the model.
 
-Variants are tried nearest kernel release first, by per-component distance of
-`major.minor.patch`. The first accepted variant wins. Release distance selects the variant; it
-never breaks a tie between scores. When no variant is accepted, the function is recorded as
-`below_threshold`, with the best score and tau among its variants. The highest score wins, and tau
-breaks a tie.
+The solver considers variants in order of increasing release distance. It compares the
+components of `major.minor.patch` separately and takes the first variant that meets all three
+conditions. A higher score for a more distant release cannot change this choice.
 
-An accepted alignment votes `observed.disp - label.sub` for each member it touched. If one
-alignment places a member at two different offsets, that is internal dissent and the function
-casts no vote for that member.
+If no variant qualifies, the function receives the status `below_threshold`. The record gives
+the score and tau of the attempt with the highest score. In the case of a tie, the higher tau
+determines which attempt to report.
+
+For each member in an accepted alignment, the function votes for `observed.disp - label.sub`. If
+two accesses give different offsets for the same member, the function casts no vote for that
+member. The code calls this *internal dissent*.
 
 ## The vote
 
+The module
 [`recovery/layout/accessors.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessors.py)
-tallies the votes across functions. A function contributes at most one offset per member. Per
-member:
+counts the votes for each member separately. A function can contribute at most one vote per
+member.
 
 | Outcome | Result |
 |---|---|
-| two or more functions vote the same non-negative offset, none votes another | a `CODE` claim, with one evidence line per matched access and the function count as witnesses |
-| functions vote different offsets | *"{member}: functions disagree ({where})"*, naming each function and offset |
-| only one function votes | *"{member}: one function ({name}) -- two independent functions are required (...)"* |
-| the offset is negative | *"{member}: {name} votes a negative offset ({offset})"* |
-| every vote was withdrawn for internal dissent | *"{member}: every vote withdrawn for internal dissent ({names})"* |
+| At least two functions agree on a non-negative offset and no function votes for another offset | A `CODE` claim with one line of evidence per matched access and one witness per function |
+| Functions vote for different offsets | *"{member}: functions disagree ({where})"*, with each function and its offset |
+| Only one function votes | *"{member}: one function ({name}) -- two independent functions are required (...)"* |
+| The offset is negative | *"{member}: {name} votes a negative offset ({offset})"* |
+| All functions withdraw their votes for this member because of internal dissent | *"{member}: every vote withdrawn for internal dissent ({names})"* |
 
-A lone function never claims. The module docstring records why: in leave-one-kernel-out
-evaluation, lone-function claims could land one neighbouring slot off, while two-function claims
-were exact. Sometimes a lone function's alignment also places at least two other members exactly
-where the static anchors pinned them. Then the refusal says *"anchors corroborate N other
-members"*. That is information only, never a claim.
+A single function cannot establish an offset. According to the module docstring, the
+leave-one-kernel-out evaluation showed that one function could identify a neighbouring slot.
+Offsets on which two functions agreed were exact.
 
-Each evidence line is replayable. It names the function, the instruction offset from the
-function's kallsyms address, the access, and the model label it was paired with. For the
-illustrative body below it would read
+An alignment can also reproduce the offsets of at least two other members that the static
+anchors identified. In this case, the refusal for a single vote includes *"anchors corroborate N
+other members"*. This information does not change the result.
+
+To verify a vote, use the function name and the instruction offset relative to its address in
+kallsyms. Each line of evidence also identifies the access and the corresponding label. For the
+illustrative function below, the entry reads
 `__set_task_comm@+0x14: address_of [arg0+0xac0] (model: task_struct.comm, 5.10.0-39-cloud-amd64, score 1.00)`.
 
 ## A worked example
 
-The bundled model holds a variant of `__set_task_comm` for x86_64 mined from
-`5.10.0-39-cloud-amd64`. Its labels, in the variant's order, are an address-of
-`task_struct.alloc_lock` at `0xba0` (the `task_lock` call), an address-of `task_struct.comm` at
-`0xab0`, and a one-byte store to `alloc_lock` at `0xba0` (the unlock).
+For x86_64, the bundled model includes a variant of `__set_task_comm` from
+`5.10.0-39-cloud-amd64`. The first label describes the address of `task_struct.alloc_lock` at
+`0xba0` for the call to `task_lock`. Next, the function calculates the address of
+`task_struct.comm` at `0xab0`. The last label describes a one-byte store to `alloc_lock` at
+`0xba0` to release the lock.
 
-Suppose an image's body decodes as below. The listing is **illustrative**: it shows the shape of
-the code, not the bytes of any one build.
+The following **illustrative** listing shows how the function could appear in another image. The
+instructions do not refer to a particular build.
 
 ```nasm
 ; __set_task_comm(struct task_struct *tsk, const char *buf, bool exec)  -- illustrative x86_64
@@ -154,17 +183,18 @@ call   strscpy_pad
 mov    byte ptr [rbx+0xbb0], 0   ; store, width 1, [arg0+0xbb0]
 ```
 
-Sorted by `(base, disp)`, the three accesses pair one-to-one with the three labels: score 3/3 =
-1.0. The instruction order matches the label order exactly: tau 1.0. The alignment votes
-`task_struct.comm` = `0xac0 - 0` and `task_struct.alloc_lock` = `0xbb0`. Every offset moved by
-the same `0x10` against the mined build. The alignment still pairs them, because a pair needs only
-the same base, width and kind, in the same order.
+After sorting by `(base, disp)`, each of the three accesses matches one label. The score is 3/3
+= 1.0. As the instruction and label orders also agree, tau is 1.0. The alignment gives
+`0xac0 - 0` for `task_struct.comm` and `0xbb0` for `task_struct.alloc_lock`.
 
-That vote alone claims nothing. A second function must agree.
+Both members have moved by `0x10` relative to the build in the model. The change has no effect
+on the pairing because the base, width, kind and relative order of the accesses still agree.
+
+A second function must confirm the offset. For example,
 [`__get_task_comm`](https://elixir.bootlin.com/linux/v6.12/source/fs/exec.c#L1192) takes the
-task as its third argument and also locks it and reads `comm`, so its accesses run through
-`arg2`. If its accepted alignment also votes `0xac0` for `comm`, and no other function votes for
-`comm`, then `comm` gets a `CODE` claim with two witnesses.
+task as its third argument, locks it and reads `comm` through `arg2`. If its accepted alignment
+also gives `0xac0` for `comm` and no other function votes for this member, leg B records a
+`CODE` claim with two witnesses.
 
 ```mermaid
 ---
@@ -184,216 +214,252 @@ flowchart TD
 
 ## Merge with leg A {#merge-overview}
 
-Leg B runs after the anchor and population stages of the layout leg, and only when the order
-witness found no contradiction. When the `EXACT` `task_struct` pins contradict upstream
-declaration order (`CONFIG_RANDSTRUCT` suspected), the leg is skipped with *"code leg skipped:
-declaration order contradicted, so the model's member order is unsafe"*, because the alignment
-assumes that order too.
+Leg B follows the static anchors and the population analysis. The alignment relies on the
+declaration order. If the `EXACT` offsets in `task_struct` contradict the upstream order, the
+kernel may use `CONFIG_RANDSTRUCT`. Pakunoda then reports *"code leg skipped: declaration order
+contradicted, so the model's member order is unsafe"*.
 
-Its claims then join the merge described in
-[Layouts without BTF](index.md#the-merge-rule). A `CODE` claim that agrees with an anchor or
-population claim adds its evidence and witnesses but never promotes their tier. A member only leg
-B claimed stays `CODE`. A `CODE` claim that disagrees with another leg drops every claim for that
-member. Leg B therefore adds members that leg A left unpinned, and acts as an independent check
-on the members leg A pinned. Which members it actually reaches into the ISF is listed
-on [Recovered fields](fields/index.md).
+The merge procedure in [Layouts without BTF](index.md#the-merge-rule) combines the claims. Where
+leg A and leg B agree, the `CODE` claim adds evidence and witnesses. The tier from leg A remains
+unchanged. A member that only leg B identifies retains `CODE`. If the legs disagree, the merge
+discards all claims for that member.
+
+Thus, leg B can recover additional members and independently check the offsets that leg A
+identified. The [Recovered fields](fields/index.md) page shows which members reach the ISF.
 
 ## Details
 
-The subsections follow the chart above: read the displacements, align them, vote, merge. Each
-says what is read, the exact check, where every number comes from, and which test pins it.
-Constants link to their rows in [Thresholds](../reference/thresholds.md). The model's vocabulary
-(functions, variants, labels) is listed member by member on the generated
-[accessor members](reference/accessor-members.md) page.
+The following sections describe how Pakunoda reads the displacements, aligns the accesses,
+counts the votes and merges the results. Each section gives the checks, the origin of the limits
+and the corresponding tests. The constants link to [Thresholds](../reference/thresholds.md). The
+generated [accessor members](reference/accessor-members.md) table shows how many functions
+access each member on each architecture.
 
 ### Reading displacements out of a body {#code-displacement}
 
-**What is read.** For each function the model lists for the architecture, its machine code from
-the kernel image, read through Tier A ([Tier A and Tier B reads](../reference/glossary.md#tier-a-and-tier-b-reads)).
-The read stops at the next symbol in the run's table and never exceeds
-[`BODY_CAP`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/bodies.py#L40),
-the decoders' own sweep limit
-[`MAX_SWEEP_BYTES`](../reference/thresholds.md#data-ref-sweep-bytes) (4 KiB). The same table also
-holds the leg's own derived names. It supplies the addresses of the named static instances
-(`init_task`, `init_mm`, `init_nsproxy`, `init_cred`, `init_struct_pid`, `init_files`), when it
-names them.
+**What is read.** For each function that the model lists for the architecture, the solver reads
+machine code from the kernel image through Tier A (see
+[Tier A and Tier B reads](../reference/glossary.md#tier-a-and-tier-b-reads)). The read ends at
+the next symbol in the table or at
+[`BODY_CAP`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/bodies.py#L40).
+This limit equals the maximum number of bytes that the decoders examine,
+[`MAX_SWEEP_BYTES`](../reference/thresholds.md#data-ref-sweep-bytes) (4 KiB).
 
-**The check.**
+The symbol table includes the names that the layout leg derived. Where available, it also
+supplies the addresses of `init_task`, `init_mm`, `init_nsproxy`, `init_cred`, `init_struct_pid`
+and `init_files`.
+
+**The check.** The function
 [`observed_from`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L122)
-turns the decoded body into a list of accesses in the model's terms. Each has a base, a
-displacement, a width, a kind (`load`, `store` or `address_of`) and its position in instruction
-order. Every `[register + disp]` operand through a register the decoder tracks becomes one
-access, with the base spelt `arg<n>`, `current` or a one-level `deref(<base>+<disp>)`. An absolute reference
-becomes an access on `static(<name>)` only when it lands at or above a named static and less than
-`WINDOW_CAP` bytes past it. The nearest static at or below the target owns it
-([`_static_row`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L147)).
-An address built from immediates counts as `address_of`, because it touches no memory. The
-accesses are then sorted by `(base, disp, order)`
-([`sort_observed`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L171)).
+lists the accesses in instruction order. Each entry specifies the base, displacement, width,
+kind (`load`, `store` or `address_of`) and position in the sequence. A `[register + disp]`
+operand gives one access if the decoder tracks the register. Its base can be `arg<n>`, `current`
+or `deref(<base>+<disp>)` for one level of indirection.
 
-**Why this value.** [`WINDOW_CAP`](../reference/thresholds.md#layout-window-cap) (16 KiB) is the
-layout solvers' shared reach past an instance's base. No kernel constant gives it, so it is a
-heuristic bound. The largest `task_struct` in the corpus is 14,016 bytes (`task_struct_size` in
-`measurements.json`, 27 kernels), so 16 KiB covers every member of the largest instance. A smaller
-cap would drop references to late members. A larger one would let a reference into the next
-static be filed under the previous one, except that the nearest-static rule already prevents
-that between two named statics.
+For an absolute reference,
+[`_static_row`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L147)
+selects the nearest named static instance at or below the target address. The base is
+`static(<name>)`. The difference between the target and the base address must be less than
+`WINDOW_CAP`. An instruction that constructs an address from immediate values gives an
+`address_of` access because it does not read or write memory. Finally,
+[`sort_observed`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L171)
+sorts the entries by `(base, disp, order)`.
 
-**Worked example** (illustrative). In the `__set_task_comm` listing above, `rdi` starts as
-`arg0`. `mov rbx, rdi` carries the base into `rbx`. The three operands give
-`address_of [arg0+0xbb0]` (order 0), `address_of [arg0+0xac0]` (order 1) and a one-byte
-`store [arg0+0xbb0]` (order 2). Sorted, they read `0xac0` (order 1), `0xbb0` (order 0),
-`0xbb0` (order 2).
+**Why this value.** The layout solvers use
+[`WINDOW_CAP`](../reference/thresholds.md#layout-window-cap) (16 KiB) to limit the distance from
+the base of an instance. This is a heuristic. Across 27 measured kernels, the largest
+`task_struct` occupied 14,016 bytes (`task_struct_size` in `measurements.json`). The window thus
+covers all members of this object.
+
+A smaller limit could exclude members near the end. With a larger window, the solver could
+attribute a reference to the next object to the preceding one. If both instances have known
+addresses, the choice of the nearest base prevents this error.
+
+**Worked example** (illustrative). In the listing for `__set_task_comm`, `rdi` initially holds
+`arg0`. The instruction `mov rbx, rdi` copies this base to `rbx`. The decoder records
+`address_of [arg0+0xbb0]` first (order 0), followed by `address_of [arg0+0xac0]` (order 1) and a
+one-byte `store [arg0+0xbb0]` (order 2). After sorting, the displacements are `0xac0` (order 1),
+`0xbb0` (order 0) and `0xbb0` (order 2).
 
 **Pinned by.**
 [`TestObservedFrom`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_accessor_align.py#L61)
-and the body bounds in
+covers the accesses. The tests in
 [`TestWindow`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_bodies.py#L91)
-and [`TestRefusals`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_bodies.py#L127).
+and
+[`TestRefusals`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_bodies.py#L127)
+check the limits on the read.
 
 ### Aligning against a variant {#variant-alignment}
 
-**What is read.** The sorted accesses from the previous step, and the function's variants from
-the model, each a sequence of labels. A label holds a base, a displacement, a width, a kind, the
-`struct.member` BTF named on the mined kernel, and `sub`, how far into that member the access
-landed. Labels are sorted the same way, by `(base, disp, label index)`.
+**What is read.** The solver compares the sorted accesses with the variants of this function in
+the model. Each variant contains a sequence of labels. A label specifies the base, displacement,
+access width and kind, as well as the `struct.member` from the original kernel's BTF. The value
+`sub` gives the offset within the member. For the comparison, the solver sorts the labels by
+`(base, disp, label index)`.
 
-**The check.**
+**The check.** The function
 [`variants_for`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/accessor_model.py#L176)
-orders the variants by
+orders variants by their distance from the release under analysis. For this purpose,
 [`release_distance`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/accessor_model.py#L144)
-to the image's release: the per-component absolute difference of `major.minor.patch`, compared
-major first. Without a release, file order is kept.
+calculates the absolute differences in `major.minor.patch` and compares the major component
+first. If the release is unknown, the variants retain their file order.
+
+After aligning all variants,
 [`_solve_function`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessors.py#L191)
-aligns every variant and takes the first one that is accepted.
+selects the first acceptable one. For each variant,
 [`align_sorted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L176)
-does the alignment in three steps:
+proceeds in three steps.
 
-1. **Bound.** [`_match_bound`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L200)
-   counts the most pairs any matching could have: per `(base, width, kind)`, the smaller side's
-   count. If that bound divided by the label count is below `MIN_SCORE`, the alignment stops
-   there with no pairs and tau 0. The reported score is then that quotient, an upper limit, not a
-   coverage achieved.
-2. **Pair.** [`_lcs_table`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L220)
-   and [`_backtrack`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L236)
-   find the longest common subsequence of the two sorted lists. An access and a label may pair
-   only when base, width and kind are equal. Among equally long matchings, the one with the least
-   total `|observed.disp − label.disp|` wins. The backtrack prefers a match, then skipping an
-   access, so the answer is deterministic.
-3. **Score.** `score` is matched pairs divided by the variant's label count. `tau` is
-   [`kendall_tau`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L256),
-   Kendall's tau-a between the accesses' instruction order and the labels' original index over
-   the pairs. Every one of the `n(n−1)/2` pairs counts in the denominator, and ties count 0.
+1. **Bound.** For each combination of `(base, width, kind)`,
+   [`_match_bound`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L200)
+   takes the smaller of the two counts. Their sum gives an upper bound on the number of matches.
+   If this sum divided by the number of labels falls below `MIN_SCORE`, the solver ends the
+   attempt for this variant. It reports this upper bound on the score, with no matched pairs and
+   a tau of 0.
+2. **Pair.** The functions
+   [`_lcs_table`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L220)
+   and
+   [`_backtrack`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L236)
+   determine the longest common subsequence of the sorted lists. A match requires the same base,
+   width and kind. For sequences of equal length, the solver minimises the sum of
+   `|observed.disp − label.disp|` over all pairs. When backtracking, it resolves ties by giving
+   priority to a match, then to skipping an access.
+3. **Score.** Divide the number of matches by the number of labels in the variant to obtain
+   `score`. For `tau`,
+   [`kendall_tau`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L256)
+   calculates Kendall's tau-a between the instruction positions and the original label indices
+   of the `n` matches. All `n(n−1)/2` comparisons contribute to the denominator. A tie
+   contributes 0 to the numerator.
 
-The alignment is
+The solver marks an alignment as
 [`accepted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L104)
-when it has at least `MIN_PAIRS` pairs, `score ≥ MIN_SCORE` and `tau ≥ MIN_TAU`. An accepted
-alignment's [`votes`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L278)
-are `observed.disp − label.sub` per member. A member that one alignment places at two offsets is
-internal dissent, and that alignment casts no vote for it.
+if it has at least `MIN_PAIRS` pairs, `score ≥ MIN_SCORE` and `tau ≥ MIN_TAU`. For each member,
+[`votes`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessor_align.py#L278)
+calculates `observed.disp − label.sub`. If this calculation gives two different offsets within
+one alignment, the function withdraws its vote for that member because of internal dissent.
 
-**Why these values.** [`MIN_PAIRS`](../reference/thresholds.md#accessor-min-pairs) is 2 because
-tau is undefined over fewer than two pairs.
+**Why these values.** Kendall's tau is undefined for fewer than two matches. Thus,
+[`MIN_PAIRS`](../reference/thresholds.md#accessor-min-pairs) is 2. The limits
 [`MIN_SCORE`](../reference/thresholds.md#accessor-min-score) (0.6) and
-[`MIN_TAU`](../reference/thresholds.md#accessor-min-tau) (0.5) are heuristic bounds, not
-calibrated. The code calls them provisional, not yet re-pinned from a leave-one-kernel-out
-evaluation. Set higher, they refuse functions whose code changed shape between releases, and
-members go unplaced. Set lower, they let a wrong alignment name offsets. Two safeguards limit the
-damage of a wrong alignment: one function never claims a member on its own, and the merge drops
-a member when the legs disagree. The pairing does not require the offsets of the mined build,
-because member order survives kernel versions even where offsets move. The shift only chooses
-between equally long matchings. This reliance on member order is also why the leg is skipped under
-[RANDSTRUCT](../reference/glossary.md#randstruct).
+[`MIN_TAU`](../reference/thresholds.md#accessor-min-tau) (0.5) are provisional heuristics. The
+code states that they still require calibration in a leave-one-kernel-out evaluation.
 
-![Three accesses decoded from an illustrative __set_task_comm body paired one to one with the three labels of the model's 5.10.0-39-cloud-amd64 variant; score 1.00, tau 1.00, three pairs; votes comm at 0xac0 and alloc_lock at 0xbb0](../assets/diagrams/accessor-alignment.svg)
+Higher limits can exclude a function whose implementation changed between releases. The solver
+could then miss a member. Lower limits can admit an incorrect alignment. Two checks reduce this
+risk. At least two functions must agree, and the merge discards a member if the legs disagree.
 
-**Worked example.** The variant's labels (from the bundled model) are `address_of alloc_lock`
-at `0xba0` (index 0), `address_of comm` at `0xab0` (index 1) and a one-byte `store alloc_lock` at
-`0xba0` (index 2). Sorted, they read `comm 0xab0`, `alloc_lock 0xba0` (0), `alloc_lock 0xba0` (2).
-The sorted accesses from the previous step pair with them one to one, so the score is 3/3 = 1.00.
-Over the pairs, the instruction orders are `(1, 0, 2)` and the label indices `(1, 0, 2)`. All three
-pairs are concordant, so tau is 1.00. The votes are `comm = 0xac0 − 0 = 0xac0` and
+The order of members can remain the same across kernel releases even if their offsets change.
+For this reason, the amount by which a displacement changes matters only for sequences of equal
+length. The dependence on member order also explains why the solver skips this leg if it detects
+evidence of [RANDSTRUCT](../reference/glossary.md#randstruct).
+
+![Three accesses in the illustrative __set_task_comm match the three labels for 5.10.0-39-cloud-amd64. Both score and tau are 1.00. The offsets are 0xac0 for comm and 0xbb0 for alloc_lock.](../assets/diagrams/accessor-alignment.svg)
+
+**Worked example.** In the bundled model, the first two labels describe `address_of alloc_lock`
+at `0xba0` (index 0) and `address_of comm` at `0xab0` (index 1). The third describes a one-byte
+`store alloc_lock` at `0xba0` (index 2). After sorting, `comm` at `0xab0` precedes the two
+accesses to `alloc_lock` at `0xba0`, in index order 0, 2.
+
+Each access from the previous step matches a label. The score is 3/3 = 1.00. Both the
+instruction positions and the label indices form the sequence `(1, 0, 2)`. All three comparisons
+agree, which gives a tau of 1.00. The function votes for `comm = 0xac0 − 0 = 0xac0` and
 `alloc_lock = 0xbb0`.
 
 **Pinned by.**
 [`TestAlign`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_accessor_align.py#L99)
-(including `test_thresholds_gate_acceptance`),
-[`TestKendallTau`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_accessor_align.py#L183),
-[`TestVotes`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_accessor_align.py#L199),
-and the release order in
+includes `test_thresholds_gate_acceptance`. The tests in
+[`TestKendallTau`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_accessor_align.py#L183)
+and
+[`TestVotes`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_accessor_align.py#L199)
+cover the order comparison and votes. For the order of the variants, see
 [`test_variants_for_nearest_first`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_accessor_model.py#L100)
-and [`test_variants_for_exact_release_first_and_none_keeps_file_order`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_accessor_model.py#L108).
+and
+[`test_variants_for_exact_release_first_and_none_keeps_file_order`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/test_accessor_model.py#L108).
+The test
 [`test_older_variant_is_used_only_when_the_nearest_fails`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_accessors.py#L252)
-pins the fallback to a variant that aligns. No test pins that the first accepted variant wins
-over a farther one that scores higher.
+checks the fallback to an older variant. No test checks which variant the solver selects if a
+more distant release gives a higher score than the first acceptable variant.
 
 ### Two functions must agree {#code-vote}
 
-**What is read.** The votes of every accepted alignment, one per function and member.
+**What is read.** Each accepted alignment contributes at most one vote per function and member.
 
-**The check.**
+**The check.** For each member,
 [`_decide`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessors.py#L305)
-settles each member in this order. Votes for two different offsets are refused, naming every
-function and offset. A negative offset is refused. A single vote is refused, with or without
-corroboration. Two or more votes for one offset become a claim
-([`_claim`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessors.py#L343)).
-The claim has tier `CODE` and source `code`. Its width is the member width the label carries
-(`mwidth`). Its witnesses are the number of functions. It carries one evidence line per matched
-access, written by
-[`_evidence`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessors.py#L362).
-For a lone function,
+first checks whether the functions agree. If the offsets differ, the refusal lists the functions
+and their offsets. The solver also rejects a negative offset or a single vote. If two or more
+functions agree on one non-negative offset,
+[`_claim`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessors.py#L343)
+records a claim with tier `CODE` and source `code`.
+
+The label supplies the member width (`mwidth`). The number of functions gives the witness count,
+and
+[`_evidence`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessors.py#L362)
+records one line of evidence per matched access.
+
+For a single vote,
 [`_corroboration`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/accessors.py#L334)
-counts the other members the same alignment places exactly where the static anchors pinned them.
-Population claims do not count. The refusal
-reports that count only when it reaches `MIN_CORROBORATING_ANCHORS`; it never turns into a claim.
+counts the other members for which the same alignment reproduces a static anchor offset. It
+excludes population claims. When the count reaches `MIN_CORROBORATING_ANCHORS`, the refusal
+includes this number. The offset remains unconfirmed.
 
-**Why these values.** Two functions, because the module docstring records that in
-leave-one-kernel-out evaluation lone-function claims could land one neighbouring slot off, while
-two-function claims were exact. The repository does not track that evaluation's figures.
+**Why these values.** According to the module docstring, a single function sometimes identified
+a neighbouring slot in the leave-one-kernel-out evaluation. Two functions that agreed gave the
+exact offset. The repository contains no figures for this evaluation. The threshold
 [`MIN_CORROBORATING_ANCHORS`](../reference/thresholds.md#accessor-corroborating-anchors) (2)
-only decides whether the refusal mentions the anchors.
+determines only whether the refusal reports the number of matching anchors.
 
-**Worked example** (illustrative). `__set_task_comm` votes `comm = 0xac0`. `__get_task_comm`
-reaches `comm` through `arg2` and votes `0xac0` as well. No other function votes for `comm`, so
-`task_struct.comm` is claimed at `0xac0`, tier `CODE`, two witnesses. Had only `__set_task_comm`
-voted, the refusal would read *"task_struct.comm: one function (__set_task_comm) -- two
-independent functions are required (no anchor corroboration)"*.
+**Worked example** (illustrative). The function `__set_task_comm` gives `comm = 0xac0`. A second
+function, `__get_task_comm`, accesses `comm` through `arg2` and gives the same offset. With no
+further votes, the solver records `task_struct.comm` at `0xac0` with tier `CODE` and two
+witnesses.
+
+If only `__set_task_comm` voted and the anchors provided no corroboration, the refusal would
+read *"task_struct.comm: one function (__set_task_comm) -- two independent functions are
+required (no anchor corroboration)"*.
 
 **Pinned by.**
 [`TestVoting`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_accessors.py#L112).
 
 ### Merge with leg A {#merge-with-leg-a}
 
-**What is read.** The claims of all three stages: anchors, population and code.
+**What is read.** The merge uses the claims from the static anchors, the population analysis and
+the code.
 
-**The check.**
+**The check.** The function
 [`merge_layout_claims`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L207)
-groups the claims by `struct.member`.
+groups the claims by `struct.member`. For each group,
 [`_settle_member`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L144)
-drops the whole group when the claims differ in offset or in width. The refusal names every
-offset, or every width, with its source. A group with one claim is kept as it is, so a member only leg B claimed
-stays `CODE`. Agreeing claims are combined by
-[`_combine`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L115):
-the sources are joined in sorted order (`anchor+code`, `code+population`), the evidence lines are
-kept, and the witnesses are summed. The tier is the strongest among the claims that are not
-`CODE`, so an agreeing `CODE` claim never raises an `ORDINAL` or `POPULATION` claim. A merged
-member that does not fit inside the struct's known size is dropped as well. Leg B runs only after
-the anchor and population stages, and only when the
-[order witness](index.md#the-randstruct-check) found no contradiction
-([`_code`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L319)).
+compares the offsets and the known widths. A difference in either value invalidates the entire
+group. The refusal lists the conflicting offsets or widths and their sources.
 
-**Why these values.** No threshold is involved. The merge never averages and never prefers a
-leg, because two independent legs that place one member differently mean that one of them is
-wrong, and nothing tells which. A `CODE` claim rests on a model mined from other kernels, so it
-corroborates the other legs but does not promote them.
+A single claim retains its tier. Thus, a member that only leg B identifies remains at `CODE`.
+For matching claims,
+[`_combine`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L115)
+joins the sources in sorted order (e.g. `anchor+code` or `code+population`), preserves the
+evidence and adds the witness counts. The strongest tier among the other claims takes precedence
+over `CODE`. In particular, agreement with leg B cannot promote an `ORDINAL` or `POPULATION`
+claim.
 
-![Four members: an EXACT anchor and an agreeing CODE claim merge to EXACT; a POPULATION and an agreeing CODE claim stay POPULATION; a CODE-only member stays CODE; a disagreement drops both claims](../assets/diagrams/accessor-merge-outcomes.svg)
+The merge also discards a member that extends beyond the known size of its structure. Leg B
+contributes only after the two stages of leg A and only if the
+[order witness](index.md#the-randstruct-check) detected no contradiction (see
+[`_code`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L319)).
 
-**Worked example** (illustrative). Leg A pinned `task_struct.comm` at `0xac0` (`EXACT`, from
-`init_task`'s `swapper/0`). Leg B claims `0xac0` from two functions. The merged claim is
-`EXACT`, source `anchor+code`, with both legs' witnesses added. Had leg B claimed `0xac8`, both
-claims would be dropped with *"task_struct.comm: offset disagreement, 2752 (anchor), 2760 (code);
-both dropped"* (the offsets are printed in decimal).
+**Why these values.** The merge requires agreement. If two independent legs give different
+offsets, at least one must be wrong. The available evidence cannot establish which one.
+Therefore, the solver neither selects one of the offsets nor averages them. Since the model uses
+data from other kernels, a `CODE` claim can corroborate an offset without increasing its tier.
+
+![A matching CODE claim preserves the EXACT or POPULATION tier of a member. A member identified only by code retains CODE. A disagreement invalidates both claims.](../assets/diagrams/accessor-merge-outcomes.svg)
+
+**Worked example** (illustrative). From `swapper/0` in `init_task`, leg A identifies
+`task_struct.comm` at `0xac0` with tier `EXACT`. Two functions in leg B give the same offset.
+The merged claim retains `EXACT`, lists `anchor+code` as its source and includes the witnesses
+from both legs.
+
+If leg B gave `0xac8`, the merge would discard both claims. The refusal gives the offsets in
+decimal, *"task_struct.comm: offset disagreement, 2752 (anchor), 2760 (code); both dropped"*.
 
 **Pinned by.**
 [`TestCodeLeg`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L118)
@@ -404,19 +470,21 @@ in `test_merge.py` and
 
 | Condition | Recorded as |
 |---|---|
-| no model section for the architecture (every port but x86_64 and aarch64) | *"code leg: the accessor model has no functions for {arch}"* |
-| kallsyms names no `_stext`/`_text` or no `_etext` | *"code leg: kallsyms names no _stext/_text or no _etext, so text has no bounds"* |
-| the order witness fired | *"code leg skipped: declaration order contradicted, so the model's member order is unsafe"* |
-| the model has no variant for one function | function status `no_model` |
-| the function is mined absent on this exact release and kallsyms lacks it (the bundled model marks no release absent) | function status `absent` |
-| the body could not be read | function status `unreadable`, with the body refusal |
-| no variant aligned | function status `below_threshold`, with the best score and tau among its variants |
+| The model has no section for the architecture (all except x86_64 and aarch64) | *"code leg: the accessor model has no functions for {arch}"* |
+| kallsyms lacks both `_stext` and `_text`, or lacks `_etext` | *"code leg: kallsyms names no _stext/_text or no _etext, so text has no bounds"* |
+| The order witness detected a contradiction | *"code leg skipped: declaration order contradicted, so the model's member order is unsafe"* |
+| The model contains no variant for the function | Function status `no_model` |
+| The model marks the function as absent for this release and kallsyms lacks its name (no such entry in the bundled model) | Function status `absent` |
+| The solver could not read the function body | Function status `unreadable` and the reason for the refusal |
+| No variant met the alignment criteria | Function status `below_threshold` and the score and tau of the best attempt |
 
-The first three rows decline the whole leg. `_code` checks the order witness first, then the model
-section, then the text bounds, and records only the first refusal that applies.
+The first three conditions prevent the entire leg from running. The function `_code` checks the
+declaration order first, then the model section and finally the text bounds. It records only the
+first applicable refusal.
 
-Every function's record, aligned or not, lands in the run metadata under
-`layout_types.code_functions`. The per-member refusals sit with the rest of the leg's refusals.
+For each function, the run stores the result in `layout_types.code_functions`, including
+unsuccessful alignments. Refusals for individual members appear with the other refusals of the
+layout leg.
 
 ## Source
 
@@ -425,9 +493,9 @@ Every function's record, aligned or not, lands in the run metadata under
   [`bodies.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/bodies.py)
 - [`recovery/accessor_model.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/accessor_model.py),
   [`arch/field_access.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/field_access.py)
-- Tests: `tests/unit/recovery/layout/test_accessors.py`, `test_accessor_align.py`,
+- The tests are in `tests/unit/recovery/layout/test_accessors.py`, `test_accessor_align.py`,
   `test_bodies.py`, `tests/unit/recovery/test_accessor_model.py`,
-  `tests/unit/arch/test_decode_x86_64_fields.py`, `test_decode_aarch64_fields.py`
+  `tests/unit/arch/test_decode_x86_64_fields.py` and `test_decode_aarch64_fields.py`.
 
 ## Related pages
 

@@ -1,9 +1,9 @@
 # `pakunoda.btf`
 
-`pakunoda.btf` reads and parses a kernel's [BTF](../../reference/glossary.md#btf) blob.
-[`pakunoda.probes.scan_btf`](probes.md)
-finds the candidates; [`pakunoda.isf.generate_isf`](isf.md) turns the parsed
-table into a profile.
+Use [`pakunoda.probes.scan_btf`](probes.md) to locate candidate
+[BTF](../../reference/glossary.md#btf) blobs in the image. `pakunoda.btf` reads and parses the
+kernel's blob. Once you have the type table, call [`pakunoda.isf.generate_isf`](isf.md) to
+generate a profile.
 
 ::: pakunoda.btf
     options:

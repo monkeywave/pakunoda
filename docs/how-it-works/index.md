@@ -1,78 +1,79 @@
 # How it works
 
-A running Linux kernel carries a description of itself in its own memory.
-Pakunoda reads that description out of a raw memory image and turns it into a
-Volatility 3 [ISF](../reference/glossary.md#isf) profile. It does not need the kernel's `vmlinux`. It uses a
-pre-built profile only as a [donor](../usage/donors.md), on an image without
-[BTF](../reference/glossary.md#btf), after the [vmcoreinfo](../reference/glossary.md#vmcoreinfo) and layout legs
-[decline](../reference/glossary.md#decline-refusal).
+A running Linux kernel stores information about its own types and symbols in memory. Pakunoda
+extracts this information from a raw memory image and generates an
+[ISF](../reference/glossary.md#isf) profile for Volatility 3. It requires no `vmlinux` file.
+Only if the image lacks usable [BTF](../reference/glossary.md#btf) and both the
+[vmcoreinfo](../reference/glossary.md#vmcoreinfo) and layout recovery steps
+[decline](../reference/glossary.md#decline-refusal) can Pakunoda use a pre-built profile as a
+[donor](../usage/donors.md).
 
 ## The central idea
 
-Three self-describing artefacts sit in the kernel image's read-only data:
+The read-only data of a Linux kernel can contain three artefacts that describe the kernel.
 
-- **BTF**, the BPF Type Format blob, describes every type the kernel was built
-  with. A kernel built with `CONFIG_DEBUG_INFO_BTF=y` keeps it in its
+- **BTF** (BPF Type Format) describes the types used to build the kernel. With
+  `CONFIG_DEBUG_INFO_BTF=y`, the kernel stores this information in the
   [`.BTF`](https://elixir.bootlin.com/linux/v6.12/source/include/asm-generic/vmlinux.lds.h#L639)
   section. See [BTF](btf.md).
-- **[kallsyms](../reference/glossary.md#kallsyms)** is the compressed symbol table the kernel uses to print stack
-  traces. It maps names to addresses. See [kallsyms](kallsyms.md).
-- **`linux_banner`** is the "Linux version ..." string. It names the kernel
-  release and is the key Volatility matches a profile against. See
-  [Linux banner](banner.md).
+- **[kallsyms](../reference/glossary.md#kallsyms)** maps symbol names to addresses. The kernel
+  uses this compressed table to print stack traces. For the encoding, see
+  [kallsyms](kallsyms.md).
+- **`linux_banner`** contains the "Linux version ..." string that identifies the kernel release.
+  Volatility uses the banner to match a profile to an image. See [Linux banner](banner.md).
 
-When all three are present, the profile is a matter of reading and translating
-them. When one is missing, a fallback takes over. Each fallback either produces
-an answer it has checked against the image or declines, so the run can move on
-to the next one:
+If the image contains all three artefacts, Pakunoda can read their contents and translate them
+into the ISF format. Otherwise, it tries to recover the missing information. By default, each
+method verifies its result against the image or declines so that the next method can run.
 
-- **No full kallsyms**: Pakunoda synthesises the data symbols that the kernel did not
-  name from the image. See [Symbols without kallsyms](../no-kallsyms/index.md).
-- **No BTF**: Pakunoda recovers the struct layouts from the image itself or from the
-  kernel's [vmcoreinfo](vmcoreinfo.md) note. Otherwise it uses a donor profile that a
-  read of this image confirms. See [Layouts without BTF](../no-btf/index.md) and
+- **Incomplete or missing kallsyms.** Pakunoda reconstructs missing data symbols from the image.
+  See [Symbols without kallsyms](../no-kallsyms/index.md).
+- **Missing BTF.** The [vmcoreinfo](vmcoreinfo.md) note or the image itself can supply the
+  structure layouts. If neither source suffices, Pakunoda can use a donor profile after checking
+  it against the dump. See [Layouts without BTF](../no-btf/index.md) and
   [Donors](../usage/donors.md).
 
-Which fallbacks run depends on how the kernel was built. [Kernel regimes](regimes.md)
-sorts the possibilities into four regimes.
+The available information depends on the kernel configuration. In [Kernel regimes](regimes.md),
+we distinguish four cases.
 
-Pakunoda never classifies a dump as "self-describing" or not. No code computes such a
-verdict, and no stage picks a [regime](../reference/glossary.md#regime) up front. The run
-routes on two findings. The first is whether it found and parsed a vmlinux BTF blob
+These cases describe the possible inputs. Pakunoda never assigns an overall
+[regime](../reference/glossary.md#regime) or classifies the image as self-describing. The first
+decision depends on whether it can locate and parse a vmlinux BTF blob
 ([`_btf_types`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline.py#L616)).
-The second is whether kallsyms decodes with data symbols, with text only, or not at all.
+Subsequent steps depend on the names available from kallsyms, which can include data and text
+symbols, only text symbols or no usable symbols.
 
-| Found in the image | What the run does | Regime |
+| Findings in the image | Recovery steps | Regime |
 |---|---|---|
-| BTF parsed; kallsyms names data symbols | Types from BTF, symbols from kallsyms; the later tiers fill the few gaps. | [Regime 1](regimes.md#regime-1-btf-and-full-kallsyms) |
-| BTF parsed; kallsyms names text only | Types from BTF. The data symbols kallsyms lacks come from the vmcoreinfo note, [`__ksymtab`](../reference/glossary.md#ksymtab), [`init_task`](../reference/glossary.md#init-task) synthesis and pointer-following. | [Regime 2](regimes.md#regime-2-kallsyms_alln) |
-| BTF parsed; no kallsyms table decodes | As in regime 2; the [slide](../reference/glossary.md#slide) can come only from the note's `KERNELOFFSET`. | [Regime 3](regimes.md#regime-3-kallsymsn) |
-| No BTF blob found | The [no-BTF legs](#without-btf): vmcoreinfo types, layout, donor, then structural recovery (only with `--research`). | [Regime 4](regimes.md#regime-4-no-btf) |
-| BTF blobs found, none parsed | Mode C, then structural recovery (both only with `--research`), then the no-BTF legs, which skip structural recovery. | [Regime 4](regimes.md#regime-4-no-btf) |
+| Parsed BTF and kallsyms with data symbols | Use the types from BTF and the symbols from kallsyms. Later tiers supply the remaining names. | [Regime 1](regimes.md#regime-1-btf-and-full-kallsyms) |
+| Parsed BTF and text-only kallsyms | Read the types from BTF. Recover data symbols from the vmcoreinfo note and [`__ksymtab`](../reference/glossary.md#ksymtab), locate [`init_task`](../reference/glossary.md#init-task) and follow its pointers. | [Regime 2](regimes.md#regime-2-kallsyms_alln) |
+| Parsed BTF and no decodable kallsyms table | Follow the same steps as in regime 2. Only `KERNELOFFSET` in the note can supply the [slide](../reference/glossary.md#slide). | [Regime 3](regimes.md#regime-3-kallsymsn) |
+| No BTF blob | Run the [no-BTF legs](#without-btf) in order. Try vmcoreinfo types, layout recovery, a donor and finally structural recovery (only with `--research`). | [Regime 4](regimes.md#regime-4-no-btf) |
+| BTF blobs present but none parses | With `--research`, try Mode C and then structural recovery. If neither method succeeds or research is disabled, continue with the no-BTF steps and omit structural recovery. | [Regime 4](regimes.md#regime-4-no-btf) |
 
-The kallsyms side is never an explicit switch either. Each later stage tests for the names it
-needs. `init_task` synthesis runs when the symbol table lacks `init_task` or another symbol
-the synthesis supplies
+Each stage checks for the names it needs. For example, `init_task` synthesis runs if the table
+lacks `init_task` or another symbol that synthesis can supply
 ([`_init_task_stage`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/synthesis_stage.py#L60)).
-The layout leg runs only when the table names `init_task`.
+Layout recovery requires a table that already names `init_task`.
 
-Only one place classifies the
-table, to word a decline. When the layout leg finds no `init_task`,
+Pakunoda classifies the table only to explain a refusal. If the layout step finds no
+`init_task`,
 [`_kallsyms_regime`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_leg.py#L79)
-reads two counts that the decode recorded: the symbols and their data-type letters. It calls
-the table text-only when those letters make up less than
-[1 %](../reference/thresholds.md#text-only-data-share) of its symbols. The
-`kallsyms_regime` configuration field only simulates a regime for the evaluation harness
-([`config.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/config.py#L111));
-neither the CLI nor the Volatility 3 plugin offers it.
+uses the total symbol count and the number of symbols with data-type letters recorded during
+decoding. It describes the table as text-only if the latter account for less than
+[1 %](../reference/thresholds.md#text-only-data-share) of the total.
+
+The evaluation harness uses `kallsyms_regime` to simulate different kallsyms configurations
+([`config.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/config.py#L111)).
+Neither the CLI nor the Volatility 3 plugin exposes this setting.
 
 ## The pipeline
 
-`Pipeline._execute` in
-[`pipeline.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline.py)
-runs the stages below in order. Each stage hands the next a frozen record
+The method `Pipeline._execute` in
+[`pipeline.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline.py) runs
+the following stages in order. Each stage passes a frozen record to the next
 ([`pipeline_stages/state.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/state.py)).
-Labels in `code` are the stage-boundary names the run reports as it goes.
+The names in `code` correspond to the stage boundaries that Pakunoda reports during a run.
 
 ```mermaid
 ---
@@ -90,16 +91,16 @@ flowchart TD
     check --> isf[ISF]
 ```
 
-The chart folds the stages into groups. The table lists every step in run order, with the
-stage-boundary names it reports; each step has its own section below. A step with no name runs
-inside the stage before it.
+The diagram groups related stages. The table gives the execution order and the names reported
+for each step. A step without a separate name runs within the preceding stage. Follow the links
+for details.
 
 | Chart node | Step | Stage names |
 |---|---|---|
 | Open the dump | [Open the dump](#open-the-dump) | none |
-| Discovery | [Discovery](#discovery) | `viability`, `discovery_wave`, `vmcoreinfo` (only when RAM holds several releases), `research_accelerate` (only with `--research`) |
-| BTF parsed? | [BTF](#btf) | `btf_scan`, `btf_parse`, `btf_rescan`; when no blob parses, `research_mode_c` (only with `--research`) and `ws8_structural_recovery` |
-| kallsyms, note, slide, kernel tables, per-CPU | [kallsyms](#kallsyms) | `vmcoreinfo` (the note that can direct the decode), `kallsyms` |
+| Discovery | [Discovery](#discovery) | `viability`, `discovery_wave`, `vmcoreinfo` (only if RAM contains several releases), `research_accelerate` (only with `--research`) |
+| BTF parsed? | [BTF](#btf) | `btf_scan`, `btf_parse`, `btf_rescan`. If all candidates fail to parse, the run can report `research_mode_c` (only with `--research`) and `ws8_structural_recovery`. The latter boundary can appear even when research is disabled. |
+| kallsyms, note, slide, kernel tables, per-CPU | [kallsyms](#kallsyms) | `vmcoreinfo` (the note can guide the decoder), `kallsyms` |
 | | [vmcoreinfo note, KASLR slide and hardware anchor](#vmcoreinfo-note-kaslr-slide-and-hardware-anchor) | `vmcoreinfo`, `hardware_anchor` |
 | | [Kernel tables](#kernel-tables) | `ksymtab` |
 | | [Per-CPU symbols](#per-cpu-symbols) | none |
@@ -113,178 +114,191 @@ inside the stage before it.
 
 ### Open the dump
 
-`MemoryDump` maps the file read-only and picks a format adapter: raw, [LiME](../reference/glossary.md#lime),
-[ELF core](../reference/glossary.md#elf-core) or VMware `.vmem`. From here on every stage reads by *physical*
-address, and the adapter finds the file offset. See [Address frames](address-frames.md).
+The `MemoryDump` class maps the file for read-only access and selects the adapter for raw
+memory, [LiME](../reference/glossary.md#lime), [ELF core](../reference/glossary.md#elf-core) or
+VMware `.vmem`. Subsequent stages request data at *physical* addresses. The adapter translates
+each address to a file offset. See [Address frames](address-frames.md).
 
 ### Discovery
 
-A pre-flight (`viability`) rejects a dump whose pages are all copies of one page,
-for example a capture whose read path failed. The discovery wave then scans for
-every `Linux version` string and, unless `--arch` or the banner already named an
-x86 architecture, for a device tree. The banner gives the kernel release and the first reading of the
-architecture. When RAM holds more than one kernel release, the running kernel's
-own vmcoreinfo note decides which banner is live. See
-[Linux banner](banner.md). How the banner, the container header and the byte-order probes are
-weighed against each other is in [Architecture and byte order](architecture.md).
+The initial check (`viability`) rejects a dump if all pages are copies of one page. This can
+occur when a capture fails to read memory. Pakunoda then searches for `Linux version` strings.
+It also searches for a device tree unless `--arch` or the banner has already identified an x86
+architecture.
+
+The banner identifies the release and provides an initial indication of the architecture. If
+memory contains several releases, the running kernel's vmcoreinfo note can identify the correct
+banner. See [Linux banner](banner.md). The section on
+[Architecture and byte order](architecture.md) explains how Pakunoda weighs the banner,
+container header and byte-order checks.
 
 ### BTF
 
-The BTF scanner looks for the BTF magic near the banner hints, and the parser
-reads every candidate in confidence order. A failed parse can trigger a
-re-scan (`btf_rescan`) past a decoy. The ranking prefers the candidate that
-names the most structs and unions
-([`rank_btf_candidates`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/btf.py#L48)).
-On a tie it prefers the copy nearest the live banner, if the note decided which banner is
-live (see [Discovery](#discovery)). Otherwise the scanner's
-confidence order decides.
+The scanner searches for the BTF magic near the banner locations. Pakunoda tries to parse every
+candidate in order of confidence. If a candidate fails to parse, `btf_rescan` can extend the
+search beyond a decoy.
 
-With no BTF blob at all, the run leaves this path for the no-BTF legs.
-When blobs exist but none parses, structural recovery comes first (Mode C, then
-`ws8_structural_recovery`, both only with `--research`), and the no-BTF legs follow. See the
-two orders under [Regime 4](regimes.md#regime-4-no-btf), and [BTF](btf.md).
+The ranking favours the blob with the largest number of named structures and unions
+([`rank_btf_candidates`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/btf.py#L48)).
+If several candidates have the same count and the note identified the running kernel (see
+[Discovery](#discovery)), the closest copy to a live banner takes precedence. Otherwise, the
+scanner's confidence ranking resolves the tie.
+
+If the scanner finds no BTF, Pakunoda proceeds directly to the no-BTF steps. If it finds blobs
+but none parses, a run with `--research` first tries Mode C and then `ws8_structural_recovery`.
+The no-BTF steps follow if necessary. See [Regime 4](regimes.md#regime-4-no-btf) for both
+sequences and [BTF](btf.md) for the selection criteria.
 
 ### kallsyms
 
-The kallsyms scanner uses the BTF blob and the banner as anchors, because all
-three sit together in the image's read-only data. It decodes the table and removes the
-KASLR slide, so the symbols stay in the [link-time frame](../reference/glossary.md#link-frame). It also records
-which banner copy the table agrees with. See [kallsyms](kallsyms.md).
+The kallsyms table, BTF and the banner occur near one another in read-only kernel data. The
+scanner therefore uses the BTF blob and the banner to locate the table. After decoding it,
+Pakunoda removes the KASLR slide to express addresses in the
+[link-time frame](../reference/glossary.md#link-frame). It also records which copy of the banner
+agrees with the table. See [kallsyms](kallsyms.md).
 
 ### vmcoreinfo note, KASLR slide and hardware anchor
 
-The kernel writes a note about itself for crash tools. Pakunoda reads it on
-every run, because it carries layout facts (the KASLR offset, `phys_base`,
-`kimage_voffset`, `VA_BITS`) as well as symbols. Where kallsyms gave no slide,
-the note's `KERNELOFFSET` becomes the run's slide. A [hardware anchor](../reference/glossary.md#hardware-anchor)
-(the x86-64 IDT, the AArch64 exception vectors) locates kernel text with no symbols at all,
-but it is never a slide source. See [vmcoreinfo](vmcoreinfo.md) and [KASLR](kaslr.md).
+The kernel writes a vmcoreinfo note for crash analysis tools. Pakunoda checks for this note on
+every run because it can contain symbols and information about the memory layout, including the
+KASLR offset, `phys_base`, `kimage_voffset` and `VA_BITS`. If kallsyms supplies no slide,
+Pakunoda can use the note's `KERNELOFFSET`.
+
+A [hardware anchor](../reference/glossary.md#hardware-anchor) can locate kernel text even if all
+symbols are missing. Neither the x86-64 IDT nor the AArch64 exception vectors supply a slide.
+See [vmcoreinfo](vmcoreinfo.md) and [KASLR](kaslr.md).
 
 ### Kernel tables
 
-`__ksymtab` holds the exported symbols. It depends on `CONFIG_MODULES`, not on
-`CONFIG_KALLSYMS`, so it survives a kernel with no kallsyms. The carve fills
-gaps in the shared symbol table. It runs only while a required symbol is missing.
-On the BTF path, that symbol must also be one that some kernel exports
+The export table `__ksymtab` depends on `CONFIG_MODULES` and can remain available when
+`CONFIG_KALLSYMS` is disabled. Pakunoda uses it to supply missing names. By default, the search
+requires a missing symbol that Volatility needs. On the BTF path, at least one missing name must
+also be a possible kernel export
 ([`_ksymtab_gate_open`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/kernel_tables.py#L205)).
 
 ### Per-CPU symbols
 
-BTF describes the `.data..percpu` section, and Pakunoda adopts its variables (for example
-`runqueues`) as symbols. On x86_64 they stay section offsets, unless the symbol table states
-a kernel-address `__per_cpu_start`; then Pakunoda adopts none of them. Offsets are right for
-an x86_64 SMP kernel up to v6.14, which links the section at zero
+The BTF description of `.data..percpu` can supply symbols such as `runqueues`. On x86_64,
+Pakunoda retains section offsets unless the symbol table places `__per_cpu_start` at a kernel
+address. In that case, it skips the new DATASEC entries. On x86_64 SMP kernels up to v6.14, the
+linker places this section at address zero
 ([`PERCPU_VADDR`](https://elixir.bootlin.com/linux/v6.14/source/arch/x86/kernel/vmlinux.lds.S#L225)).
-From v6.15 x86_64 links it at an ordinary address
+From v6.15 onwards, x86_64 uses an ordinary address
 ([`PERCPU_SECTION`](https://elixir.bootlin.com/linux/v6.15/source/arch/x86/kernel/vmlinux.lds.S#L333)).
-On other architectures one frame step rebases the variables onto a single `__per_cpu_start`,
-or drops them all. See [Per-CPU symbols](percpu.md).
+
+On other architectures, Pakunoda rebases all pending variables to a single `__per_cpu_start`. If
+it cannot establish that base, it withholds them all. See [Per-CPU symbols](percpu.md).
 
 ### DATASEC globals, banner revalidation and research
 
-Next, Pakunoda places the whole-image globals that BTF's DATASEC records name. It then
-checks the banner choice again. A copy at the physical offset of the symbol table's
-`linux_banner` wins outright. Otherwise Pakunoda replaces a banner that lies far from every
-BTF and kallsyms hit with a closer copy. The `--research` tiers run here only when asked for.
+Pakunoda determines the addresses of global variables from the BTF DATASEC records for the
+kernel image. It then rechecks the banner. A copy at the physical offset of `linux_banner` in
+the symbol table takes precedence. Otherwise, if the selected copy lies far from all BTF and
+kallsyms hits, Pakunoda selects a closer one. The research tiers run at this point only with
+`--research`.
 
 ### Synthesis
 
-When the symbol table lacks `init_task` or another symbol the synthesis supplies,
-the run finds `init_task` in memory. From `init_task` it follows pointers to other
-data symbols, such as `init_files`, `init_mm`, `swapper_pg_dir` and `init_net`, and
-it scans near `init_task` for the module list. See [init_task](init-task.md)
-and [Symbols without kallsyms](../no-kallsyms/index.md).
+If `init_task` or another symbol that synthesis can supply is missing, Pakunoda locates
+`init_task` in memory. Its pointers lead to other data symbols, including `init_files`,
+`init_mm`, `swapper_pg_dir` and `init_net`. Pakunoda also searches the surrounding memory for
+the module list. See [init_task](init-task.md) and
+[Symbols without kallsyms](../no-kallsyms/index.md).
 
 ### Banner VA
 
-When the symbol table still lacks `linux_banner`, Pakunoda computes its virtual address
-from the banner's physical address and the [image delta](../reference/glossary.md#image-delta). Only a copy that
-lands inside the [kernel-image window](../reference/glossary.md#kernel-image-window) qualifies. See
+If `linux_banner` is still missing, Pakunoda derives its virtual address from the physical
+address of the string and the [image delta](../reference/glossary.md#image-delta). It accepts a
+copy only if the resulting address lies within the
+[kernel-image window](../reference/glossary.md#kernel-image-window). See
 [Linux banner](banner.md).
 
 ### kallsyms anchors and System.map tiers
 
-Pakunoda publishes the kallsyms tables themselves as symbols. A stale
-`/boot/System.map` found in the page cache then fills remaining gaps, after checks
-against the live symbols. The residue tier follows. It carves `System.map` pages scattered
-through the page cache and adopts only the pages that pass its per-page checks. Both tiers are
-[demand-gated](../reference/glossary.md#demand-gate): each runs only while a required symbol
-is still missing, unless the run lifts the gate, for example with `--force-recovery`.
+Pakunoda adds the kallsyms tables themselves to the symbol table. It can then use a cached,
+possibly stale `/boot/System.map` to fill gaps after comparing it with the live symbols. The
+residue tier also examines individual `System.map` pages scattered throughout the page cache.
+Each page must pass its own checks.
 
-Neither tier runs last
-([`_post_synthesis_tiers`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline.py#L341)).
-An alias pass follows them and names x86-64's `swapper_pg_dir` at the address of
-`init_top_pgt`. The [post-merge objects](#post-merge-objects) come after that.
+Both tiers are [demand-gated](../reference/glossary.md#demand-gate). They normally run only if a
+required symbol is still missing. An option such as `--force-recovery` can bypass this
+condition.
+
+After both tiers
+([`_post_synthesis_tiers`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline.py#L341)),
+the alias step assigns the address of `init_top_pgt` to `swapper_pg_dir` on x86-64. The pipeline
+then checks for missing [post-merge objects](#post-merge-objects).
 
 ### Post-merge objects
 
-Some Volatility plugins need objects that the merged table can still lack. A
-[post-merge tier](../reference/glossary.md#post-merge-tier) recovers each missing one: the `/proc/net` objects,
-the timekeeper, a set of static objects, `_text` and `_etext`.
+Some Volatility plugins require objects that can still be absent from the merged table. A
+[post-merge tier](../reference/glossary.md#post-merge-tier) attempts to recover these names.
+They include the `/proc/net` objects, the timekeeper, several static objects, `_text` and
+`_etext`.
 
 ### Layout check
 
-The check compares every symbol's address with the address class recorded for that symbol
+Pakunoda checks each symbol address against its recorded class
 ([`AddressClass`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/symbol_invariants.py#L34)).
-The classes are a kernel-image address, a per-CPU offset, a module address and a declared
-physical address.
-The check judges a symbol with no recorded class as a kernel-image address
+An address can refer to the kernel image, a per-CPU offset, a module or an explicitly declared
+physical location. If no class is recorded, the check assumes a kernel-image address
 ([`_collect_class_anomalies`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/symbol_invariants.py#L276)).
-Every anomaly that this check finds carries a class, so the check drops each convicted symbol,
-with a warning, before it reaches the profile
+
+Each anomaly identifies the affected class. Pakunoda issues a warning and omits the symbol from
+the profile
 ([`_check_and_omit_layout_anomalies`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/post_merge.py#L350)).
-The check judges each symbol's address on its own. It compares no types and no two sources;
-those comparisons are the [cross-checks](#cross-checks) below.
+This check considers each address independently. The [cross-checks](#cross-checks) below compare
+types or information from different sources.
 
 ### ISF
 
-The ISF generator writes the types and symbols. It types each symbol, adds the
-banner's `constant_data`, and emits size-zero tombstones for forward
-declarations. The profile is then sealed with its provenance and validated for
-Volatility loadability. See [ISF output](isf-output.md).
+The ISF generator writes the types and symbols, assigns a type to each symbol and adds the
+banner's `constant_data`. For forward declarations, it emits a placeholder of size zero.
+Pakunoda then records the provenance of the profile and checks whether Volatility can load it.
+See [ISF output](isf-output.md).
 
 ## Cross-checks between sources {#cross-checks}
 
-Separate stages read the banner, BTF, kallsyms and the vmcoreinfo note, and several stages
-compare one source with another (a [cross-check](../reference/glossary.md#cross-check)).
+Separate stages read the banner, BTF, kallsyms and the vmcoreinfo note. When two sources
+describe the same property, a [cross-check](../reference/glossary.md#cross-check) can reveal
+inconsistencies.
 
-A disagreement has one of four outcomes. *Refuse*
-drops the disagreeing reading and the run goes on without it. *Warn* keeps everything and
-records a warning. *Switch* replaces the held choice with another copy. *Rank* only orders
-candidates and drops nothing. The numbers match the figure.
+A disagreement can have four effects. *Refuse* discards the conflicting result and lets the run
+continue. *Warn* retains all results and records a warning. *Switch* selects a different copy.
+*Rank* changes only the candidate order. The numbers in the table correspond to those in the
+figure.
 
 ![Four boxes, linux_banner, the vmcoreinfo note, BTF and kallsyms with the symbol table built on it, joined by solid edges carrying numbered cross-checks and two dashed edges for checks the code does not make, with a legend giving each check's outcome](../assets/diagrams/how-it-works-cross-checks.svg)
 
 | # | What is compared | Code | On disagreement | Explained in |
 |---|---|---|---|---|
-| 1 | The note's `OSRELEASE` against the banner release | [`_judge_note`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vmcoreinfo.py#L305) | Refuse the note, with a warning ([`_warn_vmcoreinfo_rejections`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/vmcoreinfo.py#L171)); the banner stands. | [vmcoreinfo](vmcoreinfo.md#the-release-check) |
-| 2 | On a dump holding several releases, the running kernel's note against the banner releases | [`_settle_running_kernel`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/vmcoreinfo.py#L353) | Switch to the banner of the release the note names, with a warning. Notes of one release that disagree on `KERNELOFFSET` or a `SYMBOL()` name no running kernel, and every choice stands ([`running_kernel_note`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vmcoreinfo.py#L442)). | [Linux banner](banner.md#the-running-kernel-names-the-release) |
-| 3 | The note's `SYMBOL()` values against kallsyms: one displacement must explain every shared name, and must equal a stated `KERNELOFFSET` | [`_resolve_kernel_offset`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vmcoreinfo.py#L190) | Refuse the note, with a warning. | [vmcoreinfo](vmcoreinfo.md#one-displacement-against-kallsyms) |
-| 4 | A decoded kallsyms table against the running kernel's note | [`_record_running_kernel_verdict`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L1326) | Switch: the table is passed over and the search goes on. If it is still the only table, it is kept with a warning ([`_warn_if_not_running_kernel_table`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/discovery.py#L96)). | [vmcoreinfo](vmcoreinfo.md#the-release-check) |
-| 5 | A note-directed kallsyms decode against the note: table locations and `_stext` | [`_note_disagreement`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L1091) | Refuse the directed table; the memory-wide search runs instead. | [kallsyms](kallsyms.md#the-note-directed-path) |
-| 6 | The note's `KERNELOFFSET` against kallsyms (shared symbols, KASLR alignment, the table's own image delta). This runs only when kallsyms decodes in the link frame, so that its slide reads as an [assumed zero](../reference/glossary.md#assumed-zero). With no kallsyms slide at all, Pakunoda takes the note's offset ungated. | [`_note_slide_is_corroborated`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/kaslr.py#L109) | Refuse the note's slide, with a warning. | [KASLR](kaslr.md#the-notes-gates) |
-| 7 | Same-release banner copies against kallsyms' `linux_banner` and `init_task` | [`settle_banner_copy`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/profile_selector.py#L1764) | Switch only when exactly one copy places a running `init_task`, with a warning; otherwise the held copy stands. | [Linux banner](banner.md#symbol-agreement-picks-the-copy) |
-| 8 | Banner copies against the symbol table's `linux_banner`, translated to a physical offset | [`_revalidate_banner_proximity`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/discovery_wave.py#L201) | Switch to the one copy at that offset. | [Linux banner](banner.md#anchor-proximity) |
-| 9 | BTF copies against the running kernel's banner copies | [`rank_btf_candidates`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/btf.py#L48) | Rank only: after the named-struct count, the copy nearest a running banner wins a tie. That key needs the running kernel's note, which is read here only on a dump with two or more releases. Otherwise the scanner's confidence order decides. Nothing is refused. | [BTF](btf.md#ranking-the-copies) |
-| 10 | The banner against every BTF and kallsyms hit | [`_revalidate_banner_proximity`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/discovery_wave.py#L201) | Switch to a closer copy when the banner lies more than [128 MiB](../reference/thresholds.md#banner-isolation-radius) from every hit, with a warning. | [Linux banner](banner.md#anchor-proximity) |
-| 11 | The emitted types against the note's `OFFSET()` and `SIZE()` lines | [`check_vmcoreinfo_layout`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vmcoreinfo_layout.py#L148) | Warn only; never refuse. | [vmcoreinfo](vmcoreinfo.md#what-pakunoda-adopts) |
-| 12 | A BTF DATASEC section's variables against the names they share with the symbol table (kallsyms and the tiers before): each proposes a section base | [`_judge`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/datasec_globals.py#L120) | Refuse the whole section when the bases disagree or fewer than [two](../reference/thresholds.md#datasec-min-agreeing-anchors) anchors exist. | [DATASEC globals](#datasec-globals-banner-revalidation-and-research) |
-| 13 | The per-CPU offsets (the BTF DATASEC and the `__ksymtab` carve) against the symbol table's `__per_cpu_start` and the per-CPU names it places at kernel addresses | [`_settle_base`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/percpu_frame.py#L118) | Refuse the base and drop every pending per-CPU symbol. On x86_64, a kernel-address `__per_cpu_start` refuses the DATASEC offsets outright ([`_decline_percpu_datasec`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/percpu.py#L184)). | [Per-CPU symbols](percpu.md#settling-one-base-and-publishing) |
+| 1 | `OSRELEASE` in the note and the release in the banner | [`_judge_note`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vmcoreinfo.py#L305) | Refuse the note, issue a warning ([`_warn_vmcoreinfo_rejections`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/vmcoreinfo.py#L171)) and retain the banner. | [vmcoreinfo](vmcoreinfo.md#the-release-check) |
+| 2 | The note and the banners when the dump contains several releases | [`_settle_running_kernel`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/vmcoreinfo.py#L353) | Switch to the release named in the running kernel's note and issue a warning. If notes for one release disagree on `KERNELOFFSET` or a `SYMBOL()` value, they cannot identify the running kernel. All previous choices remain in effect ([`running_kernel_note`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vmcoreinfo.py#L442)). | [Linux banner](banner.md#the-running-kernel-names-the-release) |
+| 3 | `SYMBOL()` values in the note and addresses in kallsyms. One displacement must account for all shared names and agree with `KERNELOFFSET` if present. | [`_resolve_kernel_offset`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vmcoreinfo.py#L190) | Refuse the note and issue a warning. | [vmcoreinfo](vmcoreinfo.md#one-displacement-against-kallsyms) |
+| 4 | A decoded kallsyms table and the running kernel's note | [`_record_running_kernel_verdict`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L1326) | Continue the search and switch to a matching table if possible. If the original table is the only one, retain it and issue a warning ([`_warn_if_not_running_kernel_table`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/discovery.py#L96)). | [vmcoreinfo](vmcoreinfo.md#the-release-check) |
+| 5 | The table locations and `_stext` from a note-directed kallsyms decode and the corresponding values in the note | [`_note_disagreement`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/scanners/kallsyms_scanner.py#L1091) | Refuse the table and search the entire image. | [kallsyms](kallsyms.md#the-note-directed-path) |
+| 6 | `KERNELOFFSET` in the note and the shared symbols, KASLR alignment and image delta from kallsyms. This check applies only if kallsyms decodes in the link frame and the slide is an [assumed zero](../reference/glossary.md#assumed-zero). If kallsyms supplies no slide, Pakunoda accepts the offset from the note without this check. | [`_note_slide_is_corroborated`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/kaslr.py#L109) | Refuse the slide from the note and issue a warning. | [KASLR](kaslr.md#the-notes-gates) |
+| 7 | Banner copies for one release and the addresses of `linux_banner` and `init_task` in kallsyms | [`settle_banner_copy`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/profile_selector.py#L1764) | Switch and issue a warning only if exactly one copy places `init_task` at the location of the running kernel's idle task. Otherwise, retain the previous copy. | [Linux banner](banner.md#symbol-agreement-picks-the-copy) |
+| 8 | Banner locations and the physical offset derived from `linux_banner` in the symbol table | [`_revalidate_banner_proximity`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/discovery_wave.py#L201) | Switch to the unique copy at that offset. | [Linux banner](banner.md#anchor-proximity) |
+| 9 | BTF copies and the banners of the running kernel | [`rank_btf_candidates`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/btf.py#L48) | Rank the copies by the number of named structures and unions. If counts agree, prefer the copy closest to a live banner. This requires the running kernel's note, which this stage reads only if it finds at least two releases. Otherwise, use scanner confidence to resolve the tie. Keep all candidates. | [BTF](btf.md#ranking-the-copies) |
+| 10 | The selected banner and all BTF and kallsyms hits | [`_revalidate_banner_proximity`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/discovery_wave.py#L201) | If every hit is more than [128 MiB](../reference/thresholds.md#banner-isolation-radius) away, switch to a closer copy and issue a warning. | [Linux banner](banner.md#anchor-proximity) |
+| 11 | The emitted types and the `OFFSET()` and `SIZE()` entries in the note | [`check_vmcoreinfo_layout`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vmcoreinfo_layout.py#L148) | Issue a warning and retain the types. | [vmcoreinfo](vmcoreinfo.md#what-pakunoda-adopts) |
+| 12 | BTF DATASEC variables and names already present in the symbol table from kallsyms and earlier tiers. Each shared name implies a section base. | [`_judge`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/datasec_globals.py#L120) | Refuse the entire section if the bases differ or fewer than [two](../reference/thresholds.md#datasec-min-agreeing-anchors) anchors are available. | [DATASEC globals](#datasec-globals-banner-revalidation-and-research) |
+| 13 | Per-CPU offsets from BTF DATASEC and `__ksymtab`, the declared `__per_cpu_start` and per-CPU symbols with kernel addresses | [`_settle_base`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/percpu_frame.py#L118) | Refuse the base and withhold all pending per-CPU symbols. On x86_64, a kernel address for `__per_cpu_start` rules out the DATASEC offsets directly ([`_decline_percpu_datasec`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/percpu.py#L184)). | [Per-CPU symbols](percpu.md#settling-one-base-and-publishing) |
 
-Three comparisons do not exist, although a reader can expect them. The banner's release text is never
-compared with BTF, because BTF carries no release string
+Three limitations are relevant when interpreting these checks. BTF contains no release string to
+compare with the banner
 ([`vmcoreinfo_layout.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vmcoreinfo_layout.py#L4)).
-The banner's text is never compared with anything kallsyms holds; kallsyms only places
-copies, through the addresses of `linux_banner` and `init_task` (checks 7 and 8). And a BTF
-blob is never refused for disagreeing with the note: check 11 warns, because one false
-contradiction would otherwise cost the whole profile.
+Likewise, kallsyms provides the addresses of `linux_banner` and `init_task` for locating a
+banner copy (checks 7 and 8), but it provides no banner text for comparison. Finally, a
+discrepancy between BTF and the note produces only a warning (check 11). Rejecting the blob on
+this basis could discard the entire profile after a single incorrect comparison.
 
 ## Without BTF
 
-When no BTF parses, `_run_no_btf_legs` runs instead. It still scans kallsyms,
-reads the hardware anchor and the vmcoreinfo note, and carves the kernel's own
-tables. Then it tries the legs that build types, most exact first, and stops at
-the first that completes the run.
+On the no-BTF path, `_run_no_btf_legs` still scans for kallsyms, checks the hardware anchor and
+vmcoreinfo note and examines the kernel tables. It then tries to recover the types, starting
+with the most precise sources. The first step that produces a complete result ends the run.
 
 ```mermaid
 ---
@@ -302,22 +316,25 @@ flowchart TD
     near -- no --> fail[declined]
 ```
 
-Each diamond stands for two legs, tried in this order; the first that completes the run ends it.
+Each diamond represents two alternatives. Pakunoda tries them in the order shown and stops as
+soon as one completes the run.
 
-| Diamond | Leg, in order | Stage name | Completes when |
+| Decision | Recovery step | Stage name | Condition for completion |
 |---|---|---|---|
-| exact layout? | vmcoreinfo types | `vmcoreinfo_types` | the note carries the member offsets |
-| | layout types | `layout_types` | the image yields the layout |
-| donor or WS8? | donor | `donor_fallback` | the image confirms a donor |
-| | structural recovery | `ws8_structural_recovery` | structural type recovery builds the types (only with `--research`) |
+| exact layout? | vmcoreinfo types | `vmcoreinfo_types` | The note supplies the required member offsets. |
+| | layout types | `layout_types` | Pakunoda recovers the layout from the image. |
+| donor or WS8? | donor | `donor_fallback` | By default, a check against the image confirms the donor. |
+| | structural recovery | `ws8_structural_recovery` | Structural analysis supplies the types (only with `--research`). |
 
-The `declined` node is the run's error, which names what was observed.
+If none of these methods succeeds, the run ends at `declined` with an error that describes the
+observations.
 
-The vmcoreinfo-types leg uses the member offsets the note publishes. The layout
-leg reads the image's own static instances and [task ring](../reference/glossary.md#task-ring). The donor leg borrows
-a profile from a related build and keeps it only when the image confirms it.
-The structural leg (`ws8_structural_recovery`) is structural type
-recovery, the last resort, and runs only with `--research`. When the run found BTF blobs but
-parsed none, it tries structural recovery before these legs, and the legs skip it. See
-[Layouts without BTF](../no-btf/index.md) and the
-[donor ladder](../no-btf/donor-ladder.md).
+The first step reads the member offsets from the vmcoreinfo note. Layout recovery then examines
+static instances and the [task ring](../reference/glossary.md#task-ring) in the dump. If these
+sources are insufficient, Pakunoda can use a profile from a related build. By default, it
+verifies the donor against the image.
+
+With `--research`, structural recovery (`ws8_structural_recovery`) normally runs last. If the
+scanner found BTF blobs but none parsed, Pakunoda has already tried this method before entering
+the no-BTF path. It skips the second attempt. See [Layouts without BTF](../no-btf/index.md) and
+the [donor ladder](../no-btf/donor-ladder.md).

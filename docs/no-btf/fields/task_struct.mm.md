@@ -13,60 +13,70 @@ tests:
 
 # `task_struct.mm`
 
-`mm` points at the task's own address space, its `struct mm_struct`, and is NULL on kernel threads. The process-listing plugins read it, `linux.pslist.PsList` among them. Pakunoda pins it together with [`active_mm`](task_struct.active_mm.md), as one pair, from the
-whole task ring.
+The pointer `mm` refers to the `struct mm_struct` that describes a task's own address space. For
+kernel threads, this pointer is NULL. Process-listing plugins such as `linux.pslist.PsList` read
+`mm`. Pakunoda locates it together with [`active_mm`](task_struct.active_mm.md) in the tasks
+sampled from the ring.
 
 ## At a glance
 
 | | |
 |---|---|
 | Kernel object | [`mm`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L921) in `struct task_struct` |
-| Used when | no BTF; leg A population, which needs the Tier B page-table walk |
-| Architectures | x86_64, aarch64 and x86_32; the slot is one pointer wide |
-| Kernel versions | every supported kernel (no population rule is version-gated) |
+| Used when | Without BTF, the population stage of leg A requires a Tier B page-table walk. |
+| Architectures | Each pointer occupies 8 bytes on x86_64 and aarch64 and 4 bytes on x86_32. |
+| Kernel versions | All supported releases. The population rules have no version limits. |
 | Tier | POPULATION |
-| Emitted to the ISF | yes, typed as a pointer to `struct mm_struct` |
+| Emitted to the ISF | Yes, as a pointer to `struct mm_struct`. |
 | Pakunoda function | `recovery.layout.population._pin_mm` |
 
 ## What it is in the kernel
 
-`struct task_struct` declares [`mm`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L921) and then
-[`active_mm`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L922), two adjacent pointers. `mm` is the task's own
-address space and is NULL on every kernel thread; `active_mm` is the address space the task
-runs on. The static initialiser of `init_task` sets [`mm`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L83) to NULL
-and [`active_mm`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L84) to `&init_mm`. At fork,
-[`copy_mm`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L1697) leaves a kernel thread with
-[`mm`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L1708) and [`active_mm`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L1709) NULL, and gives a user
-task the same object in [`mm`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L1729) and [`active_mm`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L1730).
-A kernel thread borrows the previous task's [`active_mm`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/core.c#L5297) only
-while it runs, and the scheduler sets its [`active_mm`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/core.c#L5301) back to NULL
-when the thread is switched out. A captured kernel thread therefore usually reads NULL in both
-words.
+In `struct task_struct`, the pointers
+[`mm`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L921) and
+[`active_mm`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L922) are
+adjacent. The first refers to the task's own address space and the second to the one it
+currently uses. The static initialiser of `init_task` sets
+[`mm`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L83) to NULL and
+[`active_mm`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L84) to `&init_mm`.
+
+At fork, [`copy_mm`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L1697) leaves
+both [`mm`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L1708) and
+[`active_mm`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L1709) NULL for a
+kernel thread. For a user task, it stores the same address in
+[`mm`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L1729) and
+[`active_mm`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L1730). A running
+kernel thread borrows the previous task's
+[`active_mm`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/core.c#L5297). When the
+scheduler switches the thread out, it clears the thread's
+[`active_mm`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/core.c#L5301). We
+therefore usually find two NULL pointers in a captured kernel thread.
 
 ## How Pakunoda finds it
 
-The rule is the `mm`/`active_mm` invariant of
-[Leg A: population](../leg-a-population.md#pin-mm); it is not an anchor rule. It runs after
-the [`pid`](task_struct.pid.md) pin, over the slots that pin left unclaimed.
+As described in [Leg A: population](../leg-a-population.md#pin-mm), the population stage
+examines `mm` and `active_mm` as a pair. Neither member has its own static anchor rule. After
+the [`pid`](task_struct.pid.md) check, the solver examines the remaining unclaimed bytes.
 
 ![The task ring: init_task, PID 1, kthreadd and the last task linked through the tasks list_head](../../assets/diagrams/task-ring.svg)
 
-1. **Enumerate.** Every pointer-aligned offset where two unclaimed pointers fit is a candidate:
-   `mm` at the offset, `active_mm` one pointer later.
-2. **Test the three known tasks.** The first word is NULL on `init_task` and on kthreadd.
-   `init_task`'s second word is NULL or a kernel address. On PID 1, a user process on every
-   kernel, the first word is a kernel address and the second repeats it.
-3. **Reject self-pointers.** The slot is refused when a word of the pair, on any task, points
-   inside that task's own sampled bytes. A saved register area on some x86_64 kernels reads such
-   an address and passes every other test.
-4. **Test the population.** At least two distinct non-NULL `mm` values, all kernel addresses;
-   `active_mm == mm` on every task that has an `mm`, forgiving `EPSILON` (1 %, at least one
-   task); where `mm` is NULL, the second word is NULL or a kernel address.
-5. **Test the pointees.** When the anchors pinned `mm_struct.pgd` in `init_mm`, each distinct
-   `mm` pointee's `pgd` must be a page-aligned kernel address whose first word reads, again
-   within the tolerance.
-6. **Decide.** Exactly one surviving offset is pinned: `mm` there and `active_mm` one pointer
-   on, both `POPULATION`, witnessed by every sampled task.
+1. **Find candidate pairs.** At each pointer-aligned offset, check that two consecutive pointers
+   fit in the sample window and that all their bytes are free.
+2. **Check the three known tasks.** The first pointer must be NULL in `init_task` and kthreadd.
+   The second pointer in `init_task` may be NULL or a kernel address. In PID 1, a user process,
+   both words must contain the same kernel address.
+3. **Exclude pointers into the task.** Reject the pair if either pointer in any task refers to a
+   location within that task's sampled bytes. This check excludes a saved register area on some
+   x86_64 kernels that can pass the other checks.
+4. **Check the sample.** All non-NULL `mm` values must be kernel addresses, and at least two
+   distinct addresses must occur. Where `mm` is NULL, `active_mm` must be NULL or a kernel
+   address. For tasks with a non-NULL `mm`, count each unequal pair as one mismatch. Allow 1 %
+   of the entire sample (`EPSILON`), rounded up to a whole task.
+5. **Check the page tables.** If the anchors located `mm_struct.pgd` in `init_mm`, examine each
+   distinct non-NULL `mm` target. Its `pgd` must be a page-aligned kernel address with a
+   readable first word. The same tolerance applies to the number of failing targets.
+6. **Require one pair.** If only offset `p` passes, record `p` for `mm` and `p + pointer size`
+   for `active_mm`. Both claims have tier `POPULATION` and one witness per sampled task.
 
 ```mermaid
 ---
@@ -76,144 +86,206 @@ config:
 ---
 flowchart TD
     A(pointer-aligned free pair) --> B(trio test, no self-pointer)
-    B --> C(2+ mms, active_mm == mm where set)
+    B --> C("at least two mm objects, count active_mm mismatches")
     C --> G{pgd anchored?}
-    G -->|yes| H(each pointee's pgd well-formed)
+    G -->|yes| H("check page tables within tolerance")
     G -->|no| N{one survivor?}
     H --> N
     N -->|yes| P[pin mm, active_mm at +1 word]
     N -->|0 or 2+| X[declined]
 ```
 
-`mm` is the lower of the two words. Its evidence line opens *"mm: NULL on <k>/<n> tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, …"*, says whether `init_task.active_mm` read NULL, `&init_mm` or a live address, and, when `pgd` was anchored, how many pointees had a well-formed `pgd`.
+The lower offset belongs to `mm`. Its evidence starts with
+`mm: NULL on <k>/<n> tasks (init, kthreadd), non-NULL on pid1 with active_mm == mm, …`. The line
+also describes `init_task.active_mm` as `NULL`, `&init_mm` or `live`. If the solver checked
+`pgd`, it includes the number of targets that passed.
 
-Leg B can claim `mm` too on x86_64 and aarch64; the accessor model names it in 12 functions on each
-([accessor members](../reference/accessor-members.md)). When both legs claim it, the
-[merge](../index.md#the-merge-rule) keeps the `POPULATION` tier with both sources if they
-agree, and drops the member if they disagree.
+Leg B can also locate `mm`. The accessor model lists 12 functions on each of x86_64 and aarch64
+(see [accessor members](../reference/accessor-members.md)). If the two legs agree, the
+[merge](../index.md#the-merge-rule) records both sources and retains tier `POPULATION`. A
+disagreement removes the member.
 
 ## Details
 
-Each subsection walks one step of the chart. The ring walk, the sample window and the tolerance are shared by every population rule and are explained once on the leg page, under [walking and sampling the ring](../leg-a-population.md#ring-walk). The pair rule is
-[`mm` and `active_mm`](../leg-a-population.md#pin-mm) there; what follows is specific to `mm`, the lower word.
+For the sample window and the tolerance, see
+[walking and sampling the ring](../leg-a-population.md#ring-walk). The section on
+[`mm` and `active_mm`](../leg-a-population.md#pin-mm) describes the complete rule. Here we
+examine how the solver identifies `mm` from the values of the first pointer and the objects to
+which it refers.
 
 ### The candidate pairs
 
-**What is read.** Two pointer words at every pointer-aligned offset `p` of each sampled task, masked
-with the architecture's tag mask. In the kernel these are [`mm`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L921) and [`active_mm`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L922), two adjacent pointers. 3.10 declares both on one line ([`active_mm`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/sched.h#L1099)); 4.19 splits them ([`mm`](https://elixir.bootlin.com/linux/v4.19/source/include/linux/sched.h#L688), [`active_mm`](https://elixir.bootlin.com/linux/v4.19/source/include/linux/sched.h#L689)), with the same order and layout.
+**What is read.** At each pointer-aligned offset `p`, the solver examines two consecutive
+pointers in each sampled task. It applies the architecture's pointer mask to non-NULL values.
+The kernel declares
+[`mm`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L921) immediately
+before [`active_mm`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L922).
+In v3.10, both declarations share one line (see
+[`active_mm`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/sched.h#L1099)). In
+v4.19, [`mm`](https://elixir.bootlin.com/linux/v4.19/source/include/linux/sched.h#L688) and
+[`active_mm`](https://elixir.bootlin.com/linux/v4.19/source/include/linux/sched.h#L689) appear
+on separate lines in the same order and layout.
 
-**The check.** `ring.slots(ptr, 2 * ptr)` offers `p` only when both words are inside the window and
-unclaimed ([`_pin_mm`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L575)). By now the anchors' bytes are claimed, and so are the
-`pid`/`tgid` bytes when that rule pinned.
+**The check.** The function
+[`_pin_mm`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L575)
+uses `ring.slots(ptr, 2 * ptr)` to select offsets `p` where both words fit within the window and
+are free. The solver has already reserved the bytes used by the anchors and, if it found `pid`
+and `tgid`, the eight bytes of that pair.
 
-**Why this value.** The declaration fixes `active_mm` one pointer after `mm`, so one candidate
-covers both members.
+**Why this value.** The declaration places `active_mm` one pointer after `mm`. A single
+candidate offset therefore covers both members.
 
-**Pinned by.** [`test_pins_every_population_member_on_each_architecture`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L284)
-and [`test_slots_are_width_aligned_and_fit_the_claim_span`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L825),
-which pins the two-word span. No test pins the claimed `pid`/`tgid` bytes.
+**Pinned by.** For the offsets on each architecture, see
+[`test_pins_every_population_member_on_each_architecture`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L284).
+The test
+[`test_slots_are_width_aligned_and_fit_the_claim_span`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L825)
+checks that both words fit. No population test directly checks the bytes reserved for `pid` and
+`tgid`.
 
 ### The trio and the self-pointer test
 
-**What is read.** The pair on `init_task`, kthreadd and PID 1, then on every sampled task.
+**What is read.** The solver checks the values in `init_task`, kthreadd and PID 1 before
+examining the full sample.
 
-**The check.** [`_mm_trio_matches`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L482): the first word is NULL on `init_task` and on
-kthreadd; `init_task`'s second word is NULL or a kernel address; on PID 1 the first word is a
-kernel address and the second repeats it. [`_mm_points_outside_own_task`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L500): on no task
-does either word fall inside `[task, task + sample length)`. Neither test forgives a task.
+**The check.** The function
+[`_mm_trio_matches`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L482)
+requires a NULL first word in `init_task` and kthreadd. The second word in `init_task` must be
+NULL or a kernel address. In PID 1, the first word must be a kernel address and the second must
+repeat it.
 
-**Why this value.** The initialiser sets [`mm`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L83) NULL and
-[`active_mm`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L84) to `&init_mm`; kernel threads own no address
-space; PID 1 is a user process, so its `active_mm` is its own `mm`. An `mm_struct` is never
-embedded in a `task_struct`.
+For each sampled task,
+[`_mm_points_outside_own_task`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L500)
+then checks that neither pointer lies in `[task, task + sample length)`. Both checks are exact.
 
-**Discriminator and decoys.** The code names two. A `splice_pipe`/`task_frag.page`-like pair
-carries a pointer only on tasks that own a pipe, so it is NULL or different on PID 1 and fails the
-trio. A saved XSAVE area on 5.15 x86_64 reads `task + slot` on most of the ring and passes every
-other test; the self-pointer test removes it.
+**Why this value.** The initialiser sets
+[`mm`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L83) to NULL and
+[`active_mm`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L84) to `&init_mm`.
+Kernel threads have no address space of their own. PID 1 is a user process and runs in its own
+address space, so its two pointers agree. A `task_struct` never contains an embedded
+`mm_struct`.
 
-**Pinned by.** [`test_a_splice_like_pair_with_a_null_second_word_on_pid1_is_refused`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L573),
-[`test_a_pair_that_differs_on_pid1_is_refused`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L584),
-[`test_a_self_pointing_pair_is_refused`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L592) and
+**Discriminator and decoys.** The code describes two cases. A pair such as `splice_pipe` and
+`task_frag.page` may contain a pointer only in tasks that own a pipe. A NULL or different second
+word in PID 1 excludes it.
+
+On x86_64 with v5.15, a saved XSAVE area can contain `task + slot` on most of the ring. This
+candidate can pass every other check. The address inside the task excludes it.
+
+**Pinned by.** The tests
+[`test_a_splice_like_pair_with_a_null_second_word_on_pid1_is_refused`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L573)
+and
+[`test_a_pair_that_differs_on_pid1_is_refused`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L584)
+cover a NULL or different second word in PID 1. The tests
+[`test_a_self_pointing_pair_is_refused`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L592)
+and
 [`test_a_single_word_inside_its_own_task_is_enough_to_refuse`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L605)
-(shown on the second word). No test pins the `init_task` second-word clause, PID 1's
-kernel-address clause or either NULL clause alone.
+check pointers into the task, including a case where only the second pointer falls within it. No
+population test separately checks the second word of `init_task`, the kernel address in PID 1 or
+each of the two NULL requirements.
 
 ### The population test
 
-**What is read.** The pair on every sampled task.
+**What is read.** The solver reads both pointers in each sampled task.
 
-**The check.** [`_mm_population_holds`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L554): the non-NULL first words name at least two
-distinct objects, all kernel addresses; where the first word is NULL, the second is NULL or a
-kernel address; where it is set, the second differs from it on at most `ceil(n × EPSILON)` tasks.
+**The check.** The function
+[`_mm_population_holds`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L554)
+requires at least two distinct non-NULL values of `mm`, all kernel addresses. Where `mm` is
+NULL, `active_mm` must be NULL or a kernel address. Where `mm` is set, the solver permits
+`active_mm` to differ from it in at most `ceil(n × EPSILON)` tasks out of the `n` sampled.
 
-**Why this value.** A user task runs on its own `mm`. A kernel thread takes the previous task's
-[`active_mm`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/core.c#L5297) only while it runs, and the scheduler clears its
-[`active_mm`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/core.c#L5301) as it is switched out, so the kernel-thread word is free to be NULL or
-borrowed. Two distinct objects keep out a pair that is NULL everywhere but on PID 1.
-[`EPSILON`](../../reference/thresholds.md#population-epsilon) is a heuristic bound, not calibrated: too small and one odd task refuses the
-slot, too large and a pair that only mostly repeats survives.
+**Why this value.** A user task runs in its own address space. A kernel thread borrows the
+previous task's
+[`active_mm`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/core.c#L5297) while it
+runs, and the scheduler clears its
+[`active_mm`](https://elixir.bootlin.com/linux/v6.12/source/kernel/sched/core.c#L5301) when it
+switches the thread out. Both NULL and a borrowed address are therefore valid in the second
+word.
 
-![Three candidate pointer pairs on five tasks: the true mm/active_mm pair, a two-pointer decoy that is NULL on PID 1, and a saved register area that points into its own task; below, the pgd shape check](../../assets/diagrams/population-mm-pair.svg)
+Requiring two distinct objects excludes a pair that contains a pointer only in PID 1. The
+tolerance [`EPSILON`](../../reference/thresholds.md#population-epsilon) is a heuristic bound,
+not calibrated. With too little tolerance, an unusual task can invalidate the pair. Too much can
+admit an unrelated pair whose values agree on most tasks.
 
-**Pinned by.** [`test_one_shared_mm_is_too_few`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L884),
-[`test_a_user_space_mm_refuses`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L891),
-[`test_a_kthread_borrowing_a_user_space_word_refuses`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L897)
-(a NULL first word with a user-space second word) and
-[`test_active_mm_mismatches_beyond_tolerance_refuse`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L903).
+![Three pointer pairs in five tasks. The second pair fails in PID 1 and the register area points back into its task. The lower part shows how the solver checks pgd for the mm and active_mm pair.](../../assets/diagrams/population-mm-pair.svg)
+
+**Pinned by.** The tests
+[`test_one_shared_mm_is_too_few`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L884)
+and
+[`test_a_user_space_mm_refuses`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L891)
+check the minimum number of objects and a user-space value for `mm`. For a NULL first word
+followed by a user-space address, see
+[`test_a_kthread_borrowing_a_user_space_word_refuses`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L897).
+The test
+[`test_active_mm_mismatches_beyond_tolerance_refuse`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L903)
+checks the tolerance.
 
 ### The `pgd` shape and the decision
 
-**What is read.** Only when the anchors pinned `mm_struct.pgd`: the
-[`pgd`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L817) word of each distinct `mm` pointee, and the
-first word of the page it names.
+**What is read.** If the anchors located `mm_struct.pgd`, the solver reads
+[`pgd`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L817) in every
+distinct non-NULL `mm` target. For a valid, aligned address it also reads the first word of the
+page.
 
-**The check.** [`_mm_pgd_shape_holds`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L533): a pointee is well-formed when its `pgd` is a
-non-NULL kernel address aligned to the architecture's page size and its first word reads. At
-most `ceil(n × EPSILON)` pointees can fail, with `n` the number of sampled tasks. Without the
-anchor the test passes. [`_decide`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L390) then
-pins a single survivor: `mm` at `p`, `active_mm` at `p + pointer size`, tier `POPULATION`, witnesses
-the sampled tasks. Two or more are [withheld](../../reference/glossary.md#withheld); none is refused.
+**The check.** Without the anchor,
+[`_mm_pgd_shape_holds`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L533)
+accepts the candidate at this step. Otherwise a valid `pgd` must be a non-NULL kernel address
+aligned to the architecture's page size. Its first word must be readable. At most
+`ceil(n × EPSILON)` targets may fail, where `n` is the number of sampled tasks.
 
-**Why this value.** Every live `mm_struct` holds a page-aligned top-level page table; a decoy
-pointee such as a pipe or a page almost never does.
+For a single surviving pair,
+[`_decide`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/population.py#L390)
+returns the offset `p`. The function `_pin_mm` assigns `mm` to `p` and `active_mm` to
+`p + pointer size`. Both `POPULATION` claims have one witness per sampled task. If several
+offsets pass, the pair is [withheld](../../reference/glossary.md#withheld). If none pass, the
+solver refuses the pair.
 
-**Worked example.** The synthetic kernel of the unit tests ([`test_population.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py)) lays 35
-tasks on x86_64 with `mm` at `0x400`. `init_task` reads NULL and `&init_mm`; every second kernel
-thread borrows PID 1's `mm` in the second word, the others read NULL twice. The claim is `mm` at
-`0x400` and `active_mm` at `0x408`, and its evidence includes *"init_task.active_mm &init_mm"*.
+**Why this value.** Each live `mm_struct` refers to a page-aligned top-level page table. An
+unrelated object, such as a pipe or a page, rarely contains a suitable pointer at the same
+offset.
 
-**Pinned by.** [`test_pins_every_population_member_on_each_architecture`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L284)
-(the offsets), [`test_evidence_names_the_trio_and_the_ring`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L292)
-(the evidence) and the `TestMmPgdShape` cases, for example
+**Worked example.** In the synthetic x86_64 kernel
+([`test_population.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py)),
+the sample contains 35 tasks. The pair in `init_task` reads NULL and `&init_mm`. For the
+remaining kernel threads, those at odd ring indices borrow PID 1's `mm` and those at even
+indices have two NULL pointers. The solver places `mm` at `0x400` and `active_mm` at `0x408`.
+The evidence includes *"init_task.active_mm &init_mm"*.
+
+**Pinned by.** For the offsets and evidence, see
+[`test_pins_every_population_member_on_each_architecture`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L284)
+and
+[`test_evidence_names_the_trio_and_the_ring`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L292).
+The `TestMmPgdShape` cases include
 [`test_misaligned_pgds_beyond_tolerance_refuse_the_slot`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_population.py#L642).
-No test feeds a user-space `pgd` or leaves two `mm` survivors.
+No population test supplies a user-space `pgd` or leaves two surviving pairs.
 
 ## Why the answer is unique
 
-The pair has a signature no neighbouring pair shares: NULL on kernel threads, a pointer on user
-tasks that the next word repeats, and a pointee shaped like an `mm_struct`. Pairs that look
-alike on most tasks fail one test. A `splice_pipe`/`task_frag.page`-like pair carries a
-pointer only on the few tasks that own a pipe and so fails on PID 1; a saved register area
-points into its own task. The rule pins only when exactly one offset passes all tests; it never
-prefers one survivor over another.
+Several adjacent pointers can resemble `mm` and `active_mm` on most tasks. The pair must also
+match the three known tasks and satisfy the checks across the sample. If the solver knows the
+offset of `pgd`, it can examine the page tables as well.
+
+A pair such as `splice_pipe` and `task_frag.page` can fail on PID 1. The saved register area
+fails because it points into the task itself. The solver makes a claim only if exactly one
+offset passes all applicable checks.
 
 ### When it declines
 
-- Two or more offsets survive: *"'mm' was withheld: <n> slots survive its population invariant
-  (…)."*, naming every surviving offset.
-- No offset survives: *"'mm' was not recovered: no slot satisfies its population invariant over
-  <n> tasks."*
-- The population leg did not run: the page-table walk declined, or the
-  [order witness](../../reference/glossary.md#order-witness) fired. See
-  [why it needs Tier B](../leg-a-population.md#why-it-needs-tier-b).
-- The population leg stopped for a ring-level reason; see
+- Several offsets can pass. The solver names each one in
+  `'mm' was withheld: <n> slots survive its population invariant (…).`
+- If no offset passes, the solver reports
+  `'mm' was not recovered: no slot satisfies its population invariant over <n> tasks.`
+- With no valid page-table walk or a contradiction reported by the
+  [order witness](../../reference/glossary.md#order-witness), the solver skips the population
+  checks. See [why it needs Tier B](../leg-a-population.md#why-it-needs-tier-b).
+- The population stage stops if it lacks an anchor for `tasks` or `comm`, if the ring is broken
+  or too short, or if it cannot identify kthreadd. See
   [its refusals](../leg-a-population.md#when-it-declines).
 
-Both refusals name `mm` only, but the population leg never pins `active_mm` without it, and
-without `mm` the [`flags`](task_struct.flags.md) rule is not tried. See
-[regimes](../../how-it-works/regimes.md) for when the layout leg runs and the
-[recovered fields](index.md) for the other members.
+Both diagnostics name `mm`. The population stage accepts or refuses the two members together. If
+it cannot locate `mm`, it skips the [`flags`](task_struct.flags.md) rule.
+
+See [regimes](../../how-it-works/regimes.md) for the conditions under which the layout leg runs.
+The list of [recovered fields](index.md) covers the other members.
 
 ## Source and tests
 

@@ -2,43 +2,46 @@
 
 ## Exit codes
 
-Every code below is defined in
-[`src/pakunoda/cli.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/cli.py).
+[`src/pakunoda/cli.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/cli.py)
+defines the following exit codes.
 
 | Code | Meaning | Returned by |
 |---|---|---|
 | 0 | Success | all commands |
 | 1 | Warnings under `--strict` | `validate` |
-| 2 | No profile was produced; nothing is written | `extract`, `inspect-btf` (not [BTF](../reference/glossary.md#btf) at all) |
-| 2 | The file is an [ISF](../reference/glossary.md#isf) and it is invalid | `validate` |
-| 3 | Volatility 3 cannot load the profile; `extract` writes it all the same | `extract`, `validate`, `inspect-btf` (BTF that does not parse) |
-| 4 | `--timeout` passed; nothing is written | `extract` |
-| 5 | The argument is not an ISF profile (for example a memory dump given to `validate`, or a text file) | `validate`, `info` |
-| 6 | The file is a memory dump that cannot be read (mmap failure, or a capture shorter than its declared extents) | `info`, and [donor](../reference/glossary.md#donor) commands that read a dump |
-| 7 | A donor command refused its input. The list below the table names the causes. | `register-donor`, `donor add`, `donor fetch`, `donor sync`, `donor list` |
+| 2 | The command produced no profile and wrote no file | `extract`, `inspect-btf` (input contains no [BTF](../reference/glossary.md#btf)) |
+| 2 | The file is an invalid [ISF](../reference/glossary.md#isf) | `validate` |
+| 3 | Volatility 3 cannot load the profile. `extract` still writes the file. | `extract`, `validate`, `inspect-btf` (BTF that does not parse) |
+| 4 | The run exceeded `--timeout` and wrote no file | `extract` |
+| 5 | The input is not an ISF profile (e.g. a memory dump passed to `validate` or a text file) | `validate`, `info` |
+| 6 | The command cannot read the dump because mmap failed or the capture is shorter than its declared extents | `info` and [donor](../reference/glossary.md#donor) commands that read a dump |
+| 7 | A donor command rejected its input for one of the reasons listed below | `register-donor`, `donor add`, `donor fetch`, `donor sync`, `donor list` |
 
-A donor command exits 7 for one of these causes:
+A donor command returns 7 in any of the following cases.
 
-- an unknown `--arch`;
-- no [banner](../reference/glossary.md#banner-linux-banner), no kernel release in the banner, or a banner of another build;
-- a `module.dwarf` that lacks a type Volatility needs;
-- a [profile manifest](../reference/glossary.md#profile-manifest) that cannot be read, is not manifest-shaped or cannot be written;
-- no matching donor;
-- a fetch that could not happen.
+- The value of `--arch` is unknown.
+- The [banner](../reference/glossary.md#banner-linux-banner) is missing, omits the kernel
+  release or identifies a different build.
+- The `module.dwarf` file lacks a type that Volatility requires.
+- The command cannot read or write the
+  [profile manifest](../reference/glossary.md#profile-manifest), or its structure is invalid.
+- No donor matches the image.
+- The command could not fetch the donor.
 
-Click, the command-line library, also exits 2 on a usage error, for example an
-unknown option or a path that does not exist.
+Click, the command-line library, also returns 2 for usage errors such as an unknown option or a
+path that does not exist.
 
-For `extract`, exit 2 and 3 mean different things on purpose. After a 3 there is a
-file worth inspecting; after a 2 there is none.
+For `extract`, the distinction between 2 and 3 determines whether you have a file to inspect.
+Exit code 3 leaves a profile on disk. Exit code 2 produces none.
 
 ## Common declines
 
 ### "No BTF blob found and all fallbacks failed"
 
-The kernel has no BTF and no fallback produced a profile it could check. The
-message names what the run did find, and each warning below it names one leg's
-reason. A typical case is a pre-BTF 32-bit x86 kernel with no matching donor:
+The kernel lacks BTF, and none of the fallbacks produced a profile that Pakunoda could check.
+The error lists the artefacts found in the image. Each warning explains why a particular
+recovery step failed. The following example shows a 32-bit x86 kernel that predates BTF and has
+no matching donor.
 
 ```text
 Extraction failed:
@@ -50,13 +53,13 @@ Extraction failed:
   Profile refused
 ```
 
-What to try:
+Try the following steps.
 
-1. Without `--offline`, let the run fetch a donor. See [Donor profiles](donors.md).
+1. Omit `--offline` to let Pakunoda fetch a donor. See [Donor profiles](donors.md).
 2. If you have a Volatility 2 profile for this exact kernel, register it with
    `register-donor`, passing both `module.dwarf` and `System.map`.
-3. `--allow-unvalidated-profile` keeps a near-miss donor for inspection only. Its
-   offsets are unreliable.
+3. Use `--allow-unvalidated-profile` only to inspect a donor that almost matches. Its offsets
+   are unreliable.
 
 ### "No kernel artifact was found at all"
 
@@ -66,40 +69,44 @@ What to try:
   verify the dump holds real memory.
 ```
 
-The image holds no Linux banner, BTF or [kallsyms](../reference/glossary.md#kallsyms). Possible
-causes are another operating system, an encrypted or compressed file, and a failed
-capture. Run `pakunoda info <dump>`. Check the format and the segments that it prints.
+Pakunoda found no Linux banner, BTF or [kallsyms](../reference/glossary.md#kallsyms). The image
+may come from another operating system, the file may be encrypted or compressed, or the
+acquisition may have failed. Run `pakunoda info <dump>` and check the reported format and
+segments.
 
 ### All pages identical
 
-A pre-flight rejects images whose pages are all the same, which is what a failed
-acquisition looks like. `--skip-viability-check` forces the scan anyway.
+If all pages are identical, the initial check rejects the image because this pattern can
+indicate a failed acquisition. Use `--skip-viability-check` to run the scan anyway.
 
 ### "Could not detect architecture; defaulting to x86_64"
 
-Pass `--arch` (`x86_64`, `aarch64`, `x86_32`, ...).
+Specify the architecture with `--arch` (e.g. `x86_64`, `aarch64` or `x86_32`).
 
 ### PAE 32-bit x86 kernels
 
-Pakunoda [declines](../reference/glossary.md#decline-refusal) the page-table walk on a
-[PAE](../reference/glossary.md#pae) kernel instead of approximating it. It reports the decline as
-a capability gap.
+On a [PAE](../reference/glossary.md#pae) kernel, Pakunoda
+[declines](../reference/glossary.md#decline-refusal) the page-table walk and reports a
+capability gap. It does not approximate the translation.
 
 ## Profile written, but plugins fail
 
-Read the *ISF document check* table that `extract` and `validate` print. A
-`BROKEN` row names the member or symbol the plugin needs and the profile lacks.
-Re-run with `-v` for every missing item. For example, a 2.6.26 kernel has no
+Read the *ISF document check* table in the output of `extract` or `validate`. Each `BROKEN` row
+identifies a required member or symbol missing from the profile. Run the command again with `-v`
+to list all missing items.
+
+For example, kernel 2.6.26 lacks
 [`task_struct.cred`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L1114),
-which first appears in 2.6.29
+which first appeared in 2.6.29
 ([`cred`](https://elixir.bootlin.com/linux/v2.6.29/source/include/linux/sched.h#L1243)). The
-check therefore reports `linux.pslist` as `BROKEN`. `linux.lsmod` does not read `cred`, so it
+check therefore marks `linux.pslist` as `BROKEN`. Since `linux.lsmod` does not read `cred`, it
 can still be `COMPLETE`.
 
-If Volatility 3 shows errors or no rows after you regenerate a profile:
+If Volatility 3 reports errors or returns no rows after you regenerate a profile, check the
+following points.
 
 - Delete `~/.cache/volatility3/identifier.cache`.
 - Keep only one ISF for this kernel under the `-s` directory.
-- Use a Volatility 3 recent enough for the kernel.
-- For a headerless raw image, use `--single-location`, not `-f`. See
+- Use a release of Volatility 3 that supports the kernel in the image.
+- For a headerless raw image, replace `-f` with `--single-location`. See
   [Raw dumps and containers](raw-dumps.md).

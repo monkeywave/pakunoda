@@ -1,20 +1,18 @@
 # Probes
 
-`pakunoda.probes` runs one pipeline step at a time against an image you open once.
-Use it when a tool needs a single fact (which kernel, where
-[`init_task`](../reference/glossary.md#init-task) sits, which page-table root). A full
-`extract_isf` can be too slow for that, or can answer more than you asked.
+Open a memory image once and use `pakunoda.probes` to run individual pipeline steps. For
+example, you can identify the kernel, locate [`init_task`](../reference/glossary.md#init-task)
+or find the page-table root without waiting for `extract_isf` to build a complete profile.
 
-Each probe is a thin wrapper over the code the pipeline itself calls, so it gives
-the same answer as that step of `pakunoda extract`. One difference: a probe does
-not receive the hints the pipeline passes between steps
-([banner](../reference/glossary.md#banner-linux-banner) offsets, the running kernel's
-note). Pass them yourself where a probe accepts them, or the scan covers the whole
-image and takes longer.
+Each probe calls the same code as the corresponding step of `pakunoda extract`. During
+extraction, the pipeline passes information such as
+[banner](../reference/glossary.md#banner-linux-banner) offsets and the running kernel's note
+from one step to the next. When you call a probe directly, supply these hints where the probe
+accepts them. Otherwise, the scanner may have to search the entire image, which takes longer.
 
-The examples use a flat raw image of a 32-bit Debian 5 system (kernel 2.6.26,
-no [BTF](../reference/glossary.md#btf)) named `memdump.img`, except where noted.
-Addresses and counts in the outputs are illustrative.
+Unless stated otherwise, the examples use `memdump.img`, a flat raw image of a 32-bit Debian 5
+system (kernel 2.6.26, no [BTF](../reference/glossary.md#btf)). Addresses and counts are
+illustrative.
 
 ```mermaid
 ---
@@ -36,10 +34,9 @@ flowchart LR
 
 ## `open_dump`
 
-`open_dump` opens and maps the image and detects its container (raw,
-[LiME](../reference/glossary.md#lime), [ELF core](../reference/glossary.md#elf-core), ...).
-The probe returns the dump already open, so a `with` block and an explicit `close()`
-both work.
+`open_dump` opens the image, maps it into memory and detects the container format (raw,
+[LiME](../reference/glossary.md#lime), [ELF core](../reference/glossary.md#elf-core), ...). Use
+the open dump in a `with` block or close it explicitly with `close()`.
 
 ```python
 from pakunoda import probes
@@ -56,9 +53,9 @@ For a missing or unmappable file, `open_dump` raises `pakunoda.errors.MemoryMapE
 
 ## `scan_banners` and `best_banner`
 
-`scan_banners` lists every `Linux version ...` candidate, best first.
-`best_banner` returns the first one, or `None`. Neither needs an architecture:
-the banner is what tells you the architecture.
+`scan_banners` returns all `Linux version ...` candidates, starting with the best match.
+`best_banner` returns that match or `None` if there is none. Neither probe requires an
+architecture, since the banner itself can identify it.
 
 ```pycon
 >>> banner = probes.best_banner(dump)
@@ -68,20 +65,20 @@ the banner is what tells you the architecture.
 3
 ```
 
-`offset` is a physical address. `metadata` also holds `banner_text` and
+`offset` gives the physical address. The `metadata` field also contains `banner_text` and
 `banner_bytes`.
 
 !!! note "Not always the pipeline's final banner"
-    A full extraction can switch later to a banner copy closer to the BTF and
-    [kallsyms](../reference/glossary.md#kallsyms) it found. On an image with stale
-    banner copies, `best_banner` and `extract_isf` can name different copies. A caller that must agree with
-    `extract` has to run `extract`.
+    A memory image can contain stale copies of the banner. Once the pipeline has located BTF and
+    [kallsyms](../reference/glossary.md#kallsyms), it may select a copy closer to those
+    artefacts. If you need the exact choice made by `extract`, run the full extraction. The copy
+    returned by `best_banner` can differ from the one selected by `extract_isf`.
 
 ## `resolve_arch`
 
-`resolve_arch` turns a name into the `ArchDefinition` the other probes take. Every
-probe that takes an architecture also accepts the plain name, so this is mostly useful to
-fail early on a bad name.
+`resolve_arch` converts a name to an `ArchDefinition`. All probes that require an architecture
+also accept its name directly. Use `resolve_arch` if you want to detect an invalid name before
+calling a probe.
 
 ```pycon
 >>> arch = probes.resolve_arch(banner.metadata["detected_arch"])
@@ -93,11 +90,10 @@ ValueError: unknown architecture 'sparc'; known: aarch64, arm32, arm32be, mips32
 
 ## `scan_vmcoreinfo`
 
-`scan_vmcoreinfo` finds the [vmcoreinfo](../reference/glossary.md#vmcoreinfo) note
-the kernel writes for crash dumps. It returns a list,
-best first, and an empty list when the kernel wrote none. By default, the list
-holds only the best note. With `first_only=False`, it holds every candidate, at
-most three.
+`scan_vmcoreinfo` searches for the [vmcoreinfo](../reference/glossary.md#vmcoreinfo) note that
+the kernel writes for crash dumps. By default, it returns a list containing the best match, or
+an empty list if no note was found. Set `first_only=False` to receive all candidates (at most
+three), with the best match first.
 
 ```pycon
 >>> note = next(iter(probes.scan_vmcoreinfo(dump, arch)), None)
@@ -107,15 +103,15 @@ most three.
 4096
 ```
 
-`metadata` holds the note as the kernel printed it: `osrelease`, `symbols` (runtime
-addresses), `numbers`, `offsets`, `sizes` and `pagesize`. The probe does not
-[cross-check](../reference/glossary.md#cross-check) the note against kallsyms; the
-pipeline does that before it trusts one.
+The `metadata` field contains the values recorded by the kernel, including `osrelease`,
+`symbols` (runtime addresses), `numbers`, `offsets`, `sizes` and `pagesize`. Before accepting a
+note, the pipeline performs a [cross-check](../reference/glossary.md#cross-check) against
+kallsyms. The probe omits this step.
 
 ## `scan_kallsyms`
 
-`scan_kallsyms` decodes the kernel's own symbol table. `banner_hints` points the
-search at the kernel image first.
+`scan_kallsyms` decodes the kernel's symbol table. Pass `banner_hints` to search the kernel
+image first.
 
 ```pycon
 >>> tables = probes.scan_kallsyms(dump, arch, banner_hints=[banner.offset])
@@ -124,17 +120,17 @@ search at the kernel image first.
 (12879, '0xc037f582')
 ```
 
-Addresses are runtime virtual addresses. On a kernel built without
-[`CONFIG_KALLSYMS_ALL`](../reference/glossary.md#kallsyms-all) (as here), the table
-names functions but not data symbols such as `init_task`.
+The probe returns runtime virtual addresses. If the kernel was built without
+[`CONFIG_KALLSYMS_ALL`](../reference/glossary.md#kallsyms-all), as in this example, the table
+lists functions but omits data symbols such as `init_task`.
 
-The optional `deadline` is any object with a `check(activity)` method. The scan
-calls `check` when it starts and during its sweeps. When `check` raises
-`pakunoda.errors.ScanTimeoutError`, the probe stops and raises it.
+You can pass any object with a `check(activity)` method as the optional `deadline`. The scanner
+calls `check` at the start of the scan and during each sweep. If the method raises
+`pakunoda.errors.ScanTimeoutError`, the probe stops and propagates the exception.
 
 ## `scan_btf`
 
-`scan_btf` finds kernel BTF blobs. The example needs a BTF kernel, so it uses the
+`scan_btf` locates kernel BTF blobs. Since the Debian kernel lacks BTF, this example uses the
 x86_64 Ubuntu 22.04 LiME capture from the [Quickstart](../usage/quickstart.md).
 
 ```pycon
@@ -143,16 +139,16 @@ x86_64 Ubuntu 22.04 LiME capture from the [Quickstart](../usage/quickstart.md).
 (1, '0x561b3c08', True)
 ```
 
-On the Debian 5 image it returns `[]`. `metadata` carries the BTF header fields
-(`hdr_len`, `type_off`, `type_len`, `str_off`, `str_len`, ...). It takes the same
-`deadline` and `banner_hints` as `scan_kallsyms`.
+On the Debian 5 image, the probe returns `[]`. For each match, `metadata` contains the BTF
+header fields (`hdr_len`, `type_off`, `type_len`, `str_off`, `str_len`, ...). `scan_btf` accepts
+the same `deadline` and `banner_hints` arguments as `scan_kallsyms`.
 
 ## `find_init_task`
 
-`find_init_task` locates `init_task`, the head of the kernel's
-[task ring](../reference/glossary.md#task-ring), and reports whether that placement is
-verified. Give it whatever symbols you have. It also works with none: it then sweeps
-for the `swapper` comm.
+`find_init_task` locates `init_task` at the head of the kernel's
+[task ring](../reference/glossary.md#task-ring) and reports whether it could verify the address.
+Pass any symbols you have. If none are available, the probe searches for the `swapper` task name
+(`comm`).
 
 ```pycon
 >>> init_task = probes.find_init_task(dump, arch, runtime_symbols=symbols, vmcoreinfo=note)
@@ -162,19 +158,19 @@ for the `swapper` comm.
 ('self_base_ptrs=3', 'external_refs=12', 'comm@+553')
 ```
 
-The result is an `InitTaskResult`, or `None` when the probe finds nothing.
-`va_to_pa_delta` is runtime VA minus physical address. `checks` holds the evidence
-in a form you can replay, and `candidates` lists the alternatives that the probe weighed.
+The probe returns an `InitTaskResult` or `None` if it finds no candidate. Subtracting the
+physical address from the runtime VA gives `va_to_pa_delta`. The `checks` field records the
+evidence so you can repeat the checks, while `candidates` lists the alternatives the probe
+considered.
 
 !!! warning "Check `verified`"
-    The probe never reports `verified=True` with a wrong base. It does return
-    unverified best guesses. Do not walk `task_struct` fields from a base whose
-    `verified` is False.
+    The probe can return an unverified candidate, but it never marks an incorrect base as
+    `verified=True`. If `verified` is False, do not use that base to walk `task_struct` fields.
 
 ## `find_page_table_root`
 
-`find_page_table_root` finds the kernel's page-table root (the DTB), its paging
-depth, and whether a walk from it reproduces `init_task`'s mapping.
+`find_page_table_root` identifies the kernel's page-table root (DTB) and paging depth. It also
+checks whether a walk from that root reproduces the mapping of `init_task`.
 
 ```pycon
 >>> paging = probes.find_page_table_root(dump, arch, init_task, vmcoreinfo=note)
@@ -183,17 +179,19 @@ PagingResult(pgd_phys=3915776, levels=2, va_bits=32, page_size=4096,
              source='vmcoreinfo:swapper_pg_dir', la57_source='assumed', verified=True)
 ```
 
-The root comes from a runtime `symbols` table naming `swapper_pg_dir` (or an alias
-such as `init_top_pgt`), then from the note. With neither argument the probe scans
-for a note itself. If you pass `symbols` alone, the probe does not scan for a note.
-When that table does not name the root (a text-only table, as here), the result is
-`None`. Pass the note too.
+The probe first looks for `swapper_pg_dir` or an alias such as `init_top_pgt` in the runtime
+`symbols` table, then checks the note. If you supply neither argument, it scans for a note.
+Passing only `symbols` disables that scan.
 
-`la57_source` says where the depth came from: `"vmcoreinfo"`, `"caller"` (you
-passed `va_bits`), `"self_test"` (exactly one candidate depth reproduced the mapping)
-or `"assumed"` (the architecture default). `verified` is True only when a walk from
-the root reproduced a known mapping. Report a root with `verified` False. Do not
-walk with it.
+In this example, the text-only table omits the root. If you pass only that table, the probe
+returns `None`. Supply the note as well.
+
+`la57_source` indicates how the probe obtained the paging depth. It can be `"vmcoreinfo"`,
+`"caller"` if you supplied `va_bits`, `"self_test"` if exactly one candidate depth reproduced
+the mapping, or `"assumed"` for the architecture's default.
+
+The probe sets `verified` to True only if a walk from the root reproduced a known mapping. You
+can report an unverified root, but do not use it for a page-table walk.
 
 ## All together
 
@@ -212,7 +210,6 @@ with probes.open_dump("memdump.img") as dump:
     paging = probes.find_page_table_root(dump, arch, init_task, vmcoreinfo=note)
 ```
 
-On the Debian 5 image this ends with a verified
-`init_task` at physical `0x34e300` and a verified two-level root at `0x3bc000`
-(illustrative addresses).
-Signatures and return types are on the [`pakunoda.probes`](api/probes.md) API page.
+For the Debian 5 image, the example yields a verified `init_task` at physical address `0x34e300`
+and a verified two-level root at `0x3bc000`. Both addresses are illustrative. See the
+[`pakunoda.probes`](api/probes.md) API page for signatures and return types.

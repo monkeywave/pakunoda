@@ -1,14 +1,14 @@
 # Quickstart
 
-Five commands take you from a memory image to a process list. The examples use a
-[LiME](../reference/glossary.md#lime) capture of an x86_64 Ubuntu 22.04 guest (kernel 5.15,
-[BTF](../reference/glossary.md#btf) present) named
-`memdump.lime`. The outputs come from one run, so their counts, offsets, paths and
-times are illustrative.
+Use these five commands to list the processes in a memory image. In this example, `memdump.lime`
+is a [LiME](../reference/glossary.md#lime) capture of an x86_64 guest running Ubuntu 22.04 with
+kernel 5.15 and [BTF](../reference/glossary.md#btf) enabled. The output comes from a single run.
+Counts, offsets, paths and times may differ for your image.
 
 ## 1. Look at the image
 
-`pakunoda info` names the container format, the physical segments and the kernel.
+Run `pakunoda info` to identify the container format, the physical memory segments and the
+kernel.
 
 ```console
 $ pakunoda info memdump.lime
@@ -26,10 +26,10 @@ Scanning 3.00 GB for the kernel banner...
 
 ## 2. Check what the kernel left behind
 
-`pakunoda probe` lists each artefact it finds ([banner](../reference/glossary.md#banner-linux-banner),
-BTF, [kallsyms](../reference/glossary.md#kallsyms), device tree)
-with its offset and the evidence behind it. It does not build a profile.
-`-s btf` limits it to one scanner.
+`pakunoda probe` reports the offset of each artefact it detects
+([banner](../reference/glossary.md#banner-linux-banner), BTF,
+[kallsyms](../reference/glossary.md#kallsyms) or device tree) and the evidence for each match.
+It does not build a profile. To run only the BTF scanner, specify `-s btf`.
 
 ```console
 $ pakunoda probe memdump.lime -s btf
@@ -40,9 +40,9 @@ $ pakunoda probe memdump.lime -s btf
 
 ## 3. Build the profile
 
-`pakunoda extract` writes the [ISF](../reference/glossary.md#isf). When `-o` names a directory
-(an existing one, or a path that ends in `/`), `extract` writes
-`<dumpname>_profile.isf.json` inside it. Without `-o`, it writes the file next to the dump.
+By default, `pakunoda extract` writes the [ISF](../reference/glossary.md#isf) next to the dump.
+To save it elsewhere, pass an existing directory or a path ending in `/` to `-o`. The command
+writes `<dumpname>_profile.isf.json` in that directory.
 
 ```console
 $ pakunoda extract memdump.lime -o symbols/
@@ -65,13 +65,13 @@ Ready to use with Volatility 3:
   ...
 ```
 
-`extract` writes this whole report to stderr. The example above omits the progress
-lines (`[    0.3s] btf_scan` and so on), the warnings and the `Time:` line after the
-kernel line. `ISF generated` names the absolute path of the file.
+`extract` writes the entire report to stderr. The `ISF generated` line gives the absolute path
+to the profile. For brevity, the example omits the progress messages (e.g.
+`[    0.3s] btf_scan`), the warnings and the `Time:` line that follows the kernel version.
 
-The *ISF document check* says which Volatility 3 plugins the profile has
-everything for. It reads the profile only, so it is a precondition, not a promise
-of correct rows.
+The *ISF document check* shows whether the profile meets the requirements of each Volatility 3
+plugin. Since the check examines only the profile, it cannot establish whether a plugin will
+return correct rows for this image.
 
 ## 4. Check the profile
 
@@ -83,13 +83,13 @@ ISF document check: 34 of 35 Volatility 3 plugin contracts complete, 1 degraded,
   ...
 ```
 
-`validate` checks the file against the Volatility 3 ISF schema and prints the same
-plugin table. `--strict` turns warnings into a non-zero exit. `pakunoda info` on
-the ISF prints its type and symbol counts and its banner.
+`validate` checks the file against the Volatility 3 ISF schema and prints the same plugin table.
+With `--strict`, warnings cause a non-zero exit status. To display the type and symbol counts
+and the kernel banner, run `pakunoda info` on the ISF.
 
 ## 5. Run Volatility 3
 
-Pass the directory that holds the ISF as Volatility's symbol directory:
+Specify the directory that contains the ISF as the symbol directory for Volatility 3.
 
 ```console
 $ python vol.py -q -s symbols -f memdump.lime linux.pslist.PsList
@@ -102,25 +102,24 @@ OFFSET (V)      PID  TID  PPID  COMM        UID  GID  EUID  EGID  CREATION TIME 
 ...
 ```
 
-`vol` (the installed entry point) and `python vol.py` (a source checkout) take the
-same arguments. Use a Volatility 3 recent enough for the kernel in the image.
+Use a version of Volatility 3 that supports the kernel in the image. The installed command
+(`vol`) and the script in a source checkout (`python vol.py`) accept the same arguments.
 
 !!! tip "Headerless images"
-    `-f` works for LiME and [ELF cores](../reference/glossary.md#elf-core), which carry a header
-    Volatility can detect.
-    It also works for a VMware `.vmem` that has its `.vmsn` or `.vmss` beside it.
-    For a flat raw image use `--single-location "file:///path/to/memdump.img"`
-    instead. See [Raw dumps and containers](raw-dumps.md).
+    With `-f`, Volatility recognises LiME and [ELF cores](../reference/glossary.md#elf-core) by
+    their headers. For a VMware `.vmem` file, keep the corresponding `.vmsn` or `.vmss` in the
+    same directory. You can then use `-f` for this image as well. For a flat raw image, specify
+    `--single-location "file:///path/to/memdump.img"`. See
+    [Raw dumps and containers](raw-dumps.md).
 
 !!! warning "Stale Volatility cache"
-    Volatility caches which ISF matches which banner. If it reports errors or
-    no rows after you regenerate a profile, delete
-    `~/.cache/volatility3/identifier.cache`. Make sure that only one ISF for this
-    kernel is under the `-s` directory.
+    Volatility caches the association between each banner and its ISF. If you see errors or get
+    no rows after regenerating a profile, delete `~/.cache/volatility3/identifier.cache`. Keep
+    only one ISF for this kernel under the directory you specified with `-s`.
 
 ## Next
 
-- No BTF in the image (older or custom kernels)? See [Donor profiles](donors.md).
-- Want Volatility to build the profile itself? See [Volatility 3 plugin](volatility-plugin.md).
-- A command failed? See [Troubleshooting](troubleshooting.md).
-- Every option: [CLI reference](cli-reference.md).
+- For older or custom kernels without BTF, see [Donor profiles](donors.md).
+- To build the profile within Volatility, use the [Volatility 3 plugin](volatility-plugin.md).
+- If a command fails, see [Troubleshooting](troubleshooting.md).
+- The [CLI reference](cli-reference.md) lists all options.

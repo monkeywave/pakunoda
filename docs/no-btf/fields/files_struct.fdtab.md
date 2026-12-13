@@ -14,37 +14,40 @@ tests:
 
 # `files_struct.fdtab`
 
-The descriptor table (`struct fdtable`) embedded in every `files_struct`, used until the task
-needs a bigger one. Pakunoda pins its offset as the place `init_files.fdt` points to.
+Each `files_struct` contains a descriptor table (`struct fdtable`). A task uses this table until
+it needs a larger one. To locate the embedded table in `init_files`, Pakunoda follows `fdt`.
 
 ## At a glance
 
 | | |
 |---|---|
 | Kernel object | [`fdtab`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/fdtable.h#L47) in [`struct files_struct`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/fdtable.h#L38) |
-| Used when | no BTF; leg A anchors on `init_files`, named by kallsyms or derived by rule E′ |
-| Architectures | x86_64, aarch64 and x86_32; the claim is an offset only and carries no width |
-| Kernel versions | every kernel the leg runs on; the rule has no `since` or `until` |
+| Used when | Without BTF, leg A uses `init_files` from kallsyms or rule E′. |
+| Architectures | x86_64, aarch64 and x86_32. The claim gives the offset only. |
+| Kernel versions | All releases supported by the layout leg. The rule specifies neither `since` nor `until`. |
 | Tier | EXACT |
-| Emitted to the ISF | run metadata only |
+| Emitted to the ISF | No. The claim appears in the run metadata only. |
 | Pakunoda function | `recovery.layout.anchors._resolve_files_interiors` |
 
-The claim is **run metadata only**: it is recorded under `layout_types` in the run metadata, but
-the emitter writes only `task_struct`, `cred` and name-only stubs, so the ISF `files_struct` carries
-no `fdtab` member. See [what reaches the ISF](../index.md#what-reaches-the-isf).
+Pakunoda records the claim under `layout_types`. The emitter writes fields for `task_struct` and
+`list_head`. If the offset of `uid` is known, it also writes fields for `cred`. For other
+structures, it can emit a name-only stub. The ISF therefore has no `fdtab` member in
+`files_struct` (see [what reaches the ISF](../index.md#what-reaches-the-isf)).
 
 ## What it is in the kernel
 
-[`fdtab`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/fdtable.h#L47) is declared
-right after the pointer [`fdt`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/fdtable.h#L46).
-In [`init_files`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L454) the initialiser
-fills [`fdtab`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L457) with
-[`max_fds`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L458) =
+The kernel declares
+[`fdtab`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/fdtable.h#L47) immediately
+after [`fdt`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/fdtable.h#L46). In
+[`init_files`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L454), the initialiser
+sets the first two members of
+[`fdtab`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L457). It assigns
 [`NR_OPEN_DEFAULT`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/fdtable.h#L24)
-and [`fd`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L459) =
-`&init_files.fd_array[0]`, and points
-[`fdt`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L456) at it.
-([symbol page](../../no-kallsyms/symbols/init_files.md))
+to [`max_fds`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L458) and
+`&init_files.fd_array[0]` to
+[`fd`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L459). The pointer
+[`fdt`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L456) then refers to this table
+(see the [symbol page](../../no-kallsyms/symbols/init_files.md)).
 
 ```mermaid
 ---
@@ -69,19 +72,20 @@ flowchart LR
 
 ## How Pakunoda finds it
 
-The rule is `AnchorRule("files_struct", "fdtab", "init_files", "interior", ("init_files",))` in
-`rules.ANCHOR_RULES`: kind `interior`, no version window
-([anchor rules](../reference/anchor-rules.md)). It is settled by the same pass as
-[`files_struct.fdt`](files_struct.fdt.md); the
-[leg A page](../leg-a-anchors.md#resolving-init_files) explains it in full.
+The entry `AnchorRule("files_struct", "fdtab", "init_files", "interior", ("init_files",))` in
+`rules.ANCHOR_RULES` specifies an `interior` rule without release limits (see
+[anchor rules](../reference/anchor-rules.md)). In the same pass, the solver determines the
+offsets of `fdtab` and [`files_struct.fdt`](files_struct.fdt.md). The
+[leg A page](../leg-a-anchors.md#resolving-init_files) describes the complete procedure.
 
-1. `_scan_window` reads `init_files` up to the next symbol in the run's symbol table, at most 16 KiB.
-2. `_interior_targets` maps every word pointing strictly inside the window to its pointee offset,
-   leaving out self-pointing `list_head` words.
-3. The one interior word whose pointee is followed, one pointer on, by another interior word is
-   `fdt`.
-4. The pointee offset of that word is `files_struct.fdtab`, an `EXACT` claim with no width, and
-   the same evidence as `fdt`: `init_files+0x… == &init_files+0x…`.
+1. Starting at `init_files`, `_scan_window` reads up to the next symbol in the table or a
+   maximum of 16 KiB.
+2. For each word that points strictly inside the window, `_interior_targets` records the target
+   offset. It excludes both words of a `list_head` that points to itself.
+3. Exactly one of these pointers must have a second interior pointer one pointer width after its
+   target. The first pointer is `fdt`. Its target is `fdtab`.
+4. The target offset gives `files_struct.fdtab`. This `EXACT` claim has no width and shares the
+   evidence `init_files+0x… == &init_files+0x…` with `fdt`.
 
 ```mermaid
 ---
@@ -97,90 +101,102 @@ flowchart TD
     C -->|yes| D[fdtab = the target of fdt, EXACT]
 ```
 
-Leg B does not claim `files_struct.fdtab`: the bundled accessor model names no function that
-reads it ([accessor members](../reference/accessor-members.md)).
+The bundled accessor model lists no function that reads `files_struct.fdtab` (see
+[accessor members](../reference/accessor-members.md)). Thus, leg B cannot supply this offset.
 
 ## Details
 
-The window, the interior words and the candidate test are the steps that place
-[`files_struct.fdt`](files_struct.fdt.md#details); the leg A page describes the resolver under
-[`interior` rules](../leg-a-anchors.md#kind-interior). This section covers the last step, which is
-the only one specific to `fdtab`.
+The solver first identifies [`files_struct.fdt`](files_struct.fdt.md#details). For details of
+the window, the interior pointers and the candidate check, see
+[`interior` rules](../leg-a-anchors.md#kind-interior). Only the last step is specific to
+`fdtab`.
 
 ### Placing `init_files` and its one `fdt` candidate
 
-**What is read.** The `init_files` window, at most
-[`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap) (16 KiB), with its interior words
-mapped to their target offsets
-([`_interior_targets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L796)).
-`init_files` is named by kallsyms or derived by
-[rule E′](../../no-kallsyms/symbols/init_files.md#details).
+**What is read.** Kallsyms or [rule E′](../../no-kallsyms/symbols/init_files.md#details)
+supplies the address of `init_files`. From this address, the solver reads a window of at most
+[`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap) (16 KiB). The function
+[`_interior_targets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L796)
+maps the offsets of the interior pointers to their target offsets.
 
-**The check.** Exactly one interior word must have an interior word one pointer past its target
-([`_resolve_files_interiors`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L782)).
-Otherwise *"files_struct.{fdt,fdtab}: expected 1 interior pointer whose pointee holds an interior
-pointer, found N (…)"* drops `fdtab` with the other three members. The decoys and why they fail are
-listed on the [`fdt` page](files_struct.fdt.md#the-one-word-whose-target-is-followed-by-an-interior-word).
+**The check.** The function
+[`_resolve_files_interiors`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L782)
+checks each interior pointer to see whether the word at `target + pointer_size` also points
+inside the window. Exactly one candidate must remain.
 
-**Pinned by.** [`test_files_refuses_without_an_interior_chain`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L759)
-and [`test_files_refuses_two_interior_chains`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L767)
-(shown on `fdt`).
+With zero or several candidates, the solver withholds all four members and reports
+*"files_struct.{fdt,fdtab}: expected 1 interior pointer whose pointee holds an interior pointer,
+found N (…)"*. The
+[`fdt` page](files_struct.fdt.md#the-one-word-whose-target-is-followed-by-an-interior-word)
+explains why other pointers fail this check.
+
+**Pinned by.** The tests
+[`test_files_refuses_without_an_interior_chain`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L759)
+and
+[`test_files_refuses_two_interior_chains`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L767)
+cover the two refusals described for `fdt`.
 
 ### `fdtab` is the target of `fdt`
 
-**What is read.** No new memory: the target offset of the surviving `fdt` word. The member is
-[`fdtab`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/fdtable.h#L47), a whole
-`struct fdtable` embedded in `files_struct`, declared right after `fdt` in v6.12 and already so in
-v2.6.26 ([`fdtab`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/fdtable.h#L47)).
-The initialiser of [`init_files`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L454)
-points [`fdt`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L456) at it.
+**What is read.** No further read is necessary. The solver already knows the target offset of
+`fdt`. In v6.12,
+[`fdtab`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/fdtable.h#L47) is a
+complete `struct fdtable` embedded in `files_struct` immediately after `fdt`. The kernel already
+declared [`fdtab`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/fdtable.h#L47)
+in this position in v2.6.26. The initialiser of
+[`init_files`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L454) points
+[`fdt`](https://elixir.bootlin.com/linux/v6.12/source/fs/file.c#L456) to this table.
 
-**The check.** `fdtab` is `target(fdt)`, an `EXACT` claim with no width and the same evidence as
-`fdt`, `init_files+<fdt> == &init_files+<fdtab>`
-([`_files_claims`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L814)).
-The resolver reads the offset from the pointer. It does not check that `fdtab` follows `fdt`
-directly, nor that its first word is `NR_OPEN_DEFAULT`; rule E′ tests both, but only when it
-derives the base.
+**The check.** The function
+[`_files_claims`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L814)
+uses `target(fdt)` as the offset of `fdtab`. The claim has tier `EXACT`, no width and the same
+evidence as `fdt`, namely `init_files+<fdt> == &init_files+<fdtab>`.
 
-**Why this value.** No threshold applies. The offset is the value the kernel wrote, so the claim
-is `EXACT`. It carries no width because the resolver measures only where the table starts, not
-how large a `struct fdtable` is
-([`rcu`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/fdtable.h#L32) closes it in
-v6.12; v2.6.26 adds a [`next`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/fdtable.h#L35)
-pointer after it).
+Only rule E′ checks whether `fdtab` immediately follows `fdt` and whether `max_fds` equals
+`NR_OPEN_DEFAULT`. These checks apply when the rule derives the base address.
+
+**Why this value.** The pointer value that the kernel wrote gives the exact start of the table.
+No threshold applies. The solver cannot infer the size of `struct fdtable` from this address, so
+the claim omits the width. In v6.12, the structure ends with
+[`rcu`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/fdtable.h#L32). In v2.6.26,
+the pointer
+[`next`](https://elixir.bootlin.com/linux/v2.6.26/source/include/linux/fdtable.h#L35) followed
+it.
 
 ![init_files' words: fdt at +0x20 points at fdtab at +0x28, whose second word is the fd pointer](../../assets/diagrams/anchor-init-files-interiors.svg)
 
-**Worked example.** In the synthetic x86_64 kernel of the unit tests
+**Worked example.** In the synthetic x86_64 kernel
 ([`synthetic_anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/synthetic_anchors.py)),
-`fdt` at +0x18 holds `&init_files+0x20`, so `files_struct.fdtab` is +0x20, `EXACT`, with the
-evidence `init_files+0x18 == &init_files+0x20`. (The figure shows the v6.12 layout, illustrative:
-`fdt` +0x20, `fdtab` +0x28.)
+`fdt` at `+0x18` contains `&init_files+0x20`. The solver assigns `+0x20` to `files_struct.fdtab`
+with tier `EXACT` and evidence `init_files+0x18 == &init_files+0x20`. The figure illustrates a
+different layout. In this v6.12 example, `fdt` is at `+0x20` and `fdtab` at `+0x28`.
 
-**Pinned by.** [`test_init_files_interior_chain`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L549)
-(the offset only; no test asserts the tier or the evidence of `fdtab`).
+**Pinned by.** The test
+[`test_init_files_interior_chain`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L549)
+checks the offset. No test asserts the tier or the evidence for `fdtab`.
 
 ## Why the answer is unique
 
-`fdtab` is the pointee of the one surviving `fdt` word, so it is unique exactly when `fdt` is.
-The resolver does not check that `fdtab` lies directly after `fdt`, nor that its first word is
-`NR_OPEN_DEFAULT`; it reads the offset from the pointer.
+Once the solver identifies a unique `fdt`, its value determines the position of `fdtab`. The
+anchor rule imposes no conditions on the distance between the two members or on the value of
+`max_fds`.
 
-On a text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`) `init_files` has no name. Rule E′,
-`derived.derive_init_files`, places it from the same structure with stricter checks: a word at an
-offset of at most 64 bytes that points at the very next word, a 32-bit `max_fds` there equal to
-`8 * pointer_size`, and an `fd` less than 2048 bytes past `fdt`. The resolver then runs on that
-derived base.
+A text-only kallsyms table (`CONFIG_KALLSYMS_ALL=n`) lacks `init_files`. To derive the base,
+rule E′ (`derived.derive_init_files`) looks for `fdt` at pointer-aligned offsets from 0 to 64
+bytes inclusive. It must point to the next word, where the 32-bit `max_fds` must equal
+`8 * pointer_size`. The target of `fd` must lie strictly after `fdt` and less than 2,048 bytes
+beyond it. The solver then uses this base for the anchor checks.
 
 ### When it declines
 
 - *"files_struct.{fdt,fdtab}: expected 1 interior pointer whose pointee holds an interior
-  pointer, found N (…)"*: none or several candidates; all four `init_files` members are dropped.
-- *"init_files: not in kallsyms"*: no address, named or derived.
+  pointer, found N (…)"* The solver found no unique candidate. It withholds all four members.
+- *"init_files: not in kallsyms"* The solver cannot obtain the address from the table or derive
+  it.
 - *"init_files: not in kallsyms and expected 1 in-image pointer in init_task whose pointee holds
-  the fdt -> fdtab signature (…)"*: rule E′ found no unique candidate.
+  the fdt -> fdtab signature (…)"* Rule E′ found no unique candidate.
 
-Every refusal is recorded under `layout_types.refusals`. See
+The run records each refusal under `layout_types.refusals`. See
 [regimes](../../how-it-works/regimes.md) and the [field index](index.md).
 
 ## Source and tests

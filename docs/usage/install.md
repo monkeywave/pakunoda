@@ -1,7 +1,7 @@
 # Install
 
-Pakunoda needs Python 3.10 or later. Its runtime dependencies are `click`,
-`jsonschema` and `fastjsonschema`; everything else is the standard library.
+Pakunoda requires Python 3.10 or later. Apart from the Python standard library, it uses only
+`click`, `jsonschema` and `fastjsonschema` at runtime.
 
 ## From the repository
 
@@ -11,14 +11,15 @@ cd pakunoda
 pip install -e .
 ```
 
-With [uv](https://docs.astral.sh/uv/) instead of pip:
+If you use [uv](https://docs.astral.sh/uv/), run the following commands in the repository
+directory.
 
 ```bash
 uv venv
 uv pip install -e .
 ```
 
-Either way you get the `pakunoda` command. `python -m pakunoda` works too.
+Both methods install the `pakunoda` command. You can also run `python -m pakunoda`.
 
 ```console
 $ pakunoda --version
@@ -31,7 +32,7 @@ pakunoda, version 1.1.0
 |---|---|---|
 | `volatility3` | `volatility3==2.27.0` | running the [Volatility 3 plugin and automagic](volatility-plugin.md) in the same environment |
 | `dev` | `pytest` and three of its plugins, `mypy`, `ruff`, `hypothesis` and `build` | running the test suite |
-| `docs` | `zensical`, `mkdocstrings`, `mkdocstrings-python` | building this site (Python 3.11 or later; on 3.10 the extra installs nothing) |
+| `docs` | `zensical`, `mkdocstrings`, `mkdocstrings-python` | building this site with Python 3.11 or later. On Python 3.10, this extra installs nothing. |
 
 ```bash
 pip install -e ".[volatility3]"
@@ -39,8 +40,7 @@ pip install -e ".[dev]" && pytest
 ```
 
 !!! note "Volatility 3 version"
-    Pakunoda does not need Volatility 3 to build a profile. To *use* the profile,
-    your Volatility 3 must be recent enough to support the kernel in the image.
-    Newer kernels change structures that older Volatility releases do not know.
-    If `pslist` fails on a profile that Pakunoda reported as usable, try a newer
-    Volatility 3 first.
+    You can build a profile without Volatility 3. To use it, install a release of Volatility 3
+    that supports the kernel in the image. Older releases may expect different kernel
+    structures. If `pslist` fails even though Pakunoda reports a usable profile, first try a
+    newer version of Volatility 3.

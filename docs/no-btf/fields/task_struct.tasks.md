@@ -13,61 +13,64 @@ tests:
 
 # `task_struct.tasks`
 
-`tasks` links every process on the system, through its thread-group leader, into one ring that
-starts and ends at `init_task`. `linux.pslist.PsList` walks it, and the Volatility 3 stacker
-compares its two words when it tests an `init_task` candidate
-([`find_aslr`](https://github.com/volatilityfoundation/volatility3/blob/v2.28.0/volatility3/framework/automagic/linux.py#L166)).
-It is one of the members without which the layout leg emits no profile.
+The list head `tasks` links the thread-group leaders of all processes into a ring that starts
+and ends at `init_task`. The plugin `linux.pslist.PsList` walks this ring. When the Volatility 3
+stacker checks a candidate for `init_task`, it compares the two words of the list head (see
+[`find_aslr`](https://github.com/volatilityfoundation/volatility3/blob/v2.28.0/volatility3/framework/automagic/linux.py#L166)).
+The layout leg needs the offset of `tasks` to emit a profile.
 
 ## At a glance
 
 | | |
 |---|---|
 | Kernel object | [`task_struct.tasks`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L915), a [`list_head`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/types.h#L193) |
-| Used when | no BTF; leg A anchors on `init_task`, with slab reads (Tier B on x86_64 and aarch64) and kthreadd's task |
-| Architectures | x86_64, aarch64 and x86_32. The claim is two pointer widths wide. |
-| Kernel versions | every supported kernel (the rule has no `since` or `until`) |
+| Used when | Without BTF, leg A needs `init_task`, the address of kthreadd's task and access to slab memory (Tier B on x86_64 and aarch64). |
+| Architectures | The list head occupies two pointers, i.e. 16 bytes on x86_64 and aarch64 and 8 bytes on x86_32. |
+| Kernel versions | All releases supported by the layout leg. The rule specifies neither `since` nor `until`. |
 | Tier | EXACT |
-| Emitted to the ISF | yes, typed as a `list_head` |
+| Emitted to the ISF | Yes, as a `list_head`. |
 | Pakunoda function | `recovery.layout.anchors._resolve_tasks` (rule kind `deref_hop`) |
 
 ## What it is in the kernel
 
-The static initialiser of `init_task` makes
-[`tasks`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L96) self-pointing
-with [`LIST_HEAD_INIT`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/list.h#L23).
-`copy_process` appends every new thread-group leader to the ring with
-[`list_add_tail_rcu`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2572) (under
-[`thread_group_leader`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2553)). So
-after boot the list head in `init_task` is live: both words point at task structures in slab.
+In the static initialiser of `init_task`, both words of
+[`tasks`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L96) point to the head
+itself
+([`LIST_HEAD_INIT`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/list.h#L23)).
+For each new thread-group leader, `copy_process` calls
+[`list_add_tail_rcu`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2572) to
+append the task to the ring (see
+[`thread_group_leader`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2553)).
+After boot, both pointers in `init_task.tasks` refer to nodes in task structures in the slab.
 
-The first two tasks are PID 1 and then
-[`kthreadd`](https://elixir.bootlin.com/linux/v6.12/source/init/main.c#L725). The ring therefore
-reads `init_task`, PID 1, `kthreadd`, and `kthreadd` sits two hops along `next` from `init_task`.
+The kernel creates PID 1 first and
+[`kthreadd`](https://elixir.bootlin.com/linux/v6.12/source/init/main.c#L725) second. Following
+`next` from `init_task` therefore takes us to PID 1 in one step and to kthreadd in two.
 
 ![The task ring: init_task, PID 1, kthreadd and the last task linked through the tasks list_head](../../assets/diagrams/task-ring.svg)
 
 ## How Pakunoda finds it
 
-The rule is `AnchorRule("task_struct", "tasks", "init_task", "deref_hop", ("kthreadd_task",))`,
-resolved by `_resolve_tasks` after `_resolve_children`; see the
+After `_resolve_children`, the solver calls `_resolve_tasks` for the rule
+`AnchorRule("task_struct", "tasks", "init_task", "deref_hop", ("kthreadd_task",))`. See the
 [anchor rules](../reference/anchor-rules.md) table and
 [Leg A: static anchors](../leg-a-anchors.md#resolving-the-list-members).
 
-1. **Find kthreadd.** As for [`children`](task_struct.children.md): the task `kthreadd_task`
-   points at, or the derived [`kthreadd`](../../no-kallsyms/symbols/kthreadd.md).
-2. **Collect live lists.** A list head in `init_task` is live when both its words are kernel
-   virtual addresses outside the kernel image and at least one pointee links back
-   (`next->prev` or `prev->next` equals the head). Self-pointing lists and the pinned `children`
-   are left out.
-3. **One live list.** It is `tasks`, `EXACT`. When kthreadd sits on its ring, that adds a
-   witness; a torn ring without it is still accepted with the back-link witnesses alone.
-4. **Several live lists.** This happens when the
-   [instance window](../../reference/glossary.md#instance-window) runs past `init_task` into list
-   heads of unrelated objects, as it can on a text-only table. It also happens when `children` and
-   `sibling` were refused. Only a list kthreadd sits two hops along survives: the
-   `prev` of kthreadd's node at that offset must equal `init_task`'s `next` there, the PID 1 node
-   between them. Exactly one must survive. The evidence names the rejected offsets.
+1. **Find kthreadd.** As for [`children`](task_struct.children.md), use the pointer stored in
+   `kthreadd_task` or the address derived for
+   [`kthreadd`](../../no-kallsyms/symbols/kthreadd.md).
+2. **Collect the live list heads.** Both words must be kernel virtual addresses outside the
+   image. At least one neighbouring node must link back to the head through `next->prev` or
+   `prev->next`. Exclude self-pointing heads and the known offset of `children`.
+3. **One live head.** Assign the offset to `tasks` with tier `EXACT`. If the check for kthreadd
+   succeeds, count one more witness. A torn ring can still supply enough evidence through the
+   links back to the head.
+4. **Several live heads.** The [instance window](../../reference/glossary.md#instance-window)
+   can extend into other objects, particularly with a text-only symbol table. The head of
+   `children` can also remain a candidate if the solver could not locate `children` and
+   `sibling`. At each candidate offset, compare `prev` in kthreadd with `next` in `init_task`.
+   Both should point to the node of PID 1. Exactly one candidate must pass. The evidence lists
+   the rejected offsets.
 
 ```mermaid
 ---
@@ -76,7 +79,7 @@ config:
   themeVariables: {fontSize: 13px}
 ---
 flowchart TD
-    A(kthreadd base from the hop) --> B(live heads besides children)
+    A(kthreadd base from the hop) --> B("collect live heads and exclude children if located")
     B --> C{how many?}
     C -->|one| E[tasks, EXACT]
     C -->|several| F(keep heads on kthreadd's ring)
@@ -86,137 +89,189 @@ flowchart TD
     G -->|0 or 2+| X
 ```
 
-The live test reads the pointees, which live in slab. On x86_64 and aarch64 it therefore needs
-[Tier B](../../reference/glossary.md#tier-a-and-tier-b-reads) reads through the page tables.
-Through Tier A no back-link is readable there, no list counts as live, and the rule refuses with a
-count of zero. On x86_32 the [kernel-image window](../../reference/glossary.md#kernel-image-window)
-covers the [direct map](../../reference/glossary.md#direct-map) past the image end
-([`kernel_image_va_range`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_32.py#L290)),
-so Tier A also reads a pointee there.
+To check the links back to the head, the solver must read nodes in slab memory. On x86_64 and
+aarch64, this requires a page-table walk
+([Tier B](../../reference/glossary.md#tier-a-and-tier-b-reads)). With Tier A alone, the solver
+cannot read these links and the count of live heads is zero.
 
-Leg B can claim `tasks` too on x86_64 and aarch64; the accessor model names it in 3 functions
-on each ([accessor members](../reference/accessor-members.md)). When both legs claim it, the
-[merge](../index.md#the-merge-rule) keeps one claim with both sources if they agree and drops
-the member if they disagree.
+On x86_32, the [kernel-image window](../../reference/glossary.md#kernel-image-window) includes
+part of the [direct map](../../reference/glossary.md#direct-map) beyond the end of the image
+(see
+[`kernel_image_va_range`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_32.py#L290)).
+Tier A can read a node in that range.
+
+Leg B can also locate `tasks`. The accessor model lists three functions on x86_64 and three on
+aarch64 (see [accessor members](../reference/accessor-members.md)). If the two legs agree, the
+[merge](../index.md#the-merge-rule) combines their claims and records both sources. A
+disagreement removes the member.
 
 ## Details
 
-The steps follow the chart. kthreadd's base comes from the same hop as `children`
-([kthreadd's base](task_struct.children.md#kthreadds-base)); without it the
-[`HOP_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L63) covers `tasks` too and no list is examined. The shared mechanism is on the
-leg A page ([`deref_hop` rules](../leg-a-anchors.md#kind-deref-hop)); this section covers what is
-specific to `tasks`.
+The solver obtains the address of kthreadd's task in the same way as for `children` (see
+[kthreadd's base](task_struct.children.md#kthreadds-base)). Without this address,
+[`HOP_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L63)
+also applies to `tasks` and the solver examines no list heads. See
+[`deref_hop` rules](../leg-a-anchors.md#kind-deref-hop) for the general procedure. Here we
+examine how the links between tasks identify the ring.
 
 ### Live heads besides `children`
 
-**What is read.** The member [`tasks`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L915),
-a [`list_head`](../../reference/glossary.md#list-head) declared early in `task_struct` on every
-release (3.10: [`tasks`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/sched.h#L1094)).
-For each offset of the `init_task` [instance window](../../reference/glossary.md#instance-window)
-the two words there, and, through the page tables, the `prev` word of the node `next` names and the
-`next` word of the node `prev` names ([`_back_links`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L407)).
+**What is read.** The kernel declares
+[`tasks`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/sched.h#L915), a
+[`list_head`](../../reference/glossary.md#list-head), near the beginning of `task_struct`. This
+also applies to older kernels such as v3.10 (see
+[`tasks`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/sched.h#L1094)).
 
-**The check.** [`_live_list_hit`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L394) accepts a head as [live](../../reference/glossary.md#live-list-head)
-when both words are kernel virtual addresses outside the kernel image span
-([`off_image_kernel_va`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L166): non-zero, a kernel VA, not between the lowest and highest
-address in the run's symbol table) and at least one pointee links back: `next->prev` or `prev->next` equals the
-head. Each back-link found is one witness. [`_resolve_tasks`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L544) then drops the pinned
-`children` offset and every self-pointing head. With no live head left it refuses with
-[`TASKS_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L77), *"task_struct.tasks: expected 1 live list_head besides children in
-init_task, found 0 (none)"*.
+At each pointer-aligned offset in the `init_task`
+[instance window](../../reference/glossary.md#instance-window), the solver examines two words.
+For a candidate with two pointers outside the image, it reads `prev` in the node addressed by
+`next` and `next` in the node addressed by `prev`
+([`_back_links`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L407)).
 
-**Why this value.** `copy_process` appends each new thread-group leader to `init_task.tasks` with
-[`list_add_tail_rcu`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2572).
-Tasks live in slab, so after boot both words of `init_task.tasks` point outside the image. The
-out-of-image test is the discriminator against in-image links: `init_task`'s
-[`thread_node`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L144) points at
-`init_signals.thread_head`, a static, and is never a candidate. The back-link test rejects words
-that only look like two slab pointers. Only the back-link test reads slab memory. On x86_64 and
-aarch64 only [Tier B](../../reference/glossary.md#tier-a-and-tier-b-reads) serves it: through
-Tier A nothing is live there and the count is 0.
+**The check.** The function
+[`_live_list_hit`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L394)
+considers a list head [live](../../reference/glossary.md#live-list-head) only if both words are
+non-zero kernel virtual addresses outside the range from the lowest to the highest indexed
+symbol address
+([`off_image_kernel_va`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L166)).
+In addition, `next->prev` or `prev->next` must equal the address of the head. Each link back to
+the head contributes one witness.
 
-**Pinned by.** [`test_a_list_head_with_no_back_link_is_not_live`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L748) (the zero-count
-refusal) and [`test_torn_tasks_ring_is_accepted_with_one_witness`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L364).
+The function
+[`_resolve_tasks`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L544)
+excludes the known offset of `children` and all self-pointing heads. If no live head remains,
+[`TASKS_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L77)
+reads *"task_struct.tasks: expected 1 live list_head besides children in init_task, found 0
+(none)"*.
+
+**Why this value.** The function `copy_process` appends each new thread-group leader to
+`init_task.tasks` with
+[`list_add_tail_rcu`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L2572). Since
+the kernel allocates the tasks from the slab, both words of `init_task.tasks` point outside the
+image after boot.
+
+This condition excludes links to static objects. For example,
+[`thread_node`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L144) in
+`init_task` refers to `init_signals.thread_head` within the image. Two words can also resemble
+slab pointers by chance. The links back to the head allow the solver to reject such candidates.
+
+Only the latter check requires slab reads at this step. On x86_64 and aarch64 these reads
+require [Tier B](../../reference/glossary.md#tier-a-and-tier-b-reads). With Tier A alone, the
+solver finds no live list.
+
+**Pinned by.** The test
+[`test_a_list_head_with_no_back_link_is_not_live`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L748)
+gives a count of zero. In
+[`test_torn_tasks_ring_is_accepted_with_one_witness`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L364),
+one link back to the head suffices.
 
 ### One head, or the one on kthreadd's ring
 
-**What is read.** For each live offset, one word of kthreadd's task: the `prev` of kthreadd's node
-at that offset.
+**What is read.** For each remaining offset, the solver reads one word in kthreadd's task
+structure, the `prev` pointer of the candidate node.
 
-**The check.** [`_kthreadd_on_ring`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L570) is true when that word equals `init_task`'s `next`
-at the same offset. With one live head, `tasks` is that head, `EXACT`, two pointers wide, and
-kthreadd on its ring adds one witness. With several, [`_tasks_on_kthreadds_ring`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L575) keeps
-those that pass. Exactly one must survive; its evidence ends *"; kthreadd on the ring, N other live
-list(s) rejected (…)"*. None or two and more give [`TASKS_RING_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L81), which names the
-survivors and every live candidate.
+**The check.** The function
+[`_kthreadd_on_ring`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L570)
+compares this word with `next` at the same list offset in `init_task`. If only one live head
+remains, the solver assigns its offset to `tasks`. The `EXACT` claim spans two pointers. A match
+for kthreadd contributes an additional witness.
 
-**Why this value.** The ring starts `init_task`, PID 1, kthreadd, because `rest_init` creates
+With several live heads,
+[`_tasks_on_kthreadds_ring`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L575)
+requires exactly one match. The evidence ends in *"; kthreadd on the ring, N other live list(s)
+rejected (…)"*. If none or several pass,
+[`TASKS_RING_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L81)
+lists both the surviving offsets and all live candidates.
+
+**Why this value.** During boot, `rest_init` creates
 [`kernel_init`](https://elixir.bootlin.com/linux/v6.12/source/init/main.c#L712) before
-[`kthreadd`](https://elixir.bootlin.com/linux/v6.12/source/init/main.c#L725). So kthreadd's
-`tasks.prev` is PID 1's node, which is `init_task.tasks.next`: kthreadd is two hops along. The
-decoys are live heads of other objects that fall inside a window a text-only table can leave at the
-16 KiB cap, and `children` itself when the pair was refused. kthreadd's node at those offsets does
-not point back at the same node ([decoys](../leg-a-anchors.md#decoys)). A lone live head is
-accepted even when kthreadd's back-link is missing (a torn ring), with only its back-link
-witnesses.
+[`kthreadd`](https://elixir.bootlin.com/linux/v6.12/source/init/main.c#L725). The ring therefore
+starts with `init_task`, PID 1 and kthreadd, in that order. Both `init_task.tasks.next` and
+`tasks.prev` in kthreadd point to the node of PID 1.
+
+With a text-only table, the window can extend to the 16 KiB limit and include live lists in
+other objects. The head of `children` can also remain in the set if the solver refused the pair.
+At these offsets, we do not expect kthreadd's `prev` pointer to refer to the same node (see
+[decoys](../leg-a-anchors.md#decoys)).
+
+If a torn ring lacks this link and only one live head remains, the solver accepts the head on
+the evidence of the links back to `init_task`.
 
 **Illustration.** ![The task ring: init_task, PID 1, kthreadd and the last task linked through the tasks list_head, with next and prev pointing at embedded nodes](../../assets/diagrams/task-ring.svg)
 
-**Worked example** (from the unit tests' synthetic kernel,
-[`synthetic_anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/synthetic_anchors.py)). On x86_64
-`init_task+0x40` holds `0xffff888010010040` (PID 1's node) and `0xffff888010030040` (the last
-task's node). Both link back, so the evidence is *"init_task+0x40 list_head: next->prev ==
-&init_task+0x40, prev->next == &init_task+0x40"*. kthreadd's word at +0x48 holds
-`0xffff888010010040`, so it is on the ring: `tasks` is +0x40, `EXACT`, 3 witnesses. A second live
-head planted at +0x1f0 is rejected and named in the evidence.
+**Worked example** (synthetic x86_64 kernel,
+[`synthetic_anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/synthetic_anchors.py)).
+At `init_task+0x40`, the two words contain `0xffff888010010040` and `0xffff888010030040`. These
+addresses identify the nodes of PID 1 and the last task. Both link back to the head. The
+evidence reads *"init_task+0x40 list_head: next->prev == &init_task+0x40, prev->next ==
+&init_task+0x40"*.
 
-**Pinned by.** [`test_hop_fixes_children_sibling_tasks_and_the_parent_triple`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L351)
-(3 witnesses), [`test_a_second_live_list_off_kthreadds_ring_is_rejected`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L439),
-[`test_two_live_lists_with_kthreadd_on_neither_refuse_tasks`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L453),
-[`test_two_live_lists_both_on_kthreadds_ring_refuse_tasks`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L464) and
-[`test_kthreadd_on_ring_is_true_when_its_prev_equals_init_tasks_next`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L423).
+At `+0x48` in kthreadd, the word contains `0xffff888010010040`. This confirms the link to PID 1
+and gives a third witness for the `EXACT` offset `+0x40`. If the test adds a second live head at
+`+0x1f0`, the solver rejects this candidate and lists its offset in the evidence.
+
+**Pinned by.** The test
+[`test_hop_fixes_children_sibling_tasks_and_the_parent_triple`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L351)
+checks the three witnesses. With two live lists,
+[`test_a_second_live_list_off_kthreadds_ring_is_rejected`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L439),
+[`test_two_live_lists_with_kthreadd_on_neither_refuse_tasks`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L453)
+and
+[`test_two_live_lists_both_on_kthreadds_ring_refuse_tasks`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L464)
+cover one, zero and two matches for kthreadd. The test
+[`test_kthreadd_on_ring_is_true_when_its_prev_equals_init_tasks_next`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L423)
+checks the pointer comparison.
 
 ### What `tasks` carries
 
-**What is read.** No memory.
+**What is read.** This step needs no additional memory reads.
 
-**The check.** `tasks` is one of [`LOAD_BEARING_TASK_MEMBERS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vmcoreinfo.py#L48)
-(`comm`, `pid`, `tasks`); without it the stage declines with *"load-bearing layout not pinned:
-…"* ([`layout_leg.py#L329`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_leg.py#L329)). The population
-leg walks the ring from this offset ([ring walk](../leg-a-population.md#ring-walk)). `tasks` is
-the first `list_head` in [`TASK_STRUCT_DECLARATION_ORDER`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/order.py#L34).
-As an `EXACT` pin it joins the [order witness](../../reference/glossary.md#order-witness), and leg B's claim, if
-any, is [merged](../leg-b-code-offsets.md#merge-with-leg-a).
+**The check.** The three members in
+[`LOAD_BEARING_TASK_MEMBERS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/vmcoreinfo.py#L48)
+are `comm`, `pid` and `tasks`. If the final layout lacks `tasks`, the stage reports
+*"load-bearing layout not pinned: …"*
+([`layout_leg.py#L329`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_leg.py#L329)).
 
-**Why this value.** Volatility 3's `linux.pslist.PsList` walks `init_task.tasks`; a profile
-without the offset cannot list a process.
+The population stage uses the anchor offset to walk the ring (see
+[ring walk](../leg-a-population.md#ring-walk)). The first `list_head` in
+[`TASK_STRUCT_DECLARATION_ORDER`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/order.py#L34)
+is `tasks`, so its `EXACT` offset contributes to the
+[order witness](../../reference/glossary.md#order-witness). If leg B supplies an offset, the two
+claims are [merged](../leg-b-code-offsets.md#merge-with-leg-a).
 
-**Pinned by.** [`test_missing_load_bearing_members_decline_but_keep_the_claims`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_layout_leg.py#L772)
-(no `tasks` claim: the stage declines and names `task_struct.tasks`) and
-[`test_two_words_reaching_a_self_list_in_kthreadd_refuse_children_and_sibling`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L709)
-(with `children` refused, its live head is rejected off kthreadd's ring and `tasks` still pins).
+**Why this value.** Volatility 3's `linux.pslist.PsList` needs the offset to walk
+`init_task.tasks` and list the processes.
+
+**Pinned by.** In
+[`test_missing_load_bearing_members_decline_but_keep_the_claims`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/test_pipeline_layout_leg.py#L772),
+the stage declines to emit a profile and identifies the missing member `task_struct.tasks`. In
+[`test_two_words_reaching_a_self_list_in_kthreadd_refuse_children_and_sibling`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L709),
+the solver cannot locate `children` but excludes its live head by checking the position of
+kthreadd. It still locates `tasks`.
 
 ## Why the answer is unique
 
-`init_task` has two live list heads of its own after boot: `children` and `tasks`. `children`
-is pinned first and excluded, which leaves `tasks`. When the window holds more live lists than
-`init_task` itself, the ring test separates them by measured membership: only `init_task.tasks`
-has PID 1 at the first hop and kthreadd's node linking back to it at the second. Zero survivors
-or two are refusals, never a pick.
+After boot, we expect two live heads in `init_task`, namely `children` and `tasks`. If the
+solver identifies `children` first, only `tasks` remains.
+
+With several candidates, the position of kthreadd on the ring distinguishes them. The first node
+after `init_task` belongs to PID 1. The second belongs to kthreadd and links back to the first.
+Exactly one candidate must satisfy this check.
 
 ### When it declines
 
-- No kthreadd task: *"task_struct.{children,sibling,tasks,ptraced,ptrace_entry}: kthreadd_task
-  unreadable or not in kallsyms"*.
-- No live list besides `children`: *"task_struct.tasks: expected 1 live list_head besides
-  children in init_task, found 0 (none)"*. This is the Tier A case on x86_64 and aarch64.
-- Several live lists, and kthreadd two hops along none or more than one of them:
-  *"task_struct.tasks: expected 1 live list_head besides children in init_task with kthreadd
-  two hops along it, found … (…) among … live (…)"*.
+- *"task_struct.{children,sibling,tasks,ptraced,ptrace_entry}: kthreadd_task unreadable or not
+  in kallsyms"* The solver cannot obtain a valid address for kthreadd's task. This also covers a
+  derived address outside the kernel's virtual address space.
+- *"task_struct.tasks: expected 1 live list_head besides children in init_task, found 0 (none)"*
+  No live head remains. This occurs with Tier A alone on x86_64 and aarch64.
+- *"task_struct.tasks: expected 1 live list_head besides children in init_task with kthreadd two
+  hops along it, found … (…) among … live (…)"* Several live heads remain, but the check for
+  kthreadd gives zero or multiple matches.
 
-Without `tasks` the layout stage declines the profile with *"load-bearing layout not pinned: …"*.
-See [regimes](../../how-it-works/regimes.md) for when the layout leg runs, and the
-[recovered fields](index.md) for the other members.
+Without `tasks` in the final layout, the stage declines to emit a profile and reports
+*"load-bearing layout not pinned: …"*. See [regimes](../../how-it-works/regimes.md) for the
+conditions under which the layout leg runs. The list of [recovered fields](index.md) covers the
+other members.
 
 ## Source and tests
 

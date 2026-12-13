@@ -1,38 +1,42 @@
 # Kernel regimes
 
-How much a kernel says about itself depends on how it was built. Two build
-choices decide almost everything: whether the kernel carries [BTF](../reference/glossary.md#btf),
-and how much of its symbol table [kallsyms](../reference/glossary.md#kallsyms) keeps. This
-page sorts kernels into four [regimes](../reference/glossary.md#regime) along those two axes.
-Each regime has a leg that takes over what is missing.
+The kernel configuration determines how much type and symbol information a memory image can
+provide. Two choices are particularly relevant. Does the kernel contain
+[BTF](../reference/glossary.md#btf), and which symbols does
+[kallsyms](../reference/glossary.md#kallsyms) retain? We distinguish four
+[regimes](../reference/glossary.md#regime) based on these choices and describe how Pakunoda
+recovers the missing information in each case.
 
 ## The deciding options
 
 | Option | Defined in | What it controls |
 |---|---|---|
-| [`DEBUG_INFO_BTF`](https://elixir.bootlin.com/linux/v6.12/source/lib/Kconfig.debug#L377) | `lib/Kconfig.debug` | Embeds the deduplicated type graph in `.BTF`. Needs `pahole` at build time. |
-| [`KALLSYMS`](https://elixir.bootlin.com/linux/v6.12/source/init/Kconfig#L1810) | `init/Kconfig` | Builds the in-kernel symbol table at all. Default `y`; only an `EXPERT` configuration can turn it off. |
-| [`KALLSYMS_ALL`](https://elixir.bootlin.com/linux/v6.12/source/init/Kconfig#L1831) | `init/Kconfig` | Keeps data symbols as well as text symbols. Default off: "Say N unless you really need all symbols, or kernel live patching." |
+| [`DEBUG_INFO_BTF`](https://elixir.bootlin.com/linux/v6.12/source/lib/Kconfig.debug#L377) | `lib/Kconfig.debug` | Embed the deduplicated type graph in `.BTF`. This requires `pahole` at build time. |
+| [`KALLSYMS`](https://elixir.bootlin.com/linux/v6.12/source/init/Kconfig#L1810) | `init/Kconfig` | Build the kernel's symbol table. The default is `y`. Only an `EXPERT` configuration can disable it. |
+| [`KALLSYMS_ALL`](https://elixir.bootlin.com/linux/v6.12/source/init/Kconfig#L1831) | `init/Kconfig` | Include data symbols in addition to text symbols. This option is disabled by default. The kernel help states "Say N unless you really need all symbols, or kernel live patching." |
 
-[`KALLSYMS_ALL`](../reference/glossary.md#kallsyms-all) works through the build.
-`scripts/link-vmlinux.sh` tests
+During the build, [`KALLSYMS_ALL`](../reference/glossary.md#kallsyms-all) controls which symbols
+enter the table. If
 [`CONFIG_KALLSYMS_ALL`](https://elixir.bootlin.com/linux/v6.12/source/scripts/link-vmlinux.sh#L139)
-and, when it is set, passes `--all-symbols` to `scripts/kallsyms`. Without that flag,
-[`symbol_valid`](https://elixir.bootlin.com/linux/v6.12/source/scripts/kallsyms.c#L204)
-discards every symbol outside the text and init-text sections. From v6.10 it keeps the
-section markers whose names start with [`__start_`](https://elixir.bootlin.com/linux/v6.12/source/scripts/kallsyms.c#L215)
-or `__stop_`; up to v6.9 it drops them as well
-([`symbol_valid`](https://elixir.bootlin.com/linux/v6.9/source/scripts/kallsyms.c#L207) at v6.9).
-So a `KALLSYMS_ALL=n` table names functions but not
-[`init_task`](../reference/glossary.md#init-task), `init_mm` or `linux_banner`.
+is set, `scripts/link-vmlinux.sh` passes `--all-symbols` to `scripts/kallsyms`. Without this
+flag, [`symbol_valid`](https://elixir.bootlin.com/linux/v6.12/source/scripts/kallsyms.c#L204)
+excludes symbols outside the text and init-text sections.
 
-On a kernel from v6.0 on, `KALLSYMS=n` also changes the
-[vmcoreinfo](../reference/glossary.md#vmcoreinfo) note. In `kernel/vmcore_info.c`,
+As of v6.10, the filter makes an exception for section markers beginning with
+[`__start_`](https://elixir.bootlin.com/linux/v6.12/source/scripts/kallsyms.c#L215) or
+`__stop_`. Through v6.9, it also removed these markers (see
+[`symbol_valid`](https://elixir.bootlin.com/linux/v6.9/source/scripts/kallsyms.c#L207)).
+Consequently, a `KALLSYMS_ALL=n` table lists functions but omits
+[`init_task`](../reference/glossary.md#init-task), `init_mm` and `linux_banner`.
+
+Since v6.0, `KALLSYMS=n` also affects the [vmcoreinfo](../reference/glossary.md#vmcoreinfo)
+note. In `kernel/vmcore_info.c`,
 [`CONFIG_KALLSYMS`](https://elixir.bootlin.com/linux/v6.12/source/kernel/vmcore_info.c#L214)
-guards the `SYMBOL()` lines for the kallsyms tables, while the note always publishes
-[`_stext`](https://elixir.bootlin.com/linux/v6.12/source/kernel/vmcore_info.c#L148). Before v6.0 the note has no kallsyms lines at all; v6.0 adds
-them in `kernel/crash_core.c`
-([`kallsyms_names`](https://elixir.bootlin.com/linux/v6.0/source/kernel/crash_core.c#L496)).
+controls whether the note contains `SYMBOL()` entries for the kallsyms tables. The note always
+includes [`_stext`](https://elixir.bootlin.com/linux/v6.12/source/kernel/vmcore_info.c#L148).
+Earlier kernels contained no kallsyms entries in the note. Version 6.0 introduced them in
+`kernel/crash_core.c` (see
+[`kallsyms_names`](https://elixir.bootlin.com/linux/v6.0/source/kernel/crash_core.c#L496)).
 
 ## Deciding the regime
 
@@ -51,120 +55,121 @@ flowchart TD
     ks -->|"none decoded"| r3["Regime 3: KALLSYMS=n"]
 ```
 
-The chart is a reading aid, not a step the run takes. No code computes a regime and no stage
-switches on one. The run branches on whether it found and parsed a vmlinux BTF blob. After
-that, each stage tests for the names it needs. The routing table on
-[How it works](index.md#the-central-idea) lists what each finding leads to.
+The diagram summarises the four cases. Pakunoda never computes an overall regime. It first
+determines whether it can find and parse a vmlinux BTF blob. Each subsequent stage checks for
+the names it needs. The table in [How it works](index.md#the-central-idea) links the findings to
+the corresponding recovery steps.
 
-The kallsyms axis applies inside regime 4 too: a kernel without BTF can still
-have a full, a text-only or no symbol table. The no-BTF legs read whichever
-table is there. Only a [decline](../reference/glossary.md#decline-refusal) classifies the
-table. When the layout leg finds no
-`init_task`,
+Even in regime 4, the kernel can have a full kallsyms table, a text-only table or no usable
+table. The no-BTF steps use whatever symbols the image provides. Pakunoda classifies the table
+only to explain a [decline](../reference/glossary.md#decline-refusal).
+
+If layout recovery cannot find `init_task`,
 [`_kallsyms_regime`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_leg.py#L79)
-reads two counts that the decode recorded: the symbols and their data-type letters. It
-calls the table text-only when those letters make up less than
-[1 %](../reference/thresholds.md#text-only-data-share) of it, and names that regime in the
-decline message. See [kallsyms](kallsyms.md#measuring-the-regime).
+determines what fraction of the decoded symbols have data-type letters. If the proportion is
+below [1 %](../reference/thresholds.md#text-only-data-share), the refusal message describes the
+table as text-only. See [kallsyms](kallsyms.md#measuring-the-regime).
 
 ## Regime 1: BTF and full kallsyms
 
-Nothing essential is missing. Types come from BTF, symbols from kallsyms, and
-the [banner](../reference/glossary.md#banner-linux-banner) from `.rodata`. A kernel can
-reach this regime only from v5.2, where
-[`DEBUG_INFO_BTF`](https://elixir.bootlin.com/linux/v5.2/source/lib/Kconfig.debug#L223)
-first appears, unless its vendor backports the option. In the ground-truth corpus every
-x86-64 kernel from 5.4 on carries BTF, and so does a RHEL 8 kernel at 4.18
-(`btf_section_size` in `docs/_tools/measurements.json`).
+In this case, BTF describes the types, kallsyms supplies the symbols and `.rodata` contains the
+[banner](../reference/glossary.md#banner-linux-banner). The option
+[`DEBUG_INFO_BTF`](https://elixir.bootlin.com/linux/v5.2/source/lib/Kconfig.debug#L223) first
+appeared in v5.2. Earlier kernels can include BTF if the vendor backported the option. In our
+ground-truth corpus, we found BTF in every x86-64 kernel from 5.4 onwards and in a RHEL 8 kernel
+based on 4.18 (see `btf_section_size` in `docs/_tools/measurements.json`).
 
-The few gaps are structural. On
-x86-64, `swapper_pg_dir` is a preprocessor alias of
+Even a full table omits some names. On x86-64, for example, the preprocessor replaces
+`swapper_pg_dir` with
 [`init_top_pgt`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/pgtable_64.h#L29)
-(of [`init_level4_pgt`](https://elixir.bootlin.com/linux/v4.12/source/arch/x86/include/asm/pgtable_64.h#L25)
-before v4.13) and never appears in kallsyms. An alias step supplies it.
+(or
+[`init_level4_pgt`](https://elixir.bootlin.com/linux/v4.12/source/arch/x86/include/asm/pgtable_64.h#L25)
+before v4.13). Since kallsyms contains no separate entry for `swapper_pg_dir`, Pakunoda supplies
+the alias.
 
 ## Regime 2: `KALLSYMS_ALL=n`
 
-The table names text only. The data symbols Volatility needs are absent:
-`init_task`, `init_mm`, `init_files`, `linux_banner` and the page-table root.
+A text-only table omits several data symbols that Volatility requires, including `init_task`,
+`init_mm`, `init_files`, `linux_banner` and the page-table root.
 
-The vmcoreinfo note and the [`__ksymtab`](../reference/glossary.md#ksymtab) export table
-fill the first gaps. Pakunoda then finds `init_task` in memory by its idle-task signature
-and follows its pointers to the other data symbols. It computes the banner's virtual
-address from the banner's physical address and the
-[image delta](../reference/glossary.md#image-delta). See
-[Symbols without kallsyms](../no-kallsyms/index.md) and
-[init_task](init-task.md).
+The vmcoreinfo note and the export table [`__ksymtab`](../reference/glossary.md#ksymtab) supply
+some of these symbols. Next, Pakunoda can locate `init_task` by the signature of the idle task
+and follow its pointers to other kernel objects. The physical address of the banner and the
+[image delta](../reference/glossary.md#image-delta) determine its virtual address. See
+[Symbols without kallsyms](../no-kallsyms/index.md) and [init_task](init-task.md).
 
 ## Regime 3: `KALLSYMS=n`
 
-There is no symbol table to decode, and the vmcoreinfo note carries no
-kallsyms lines. Exported symbols survive, because `EXPORT_SYMBOL` depends on
-[`MODULES`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/Kconfig#L2),
-not on kallsyms. `init_task` is one of them
-([`init_task`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L223)).
+The kernel contains no kallsyms table, and the vmcoreinfo note has no entries for it. Exported
+symbols can still be present because `EXPORT_SYMBOL` depends on
+[`MODULES`](https://elixir.bootlin.com/linux/v6.12/source/kernel/module/Kconfig#L2). One example
+is [`init_task`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L223).
 
-Without kallsyms there is also no kallsyms [slide](../reference/glossary.md#slide). The
-only slide source left is the vmcoreinfo note's `KERNELOFFSET`; without an accepted note
-that states one, Pakunoda publishes no slide. A
-[hardware anchor](../reference/glossary.md#hardware-anchor) (the x86-64 IDT or the AArch64
-exception vectors) is not a slide source. The x86-64 IDT gives only an upper bound on the
-slide, and Pakunoda uses its text base only to bound where `init_task` can sit. The AArch64
-vectors locate text only physically.
+Without kallsyms, the only source of the [slide](../reference/glossary.md#slide) in this regime
+is `KERNELOFFSET` in the vmcoreinfo note. If no accepted note supplies this field, Pakunoda
+publishes no slide.
 
-The same synthesis as in regime 2 then recovers the data symbols. See
+A [hardware anchor](../reference/glossary.md#hardware-anchor) can help locate kernel text. The
+x86-64 IDT gives only an upper bound on the slide. Pakunoda uses its text base to restrict the
+search for `init_task`. On AArch64, the exception vectors locate text in physical memory only.
+Neither source measures the slide.
+
+Pakunoda then recovers the missing data symbols as in regime 2. See
 [KASLR](kaslr.md#measuring-the-slide) and [vmcoreinfo](vmcoreinfo.md).
 
 ## Regime 4: no BTF
 
-The kernel predates BTF, was built without `DEBUG_INFO_BTF`, or the capture
-lost the blob. Types must come from somewhere else. The legs run in one of two
-orders, depending on whether the run found any BTF blob, and stop at the first that
-completes.
+The kernel may predate BTF, the build may omit `DEBUG_INFO_BTF` or the capture may have lost the
+blob. Pakunoda must then recover the types from other sources. The order depends on whether the
+scanner found any BTF candidates. In both cases, Pakunoda stops trying alternatives as soon as
+one method succeeds.
 
-![Two rows of steps: with no BTF blob found, the kallsyms scan, hardware anchor, note and table carves, then vmcoreinfo types, layout types, donor and WS8; with blobs found but none parsed, Mode C under --research, then WS8, then the same preparation and the vmcoreinfo-types, layout-types and donor legs; in both rows a run that no step completes ends with an error](../assets/diagrams/regimes-no-btf-orders.svg)
+![Without a BTF blob, Pakunoda scans kallsyms, checks the hardware anchor and note, carves the tables and tries vmcoreinfo types, layout recovery, a donor and WS8. If the scanner finds blobs but none parses, Mode C and WS8 precede the same preparation and the first three recovery steps. Mode C and WS8 require --research. Both sequences end in an error if no step succeeds.](../assets/diagrams/regimes-no-btf-orders.svg)
 
-**First order: no BTF blob found.** After the kallsyms scan, the hardware anchor, the
-vmcoreinfo note and the table carves
-([`_run_no_btf_legs`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/no_btf.py#L37)),
-the legs run in this order:
+**If the scanner finds no BTF blob**, Pakunoda scans kallsyms, checks the hardware anchor and
+the vmcoreinfo note and carves the kernel tables
+([`_run_no_btf_legs`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/no_btf.py#L37)).
+It then tries the following methods in order.
 
-1. **vmcoreinfo types.** The note's `OFFSET()` and `SIZE()` lines give exact
-   member offsets for this build, when they cover what Volatility reads.
-2. **Layout recovery.** The image's own static instances and
-   [task ring](../reference/glossary.md#task-ring) pin the member offsets. The leg needs `init_task` named, by kallsyms or by the
-   `__ksymtab` carve. It declines when an in-memory kernel config (IKCONFIG)
-   states struct randomisation ([RANDSTRUCT](../reference/glossary.md#randstruct)), for example
+1. **vmcoreinfo types.** If the note describes the members that Volatility reads, its `OFFSET()`
+   and `SIZE()` entries supply the exact offsets and sizes for this build.
+2. **Layout recovery.** Pakunoda uses static instances and the
+   [task ring](../reference/glossary.md#task-ring) to identify member offsets. The merged table
+   must already contain `init_task`, e.g. from kallsyms or the `__ksymtab` carve. If the kernel
+   configuration in memory (IKCONFIG) indicates structure randomisation
+   ([RANDSTRUCT](../reference/glossary.md#randstruct)), e.g.
    [`RANDSTRUCT_FULL`](https://elixir.bootlin.com/linux/v6.12/source/security/Kconfig.hardening#L340),
-   because the layout then differs per build
+   this method declines because the layout can differ for each build
    ([`_randstruct_enabled`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_leg.py#L52)).
 
-    The gate sees only a config that the
-    [architecture escalation tier](architecture.md#the-escalation-tier) already read. The gate
-    takes a config that does not mention randomisation as no evidence either way. When the leg
-    runs, its [order witness](../reference/glossary.md#order-witness) checks the pinned
-    `task_struct` members. When they break
-    declaration order, it withholds the claims that assume that order
+    This check can use only a configuration that the
+    [architecture escalation tier](architecture.md#the-escalation-tier) has already read. If the
+    configuration omits randomisation, its status remains unknown. During recovery, the
+    [order witness](../reference/glossary.md#order-witness) compares the identified
+    `task_struct` members with their declaration order. If the offsets violate this order,
+    Pakunoda withholds every claim that depends on it
     ([`order.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/order.py#L1)).
 
-3. **Donor.** The leg borrows a profile from a related build, a
-   [donor](../reference/glossary.md#donor), and keeps it only when a read of this image
-   confirms it.
-4. **Structural recovery** (`ws8_structural_recovery`), the last resort. It runs only with
-   `--research`
+3. **Donor.** Pakunoda can obtain the layouts from a [donor](../reference/glossary.md#donor),
+   i.e. a profile for a related build. By default, it accepts the profile only after checking it
+   against the dump.
+4. **Structural recovery.** As a last step, `ws8_structural_recovery` attempts to reconstruct
+   the types. It runs only with `--research`
    ([`_try_ws8_recovery`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/ws8_leg.py#L48)).
 
-**Second order: BTF blobs found, none parsed.**
+**If the scanner finds BTF blobs but none parses**,
 [`_types_without_parsed_btf`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline.py#L651)
-runs three steps:
+uses a different sequence.
 
-1. **Mode C**, structural analysis from the research tier. It runs only with `--research`.
-   When it finds types, the run goes back down the BTF path with that table.
-2. **Structural recovery** (`ws8_structural_recovery`), with its own kallsyms scan, because
-   this branch sits before the kallsyms stage. It also runs only with `--research`.
-3. **The no-BTF legs** of the first order, which skip structural recovery because the run
-   already tried it ([`_no_btf_donor_or_ws8`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/no_btf.py#L208)).
-   If none completes, the run ends with the error *"All BTF candidates failed to parse and
+1. **Mode C.** With `--research`, Pakunoda first attempts structural analysis. If Mode C
+   supplies a type table, the pipeline continues along the BTF path with this table.
+2. **Structural recovery.** Since this branch precedes the kallsyms stage,
+   `ws8_structural_recovery` performs its own kallsyms scan. This method also requires
+   `--research`.
+3. **The no-BTF steps.** Pakunoda follows the first sequence but skips the second attempt at
+   structural recovery
+   ([`_no_btf_donor_or_ws8`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/no_btf.py#L208)).
+   If no method succeeds, the run ends with the error *"All BTF candidates failed to parse and
    recovery failed"*.
 
 See [Layouts without BTF](../no-btf/index.md), the
@@ -177,7 +182,7 @@ See [Layouts without BTF](../no-btf/index.md), the
 | 1. BTF + full kallsyms | BTF | kallsyms, aliases | kallsyms [de-shift](../reference/glossary.md#de-shift), else vmcoreinfo `KERNELOFFSET` |
 | 2. `KALLSYMS_ALL=n` | BTF | text-only kallsyms, then vmcoreinfo `SYMBOL()`, `__ksymtab`, `init_task` synthesis, pointer-following | kallsyms de-shift (from `_stext`), else vmcoreinfo `KERNELOFFSET` |
 | 3. `KALLSYMS=n` | BTF | vmcoreinfo `SYMBOL()`, `__ksymtab`, `init_task` synthesis, pointer-following | vmcoreinfo `KERNELOFFSET` only |
-| 4. No BTF | vmcoreinfo `OFFSET()`/`SIZE()`, layout recovery, donor, structural recovery (only with `--research`) | whatever kallsyms state the kernel has, plus vmcoreinfo `SYMBOL()`, the carves and the symbols the type leg derives | as in the matching kallsyms regime; with none, the donor leg can measure one from two self-referencing statics, `init_files` and `init_mm` ([`_adopt_derivation_slide`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/profile_selector.py#L1183)) |
+| 4. No BTF | vmcoreinfo `OFFSET()` and `SIZE()`, layout recovery, a donor or structural recovery (only with `--research`) | Available kallsyms entries, vmcoreinfo `SYMBOL()` values, carved tables and symbols derived during type recovery | The same sources as for the corresponding kallsyms regime. If no slide is available, the donor step can measure one using two self-referencing static objects, `init_files` and `init_mm` ([`_adopt_derivation_slide`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/profile_selector.py#L1183)). |
 
-In every regime Pakunoda carves the banner from `.rodata`. It checks every recovered fact
-against the image, or declines it.
+In all four regimes, Pakunoda locates the banner in `.rodata`. By default, each recovery method
+verifies its result against the image or declines.

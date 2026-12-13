@@ -13,59 +13,70 @@ tests:
 
 # `mm_struct.mmlist`
 
-The `list_head` that strings together every address space that may hold swapped-out pages, with
-`init_mm.mmlist` as the list's head. Pakunoda pins it as the second of the two list heads in
-`init_mm` that are self-pointing or verifiably live.
+The list headed by `init_mm.mmlist` links the address spaces that can contain swapped-out pages.
+Each address space contributes a `list_head`. Pakunoda searches `init_mm` for two list heads
+that either point to themselves or have a verified link back from another node. It assigns the
+second offset to `mmlist`.
 
 ## At a glance
 
 | | |
 |---|---|
 | Kernel object | [`mmlist`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L878) in [`struct mm_struct`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L790) |
-| Used when | no BTF; leg A anchors on `init_mm` |
-| Architectures | x86_64, aarch64 and x86_32; one `list_head` of two pointers, 16 bytes on x86_64 and aarch64, 8 on x86_32 |
-| Kernel versions | every kernel the leg runs on; the rule has no `since` or `until` |
+| Used when | Without BTF, leg A uses `init_mm` as the anchor. |
+| Architectures | A `list_head` contains two pointers. It occupies 16 bytes on x86_64 and aarch64 and 8 bytes on x86_32. |
+| Kernel versions | All releases supported by the layout leg. The rule specifies neither `since` nor `until`. |
 | Tier | ORDINAL |
-| Emitted to the ISF | run metadata only |
+| Emitted to the ISF | No. The claim appears in the run metadata only. |
 | Pakunoda function | `recovery.layout.anchors.recover_static_anchors` (rule kind `self_list`) |
 
-*Run metadata only* means the claim is recorded with the layout leg's results, but the emitter
-writes no `mm_struct` member into the ISF (see [what reaches the ISF](../index.md#what-reaches-the-isf)).
+Pakunoda records the claim with the layout results. The emitter does not write any `mm_struct`
+members to the ISF (see [what reaches the ISF](../index.md#what-reaches-the-isf)).
 
 ## What it is in the kernel
 
-The static initialiser of [`init_mm`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L32) sets
-[`mmlist`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L41) to `LIST_HEAD_INIT(init_mm.mmlist)`, an empty list
-that points at itself; the same holds at [`mmlist`](https://elixir.bootlin.com/linux/v3.10/source/mm/init-mm.c#L23) in v3.10.
-Directly before it in declaration order sits [`mmap_lock`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L876)
-(`mmap_sem` before 5.8), an `rw_semaphore` whose
-[`MMAP_LOCK_INITIALIZER`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L38) also leaves its wait list pointing at
-itself. So the generic initialiser leaves two self-pointing list heads in `init_mm`, the
-semaphore's first. From 5.3 x86 adds a third through its mm context (see [Details](#details)).
-Once the system swaps, the reclaim path adds each affected address space with
-[`mmlist`](https://elixir.bootlin.com/linux/v6.12/source/mm/rmap.c#L1910), and `init_mm.mmlist` becomes a live list whose
-nodes sit in slab. The [`init_mm` symbol page](../../no-kallsyms/symbols/init_mm.md) covers the
-instance; its `mmlist` self-link is also what tells `init_mm` from `tboot_mm` there.
+The static initialiser of
+[`init_mm`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L32) sets
+[`mmlist`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L41) to
+`LIST_HEAD_INIT(init_mm.mmlist)`. Both pointers refer to the head itself, so the list is empty.
+The initialiser of [`mmlist`](https://elixir.bootlin.com/linux/v3.10/source/mm/init-mm.c#L23)
+already used this expression in v3.10.
+
+Immediately before `mmlist`, the kernel declares
+[`mmap_lock`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L876)
+(`mmap_sem` before v5.8). This `rw_semaphore` has a wait list that
+[`MMAP_LOCK_INITIALIZER`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L38) also
+initialises as an empty list. Thus, the generic initialiser supplies two list heads that point
+to themselves. The semaphore's wait list comes first. On x86, the memory context can add a third
+head from v5.3 onwards (see [Details](#details)).
+
+When the system starts to swap, the reclaim code links each affected address space into the list
+through [`mmlist`](https://elixir.bootlin.com/linux/v6.12/source/mm/rmap.c#L1910). The head in
+`init_mm` then points to nodes in slab memory. The
+[`init_mm` symbol page](../../no-kallsyms/symbols/init_mm.md) explains how a self-reference in
+`mmlist` helps distinguish `init_mm` from `tboot_mm`.
 
 ## How Pakunoda finds it
 
-The rule is `AnchorRule("mm_struct", "mmlist", "init_mm", "self_list", expect=2, ordinal=MM_LIST_PAIR)`,
-with `MM_LIST_PAIR = (None, "mmlist")`: kind `self_list`, expect 2, the first hit named nothing
-and the second `mmlist` ([anchor rules](../reference/anchor-rules.md)). The
-[leg A page](../leg-a-anchors.md#hit-counts-and-tiers) explains ordinal sets.
+The rule
+`AnchorRule("mm_struct", "mmlist", "init_mm", "self_list", expect=2, ordinal=MM_LIST_PAIR)`
+requires two matches. With `MM_LIST_PAIR = (None, "mmlist")`, the solver leaves the first match
+unnamed and assigns the second to `mmlist` (see [anchor rules](../reference/anchor-rules.md)).
+The [leg A page](../leg-a-anchors.md#hit-counts-and-tiers) explains how the solver uses
+declaration order.
 
-1. `_scan_window` reads `init_mm` from its base to the next symbol in the run's symbol table,
-   capped at `WINDOW_CAP` (16 KiB), and masks every pointer-sized word with `arch.mask_pointer`.
-2. `_list_hits` walks every word offset. A list head whose `next` and `prev` both equal its own
-   address is a hit with two witnesses.
-3. Otherwise `_live_list_hit` takes a list head whose two words are kernel addresses outside the
-   image (slab) and checks back-links: `next->prev` and `prev->next` must point back at it. Each
-   verified link is one witness; a head with no verified link is no hit. On x86_64 and aarch64,
-   following the pointers needs the page-table reader (Tier B), and the image-only reader sees
-   only self-pointing heads. On x86_32 the image-only reader also reads a node inside the image
-   window.
-4. `_resolve_counted` sorts the hits by offset. Exactly two hits are required; the second becomes
-   an `ORDINAL` claim for `mmlist`, two pointers wide, and the first claims nothing.
+1. From `init_mm`, `_scan_window` reads up to the next symbol in the table or `WINDOW_CAP` (16
+   KiB). It applies `arch.mask_pointer` to non-NULL pointer values.
+2. At each word offset, `_list_hits` checks whether `next` and `prev` both contain the address
+   of the list head. If they do, the head counts as one match with two witnesses.
+3. Otherwise, `_live_list_hit` checks whether both pointers refer to kernel addresses outside
+   the image. It then reads `next->prev` and `prev->next`. At least one must point back to the
+   head. Each verified link counts as one witness. On x86_64 and aarch64, the solver needs the
+   page-table reader (Tier B) to follow these pointers. The image reader alone sees only heads
+   that point to themselves. On x86_32, it can also read a node inside its image window.
+4. The function `_resolve_counted` sorts the matches by offset and requires exactly two. It
+   makes no claim for the first. The second gives an `ORDINAL` claim for `mmlist` with a width
+   of two pointers.
 
 ```mermaid
 ---
@@ -83,190 +94,236 @@ flowchart TD
     D -->|no| X[refused]
 ```
 
-[Leg B](../leg-b-code-offsets.md) can also claim `mm_struct.mmlist`: the accessor model names 2
-x86_64 functions and 1 aarch64 function that touch it
-([accessor members](../reference/accessor-members.md)). Leg B needs two independent functions, so
-on aarch64 it can only refuse. The [merge](../index.md#the-merge-rule) joins agreeing claims
-(source `anchor+code`, tier stays `ORDINAL`) and drops both when the offsets differ.
+For `mm_struct.mmlist`, the accessor model lists two x86_64 functions and one aarch64 function
+(see [accessor members](../reference/accessor-members.md)). Since
+[Leg B](../leg-b-code-offsets.md) requires two independent functions, it can supply a claim only
+on x86_64. The [merge](../index.md#the-merge-rule) combines agreeing claims as `anchor+code` and
+retains tier `ORDINAL`. If the offsets differ, it drops both claims.
 
 ## Details
 
-The four steps below follow the chart. The mechanism the rule shares is on the leg A page:
-[how far the window reads](../leg-a-anchors.md#anchor-window),
+The leg A page covers [how far the window reads](../leg-a-anchors.md#anchor-window),
 [`self_list` rules](../leg-a-anchors.md#kind-self-list),
-[counting hits](../leg-a-anchors.md#counting) and [ordinal sets](../leg-a-anchors.md#ordinal-sets).
-This section covers what is specific to `mmlist`.
+[counting hits](../leg-a-anchors.md#counting) and
+[ordinal sets](../leg-a-anchors.md#ordinal-sets). The following steps show how the solver
+identifies `mmlist` and when an additional list head can affect the result.
 
 ### Reading `init_mm` and its self-pointing heads
 
-**What is read.** The [instance window](../../reference/glossary.md#instance-window) of `init_mm`,
-at most [`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap) (16 KiB)
-([`_scan_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L258)),
-read at every word offset as a [`list_head`](../../reference/glossary.md#list-head) of two words.
-The member is [`mmlist`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L878),
-declared directly after [`mmap_lock`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L876);
-in 3.10 the same pair reads [`mmap_sem`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/mm_types.h#L346)
-and [`mmlist`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/mm_types.h#L348) (the
-semaphore was renamed in 5.8). The initialiser writes
-[`mmlist`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L41) `= LIST_HEAD_INIT(init_mm.mmlist)`,
-and the semaphore's [`wait_list`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/rwsem.h#L107)
-gets the same treatment through `MMAP_LOCK_INITIALIZER`; 3.10 writes both too
-([`mmap_sem`](https://elixir.bootlin.com/linux/v3.10/source/mm/init-mm.c#L21),
+**What is read.** The function
+[`_scan_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L258)
+reads the [instance window](../../reference/glossary.md#instance-window) of `init_mm` up to
+[`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap) (16 KiB). At each word offset,
+the solver examines two consecutive words as a possible
+[`list_head`](../../reference/glossary.md#list-head).
+
+In v6.12,
+[`mmlist`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L878)
+immediately follows
+[`mmap_lock`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L876). In
+v3.10, the corresponding pair was
+[`mmap_sem`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/mm_types.h#L346)
+followed by
+[`mmlist`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/mm_types.h#L348). The
+kernel renamed the semaphore in v5.8.
+
+The initialiser sets [`mmlist`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L41)
+to `LIST_HEAD_INIT(init_mm.mmlist)`. Through `MMAP_LOCK_INITIALIZER`, the semaphore's
+[`wait_list`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/rwsem.h#L107) also
+points to itself. In v3.10, the kernel already initialised both heads (see
+[`mmap_sem`](https://elixir.bootlin.com/linux/v3.10/source/mm/init-mm.c#L21) and
 [`mmlist`](https://elixir.bootlin.com/linux/v3.10/source/mm/init-mm.c#L23)).
 
-**The check.** [`is_self_list`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L129)
-holds when both words equal the head's own address, `init_mm + offset`. Each such head is a hit
-with two witnesses, a [detached list head](../../reference/glossary.md#detached-list-head)
-([`_list_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L380)).
-The second word of a self-pointing head holds the head's address, not its own, so one head never
-counts twice.
+**The check.** The function
+[`is_self_list`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L129)
+requires both words to equal `init_mm + offset`, the address of the head. For each such
+[detached list head](../../reference/glossary.md#detached-list-head),
+[`_list_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L380)
+records one match with two witnesses. The second word contains the address of the first word. It
+therefore fails the same check at its own offset.
 
-**Why this value.** No threshold: [`LIST_HEAD_INIT`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/list.h#L23)
-points both words at the head, so self-pointing is the exact state the source leaves behind.
+**Why this value.** The macro
+[`LIST_HEAD_INIT`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/list.h#L23)
+points both links to the head. The solver checks this initial state directly and needs no
+threshold.
 
 **Illustration.** ![init_mm's list-head candidates: the mmap_lock wait list, mmlist self-pointing or live into a slab mm_struct, and x86's context.lock wait list as a source-read third head](../../assets/diagrams/anchor-mmlist-heads.svg)
 
-**Worked example** (from the unit tests' synthetic kernel,
-[`synthetic_anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/synthetic_anchors.py)).
-On x86_64 the wait list is slot 15, +0x78, and `mmlist` slot 19, +0x98. Both read their own
-address twice: two hits.
+**Worked example.** In the synthetic x86_64 kernel
+([`synthetic_anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/synthetic_anchors.py)),
+the wait list starts at word 15 (`+0x78`) and `mmlist` at word 19 (`+0x98`). Both pointers in
+each head refer to that head. The solver counts two matches.
 
-**Pinned by.** [`test_ordinal_pairs_follow_declaration_order`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L178)
-(`mmlist` at `19 * 8`).
+**Pinned by.** The test
+[`test_ordinal_pairs_follow_declaration_order`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L178)
+expects `mmlist` at `19 * 8`.
 
 ### Live heads and their back-links
 
-**What is read.** A head whose words both point outside the image, and the words at the two nodes
-they point to.
+**What is read.** If the two words point outside the image, the solver reads the links in the
+nodes to which they refer.
 
-**The check.** [`_live_list_hit`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L394)
-takes a head only when `next` and `prev` are both non-zero kernel addresses outside the span
-the run's symbol table names ([`off_image_kernel_va`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L166)).
+**The check.** The function
+[`_live_list_hit`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L394)
+requires `next` and `prev` to be non-zero kernel addresses outside the range covered by the
+symbol table
+([`off_image_kernel_va`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L166)).
 [`_back_links`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L407)
-then reads `next->prev` and `prev->next`; each that points back at the head is one witness. A
-head with no verified link is no hit. The pointees are slab. On x86_64 and aarch64 only
-[Tier B](../../reference/glossary.md#tier-a-and-tier-b-reads) can read them, so through Tier A a
-live `mmlist` is no hit. On x86_32 the Tier A window lies in lowmem
-([`kernel_image_va_range`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_32.py#L290)),
-so Tier A also reads a pointee inside it.
+reads `next->prev` and `prev->next`. Each link back to the head supplies one witness. Without a
+verified link, the head does not count.
 
-**Why this value.** No threshold. Once the system swaps, the reclaim path links each affected
-address space into the list ([`mmlist`](https://elixir.bootlin.com/linux/v6.12/source/mm/rmap.c#L1910)),
-so `init_mm.mmlist` points into slab `mm_struct`s, which link back. A back-link is the
-[live list head](../../reference/glossary.md#live-list-head) test; a pair of slab pointers that
-do not point back is no hit.
+The nodes reside in slab memory. On x86_64 and aarch64, only
+[Tier B](../../reference/glossary.md#tier-a-and-tier-b-reads) can read them. Thus, Tier A alone
+misses a live `mmlist`. On x86_32, the Tier A window overlaps lowmem
+([`kernel_image_va_range`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/arch/x86_32.py#L290)).
+The reader can follow a pointer if its target lies within that window.
 
-**Worked example** (from the same synthetic kernel, `live_mmlist=True`). The head at +0x98 points
-at a slab node at `slab + 0x90000` twice, and that node's two words point back at
-`init_mm+0x98`: a hit with two witnesses, evidence naming `next->prev` and `prev->next`.
+**Why this value.** When the system swaps pages out, the reclaim code adds each affected address
+space to the list ([`mmlist`](https://elixir.bootlin.com/linux/v6.12/source/mm/rmap.c#L1910)).
+Consequently, `init_mm.mmlist` points into `mm_struct` objects in slab memory. A link back from
+at least one node identifies a [live list head](../../reference/glossary.md#live-list-head). Two
+pointers into slab memory alone are insufficient. No threshold applies.
 
-**Pinned by.** [`test_live_mmlist_is_pinned_with_both_back_links`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L603)
-and [`test_a_list_head_with_no_back_link_is_not_live`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L748)
-(shown on `tasks`).
+**Worked example.** With `live_mmlist=True` in the same synthetic kernel, both words at the head
+starting at `+0x98` point to the node at `slab + 0x90000`. Both words in this node point back to
+`init_mm+0x98`. The solver counts one match with two witnesses and lists `next->prev` and
+`prev->next` in the evidence.
+
+**Pinned by.** The test
+[`test_live_mmlist_is_pinned_with_both_back_links`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L603)
+verifies both links. For a head without a link back, see
+[`test_a_list_head_with_no_back_link_is_not_live`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L748)
+(`tasks`).
 
 ### Two hits, the second is `mmlist`
 
-**What is read.** No memory: the hits of the two previous steps, sorted by offset.
+**What is read.** The solver sorts the matches from the previous two steps by offset. It reads
+no further bytes.
 
-**The check.** The rule is
+**The check.** The rule
 [`AnchorRule("mm_struct", "mmlist", "init_mm", "self_list", expect=2, ordinal=MM_LIST_PAIR)`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L204)
-with [`MM_LIST_PAIR`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L146)
-`= (None, "mmlist")`. [`_resolve_counted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L422)
-needs exactly 2 hits; the first names nothing, the second is an `ORDINAL` claim for `mmlist`, two
-pointers wide ([`_claim_width`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L468)),
-with the hit's witnesses. Any other count gives *"mm_struct.mmlist: expected 2 self_list hit(s) in
-init_mm, found N (…)"* with the candidate offsets.
+uses
+[`MM_LIST_PAIR`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L146)
+with the value `(None, "mmlist")`. The function
+[`_resolve_counted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L422)
+requires exactly two matches. It leaves the first unnamed and assigns the second to `mmlist`.
+This `ORDINAL` claim spans two pointers
+([`_claim_width`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L468))
+and retains the witnesses of the second match.
 
-**Why this value.** `expect` 2 and the assignment come from the generic initialiser: the
-semaphore's wait list and `mmlist` are its two self-pointing heads, in that
-declaration order, an [ordinal set](../../reference/glossary.md#ordinal-set). The decoy that breaks the count is
-x86's mm context, from 5.3. [`INIT_MM_CONTEXT`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/mmu.h#L72)
-initialises [`lock`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/mmu.h#L75)
-with `__MUTEX_INITIALIZER`, whose [`wait_list`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mutex.h#L82)
-also points at itself, and [`context`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L933)
-sits after `brk` in `mm_struct`.
+For any other count, the solver lists the candidate offsets and reports *"mm_struct.mmlist:
+expected 2 self_list hit(s) in init_mm, found N (…)"*.
 
-The lock initialiser arrived in
-[`lock`](https://elixir.bootlin.com/linux/v5.3/source/arch/x86/include/asm/mmu.h#L62) at v5.3; at
-v5.2 [`INIT_MM_CONTEXT`](https://elixir.bootlin.com/linux/v5.2/source/arch/x86/include/asm/mmu.h#L59)
-sets only `ctx_id`, so the wait list stays zero. When the window reaches `context`, that is a
-third hit, the count is 3 and the rule refuses rather than picking. This is a reading of the
-kernel source and the rule as written; no tracked test or tracked image run checks it on x86. The other
-decoys are on the leg A [decoys](../leg-a-anchors.md#decoys) list.
+**Why this value.** The generic initialiser creates two empty lists. The semaphore's wait list
+precedes `mmlist` in declaration order. Together, they form an
+[ordinal set](../../reference/glossary.md#ordinal-set).
 
-**Worked example** (illustrative). Hits at +0x78 and +0x98: `mmlist` is `ORDINAL` at +0x98, 16
-bytes. Add a self-pointing head at +0x3a8 and the refusal reads *"… found 3 (+0x78, +0x98,
-+0x3a8)"*.
+On x86, the memory context can supply another match. The macro
+[`INIT_MM_CONTEXT`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/mmu.h#L72)
+initialises
+[`lock`](https://elixir.bootlin.com/linux/v6.12/source/arch/x86/include/asm/mmu.h#L75) with
+`__MUTEX_INITIALIZER`, whose
+[`wait_list`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mutex.h#L82) also
+points to itself. The kernel declares
+[`context`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L933) after
+`brk` in `mm_struct`.
 
-**Pinned by.** [`test_ordinal_conventions_are_declaration_order`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_rules.py#L48)
-(`(None, "mmlist")`), [`test_ordinal_pairs_follow_declaration_order`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L178)
-and, for the count refusal, [`test_wrong_hit_count_refuses_the_whole_set_naming_candidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L241)
-(shown on `cred`).
+In v5.2,
+[`INIT_MM_CONTEXT`](https://elixir.bootlin.com/linux/v5.2/source/arch/x86/include/asm/mmu.h#L59)
+sets only `ctx_id`, so the wait list remains zero. The initialiser for
+[`lock`](https://elixir.bootlin.com/linux/v5.3/source/arch/x86/include/asm/mmu.h#L62) appeared
+in v5.3. If the window includes this additional head, the count can reach three. In this case,
+the solver refuses the assignment.
+
+We infer this behaviour from the kernel source and the rule. No test in the repository or
+recorded run on an x86 image verifies it. For other possible matches, see the list of
+[decoys](../leg-a-anchors.md#decoys) on the leg A page.
+
+**Worked example** (illustrative). With matches at `+0x78` and `+0x98`, the solver assigns
+`mmlist` an offset of `+0x98`, a width of 16 bytes and tier `ORDINAL`. A further head that
+points to itself at `+0x3a8` changes the result to *"… found 3 (+0x78, +0x98, +0x3a8)"*.
+
+**Pinned by.** The test
+[`test_ordinal_conventions_are_declaration_order`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_rules.py#L48)
+checks `(None, "mmlist")` and
+[`test_ordinal_pairs_follow_declaration_order`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L178)
+checks the assignment by declaration order. For an incorrect count, see
+[`test_wrong_hit_count_refuses_the_whole_set_naming_candidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L241)
+(`cred`).
 
 ### Order witness and merge with leg B
 
-**What is read.** No memory: this run's anchor claims and leg B's claim for `mmlist`.
+**What is read.** The solver uses the anchor claims and any claim from leg B for `mmlist`. No
+further read is necessary.
 
-**The check.** `mmlist` is `ORDINAL`, so the `task_struct`
-[order witness](../../reference/glossary.md#order-witness) governs it too. When the `EXACT`
-`task_struct` pins contradict declaration order,
+**The check.** Since the claim for `mmlist` has tier `ORDINAL`, the `task_struct`
+[order witness](../../reference/glossary.md#order-witness) applies to it. If the `EXACT` offsets
+for the listed `task_struct` members contradict their declaration order,
 [`_order_witness`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L221)
-withholds every `ORDINAL` claim, this one included, with *"mm_struct.{mmlist}: withheld --
-declaration order contradicted"* ([`ORDINAL_WITHHELD_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L86)).
-It also skips population and leg B ([`leg.py#L387-L389`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L387-L389)).
-Otherwise [leg B](../leg-b-code-offsets.md#code-vote) can claim `mmlist` from its 2 x86_64
-accessor functions (1 on aarch64, a lone vote that is refused;
-[accessor members](../reference/accessor-members.md)), and the
-[merge](../leg-b-code-offsets.md#merge-with-leg-a) joins agreeing offsets as `anchor+code`, tier
-`ORDINAL`, or drops both on *"mm_struct.mmlist: offset disagreement, …; both dropped"*
+withholds every `ORDINAL` claim. For this member, it reports *"mm_struct.{mmlist}: withheld --
+declaration order contradicted"*
+([`ORDINAL_WITHHELD_REFUSAL`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L86)).
+The solver also skips the population stage and leg B
+([`leg.py#L387-L389`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L387-L389)).
+
+If the order check passes, [leg B](../leg-b-code-offsets.md#code-vote) can use two x86_64
+functions to identify `mmlist`. On aarch64, a single vote is insufficient (see
+[accessor members](../reference/accessor-members.md)). When both legs agree, the
+[merge](../leg-b-code-offsets.md#merge-with-leg-a) records `anchor+code` and retains tier
+`ORDINAL`. If their offsets differ, it reports *"mm_struct.mmlist: offset disagreement, …; both
+dropped"*
 ([`merge.py#L141`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L141)).
 
-**Why this value.** An ordinal assignment rests on declaration order, so a build that shows the
-order is broken (`CONFIG_RANDSTRUCT`) loses it, and a code claim never promotes it.
+**Why this value.** An ordinal assignment depends on the declaration order. If a build violates
+this order, e.g. through `CONFIG_RANDSTRUCT`, the solver withholds the claim. Agreement with a
+code offset never raises its tier.
 
 **Illustration.** ![Declaration order against the pinned offsets: in-order pins pass, an inversion names the first offending pair](../../assets/diagrams/layout-order-witness.svg)
 
-**Worked example** (illustrative). Leg B's two x86_64 functions both read +0x98 and leg A pinned
-+0x98: one claim, source `anchor+code`, still `ORDINAL`.
+**Worked example** (illustrative). Leg A places `mmlist` at `+0x98`. If both x86_64 functions in
+leg B also read `+0x98`, the result is one `ORDINAL` claim with source `anchor+code`.
 
-**Pinned by.** [`test_withheld_rules_are_named_per_struct_in_claim_order`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L490)
-(shown on `task_struct` and `nsproxy`),
-[`test_a_violation_refuses_population_and_withholds_ordinal_claims`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L440),
-[`test_an_order_violation_skips_the_code_stage`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L692),
+**Pinned by.** For `task_struct` and `nsproxy`,
+[`test_withheld_rules_are_named_per_struct_in_claim_order`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L490)
+checks which members the solver withholds. The tests
+[`test_a_violation_refuses_population_and_withholds_ordinal_claims`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L440)
+and
+[`test_an_order_violation_skips_the_code_stage`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L692)
+cover the effect of an order violation. The test
 [`test_a_code_claim_never_promotes_an_ordinal_claim`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L132)
-(shown on `fs`) and
+checks the tier for `fs`, and
 [`test_disagreeing_with_an_anchor_drops_both_and_names_both_offsets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L153)
-(shown on `comm`).
+covers conflicting offsets for `comm`.
 
 ## Why the answer is unique
 
-In the generic initialiser two list heads in `init_mm` are self-pointing or live: the
-semaphore's wait list and `mmlist`, in that declaration order. The rule demands exactly that pair and assigns by ascending offset, so
-`mmlist` is always the later one. A window with one list head, or a third (a live list the
-back-link check accepts, or a self-pointer from some other member), refuses the set rather than
-picking. The `ORDINAL` tier says the claim rests on declaration order as well as on the match.
+The generic initialiser places the semaphore's wait list before `mmlist`. The solver accepts a
+head if it points to itself or if at least one node links back to it. Exactly two heads must
+qualify. The later offset then identifies `mmlist`. Since this assignment depends on the
+declaration order, the claim has tier `ORDINAL`. A single match or an additional qualifying head
+causes a refusal.
 
-Read from the kernel source, x86's `context.lock` mutex is such a third head (upstream from 5.3)
-when the window reaches `context`. That case is unverified (see [Details](#details)). In such a
-window the count does not guard a live `mmlist` that the reader cannot follow. The context lock's
-head then becomes the second hit, and the rule pins it as `mmlist` (see
+The x86 kernel source indicates that the `context.lock` mutex can supply a third list head from
+v5.3 onwards. This case remains unverified (see [Details](#details)). If the reader cannot
+follow a live `mmlist` but the window reaches the mutex, two matches can still remain. The
+solver then assigns the offset of the mutex's wait list to `mmlist` in error (see
 [When it declines](#when-it-declines)).
 
 ### When it declines
 
-- *"init_mm: not in kallsyms"*: `init_mm` has no address, named or derived.
-- *"mm_struct.mmlist: expected 2 self_list hit(s) in init_mm, found N (…)"*: the window does not
-  hold exactly two qualifying list heads. The candidate offsets are listed. A live `mmlist` whose
-  nodes the reader cannot follow is no hit, so the refusal reports one hit. That happens on x86_64
-  and aarch64 without Tier B. On x86 the mm context adds a third head (upstream from 5.3), and a
-  window that reaches it still has two hits. The rule claims the context head as `mmlist` at a
-  wrong offset rather than refusing; no test covers this case.
-- *"mm_struct.{mmlist}: withheld -- declaration order contradicted"*: the `task_struct` order
-  witness fired and every `ORDINAL` claim is withheld.
-- *"mm_struct.mmlist: offset disagreement, …; both dropped"*: the merge found leg B placing the
-  member elsewhere.
+- *"init_mm: not in kallsyms"* The solver has no address for `init_mm` and cannot derive one. It
+  skips all rules for this instance.
+- *"mm_struct.mmlist: expected 2 self_list hit(s) in init_mm, found N (…)"* The diagnostic lists
+  the offsets of the qualifying heads. On x86_64 and aarch64 without Tier B, the reader misses a
+  live `mmlist` and normally finds only the semaphore's wait list. On x86 from v5.3, the
+  additional head in the memory context can bring the count back to two. The rule would then
+  accept an incorrect offset. No test in the repository covers this case.
+- *"mm_struct.{mmlist}: withheld -- declaration order contradicted"* The `task_struct` order
+  check failed, so the solver withheld every `ORDINAL` claim.
+- *"mm_struct.mmlist: offset disagreement, …; both dropped"* The two legs reported different
+  offsets.
 
-Every refusal is recorded under `layout_types.refusals`. See
+The run records each refusal under `layout_types.refusals`. See
 [regimes](../../how-it-works/regimes.md) and the [field index](index.md).
 
 ## Source and tests

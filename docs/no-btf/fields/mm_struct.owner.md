@@ -13,58 +13,67 @@ tests:
 
 # `mm_struct.owner`
 
-The task regarded as the canonical user of an address space, kept for the memory cgroup. Pakunoda
-pins its offset from the one word of `init_mm` that equals the address of `init_task`.
+For memory cgroup accounting, `owner` identifies the task that the kernel regards as the
+canonical user of an address space. On kernels before v3.16, Pakunoda searches `init_mm` for the
+one word that points to `init_task`.
 
 ## At a glance
 
 | | |
 |---|---|
 | Kernel object | [`owner`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L952) in [`struct mm_struct`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L790), under [`CONFIG_MEMCG`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L941) |
-| Used when | no BTF; leg A anchors on `init_mm`, and kallsyms names `init_task` |
-| Architectures | x86_64, aarch64 and x86_32; one pointer, 8 bytes on x86_64 and aarch64, 4 on x86_32 |
-| Kernel versions | before 3.16 (rule `until=(3, 16)`, exclusive): `start_kernel` set the word to `&init_task` only up to v3.15; the member exists only in a kernel built with `CONFIG_MM_OWNER` (v3.15 and older) or `CONFIG_MEMCG` (v3.16 on) |
+| Used when | Without BTF, leg A needs a known release before v3.16 and the addresses of `init_mm` and `init_task` in the symbol table. |
+| Architectures | x86_64, aarch64 and x86_32. The pointer occupies 8 bytes on x86_64 and aarch64 and 4 bytes on x86_32. |
+| Kernel versions | Before v3.16 (`until=(3, 16)`, exclusive). Only these kernels set `owner` to `&init_task` at boot. The member requires `CONFIG_MM_OWNER` through v3.15 and `CONFIG_MEMCG` from v3.16 onwards. |
 | Tier | EXACT |
-| Emitted to the ISF | run metadata only |
+| Emitted to the ISF | No. The claim appears in the run metadata only. |
 | Pakunoda function | `recovery.layout.anchors.recover_static_anchors` (rule kind `symbol`) |
 
-*Run metadata only* means the claim is recorded with the layout leg's results, but the emitter
-writes no `mm_struct` member into the ISF (see [what reaches the ISF](../index.md#what-reaches-the-isf)).
+Pakunoda records the claim with the layout results. The emitter does not write any `mm_struct`
+members to the ISF (see [what reaches the ISF](../index.md#what-reaches-the-isf)).
 
 ## What it is in the kernel
 
-[`owner`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L952) is compiled in only with
-[`CONFIG_MEMCG`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L941); in v3.10 the guard was
-[`CONFIG_MM_OWNER`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/mm_types.h#L391). A forked address space gets
-its owner from [`mm_init_owner`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L1241), and
-[`mm_update_next_owner`](https://elixir.bootlin.com/linux/v6.12/source/kernel/exit.c#L477) hands it on when the owner exits.
+In v6.12, the kernel includes
+[`owner`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L952) only if
+[`CONFIG_MEMCG`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L941) is
+set. In v3.10, the corresponding option was
+[`CONFIG_MM_OWNER`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/mm_types.h#L391).
+When a fork creates an address space,
+[`mm_init_owner`](https://elixir.bootlin.com/linux/v6.12/source/kernel/fork.c#L1241) assigns its
+owner. On exit,
+[`mm_update_next_owner`](https://elixir.bootlin.com/linux/v6.12/source/kernel/exit.c#L477)
+transfers ownership to another task if one is available.
 
-The static initialiser of [`init_mm`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L32) does not set `owner`.
-Up to v3.15, `start_kernel` wrote it at boot with
-[`mm_init_owner`](https://elixir.bootlin.com/linux/v3.10/source/init/main.c#L502)`(&init_mm, &init_task)`;
-v3.16 dropped that call (commit
-[`dc6f6c97f1d3`](https://github.com/torvalds/linux/commit/dc6f6c97f1d3d58fef81f0f9db0c7d068b2cf392),
-"memcg: kill start_kernel()->mm_init_owner(&init_mm)"), so on later kernels nothing writes `&init_task` there,
-and the rule stops at v3.16. The
-[`init_mm` symbol page](../../no-kallsyms/symbols/init_mm.md) covers the instance and the
-[`init_task` symbol page](../../no-kallsyms/symbols/init_task.md) the task.
+The static initialiser of
+[`init_mm`](https://elixir.bootlin.com/linux/v6.12/source/mm/init-mm.c#L32) leaves `owner`
+unset. Through v3.15, `start_kernel` called
+[`mm_init_owner`](https://elixir.bootlin.com/linux/v3.10/source/init/main.c#L502)`(&init_mm, &init_task)`
+at boot. In v3.16, commit
+[`dc6f6c97f1d3`](https://github.com/torvalds/linux/commit/dc6f6c97f1d3d58fef81f0f9db0c7d068b2cf392)
+("memcg: kill start_kernel()->mm_init_owner(&init_mm)") removed this call. Since then, the
+kernel no longer writes `&init_task` to this member. The anchor rule therefore stops at v3.16.
 
-![init_task's words matched against named symbol addresses, each match pinning one member; init_mm is read the same way](../../assets/diagrams/init-task-words.svg)
+For the two objects, see the [`init_mm` symbol page](../../no-kallsyms/symbols/init_mm.md) and
+the [`init_task` symbol page](../../no-kallsyms/symbols/init_task.md).
+
+![The solver compares the words of init_task with symbol addresses to locate individual members. It reads init_mm in the same way.](../../assets/diagrams/init-task-words.svg)
 
 ## How Pakunoda finds it
 
-The rule is `AnchorRule("mm_struct", "owner", "init_mm", "symbol", ("init_task",),
-until=(3, 16))`: kind `symbol`, expect 1, no inner words, version window "before 3.16"
-([anchor rules](../reference/anchor-rules.md)). The [leg A page](../leg-a-anchors.md) explains the
-solver in full.
+The rule `AnchorRule("mm_struct", "owner", "init_mm", "symbol", ("init_task",), until=(3, 16))`
+applies to releases before v3.16. This `symbol` rule requires one match and uses the matching
+word itself (`inner_words = 0`). See [anchor rules](../reference/anchor-rules.md) and the
+[leg A page](../leg-a-anchors.md) for the complete procedure.
 
-1. `rules_for` applies the rule only to a release before 3.16; an unknown release refuses it
-   as *kernel version unknown*.
-2. `_scan_window` reads `init_mm` from its base to the next symbol in the run's symbol table,
-   capped at `WINDOW_CAP` (16 KiB), and masks every pointer-sized word with `arch.mask_pointer`.
-3. `rule_targets` resolves `init_task` to its kallsyms address. No port declares an alias for it.
-4. `_symbol_hits` collects every word equal to that address.
-5. Exactly one hit becomes an `EXACT` claim of pointer width, with the evidence
+1. The function `rules_for` selects the rule only for releases before v3.16. If the release is
+   unknown, the solver reports *kernel version unknown*.
+2. From `init_mm`, `_scan_window` reads up to the next symbol in the table or `WINDOW_CAP` (16
+   KiB). It applies `arch.mask_pointer` to non-NULL pointer values.
+3. The function `rule_targets` supplies `init_task`. No port defines an alias for it.
+4. The function `_symbol_hits` collects the words that match the address of `init_task` in the
+   symbol table.
+5. A single match gives an `EXACT` claim with the width of one pointer and the evidence
    `init_mm+0x… == &init_task`.
 
 ```mermaid
@@ -84,70 +93,96 @@ flowchart TD
     D -->|0 or 2+| X
 ```
 
-`test_anchors.py` checks that a 3.15 release pins `owner` and a 3.16 release produces neither a
-claim nor a refusal for it, even though the synthetic `init_mm` still holds `&init_task`.
+In `test_anchors.py`, the synthetic `init_mm` contains `&init_task` for both releases. The
+anchor identifies `owner` on v3.15. On v3.16, it produces neither a claim nor a refusal.
 
-[Leg B](../leg-b-code-offsets.md) can also claim `mm_struct.owner`: the accessor model names 2
-x86_64 and 2 aarch64 functions that touch it, `mm_init` and `mm_update_next_owner` among them
-([accessor members](../reference/accessor-members.md)). The [merge](../index.md#the-merge-rule)
-joins agreeing claims (source `anchor+code`, tier stays `EXACT`) and drops both when the offsets
-differ. Where the anchor refuses for want of a hit, a two-function `CODE` claim can still stand
-alone.
+The model for [Leg B](../leg-b-code-offsets.md) lists two x86_64 and two aarch64 functions that
+access `mm_struct.owner`. These include `mm_init` and `mm_update_next_owner` (see
+[accessor members](../reference/accessor-members.md)). The [merge](../index.md#the-merge-rule)
+combines agreeing claims as `anchor+code` and retains tier `EXACT`. If the offsets differ, it
+drops both claims. When the anchor finds no match, two agreeing functions can still supply a
+`CODE` claim.
 
 ## Details
 
-The steps below follow the chart. The mechanism every `symbol` rule shares is on the leg A
-page: [where `init_mm`'s address comes from](../leg-a-anchors.md#instance-addresses),
-[`symbol` rules](../leg-a-anchors.md#kind-symbol), [counting hits](../leg-a-anchors.md#counting)
-and the [decoys](../leg-a-anchors.md#decoys). This section covers what is specific to `owner`.
+The leg A page explains
+[where `init_mm`'s address comes from](../leg-a-anchors.md#instance-addresses), how
+[`symbol` rules](../leg-a-anchors.md#kind-symbol) work and how the solver distinguishes matches
+from other words (see [counting hits](../leg-a-anchors.md#counting) and
+[decoys](../leg-a-anchors.md#decoys)). Here we examine why the anchor for `owner` applies only
+to earlier kernels and when leg B can supply the offset.
 
 ### The version window
 
-**What is read.** The run's kernel version, parsed to a `(major, minor)` release
-([`_release_of`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L251)).
+**What is read.** The function
+[`_release_of`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L251)
+parses the kernel version and returns the release as a `(major, minor)` pair.
 
-**The check.** The rule carries `until=(3, 16)`, exclusive. [`applies_to`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L90)
-keeps it for 3.15 and older; from 3.16 the rule is not evaluated and leaves no refusal. With no
-release it is refused as *"mm_struct.owner: kernel version unknown"*
-([`anchors.py#L213-L218`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L213-L218)). The shared rules are on the leg A page under
-[`since` and `until`](../leg-a-anchors.md#version-bounds).
+**The check.** The rule specifies the exclusive upper bound `until=(3, 16)`. The function
+[`applies_to`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L90)
+accepts releases through v3.15. From v3.16 onwards, the solver skips this rule without recording
+a refusal.
 
-**Why this value.** The bound follows the only writer of the word. Up to v3.15 `start_kernel`
-called [`mm_init_owner`](https://elixir.bootlin.com/linux/v3.10/source/init/main.c#L502)`(&init_mm, &init_task)`;
-commit [`dc6f6c97f1d3`](https://github.com/torvalds/linux/commit/dc6f6c97f1d3d58fef81f0f9db0c7d068b2cf392)
-removed the call in v3.16, and the static initialiser never sets `owner`. On a newer kernel the
-member exists only with [`CONFIG_MEMCG`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L941),
-and nothing writes `&init_task` there, so the rule would refuse on zero hits. The code comment at
-[`rules.py#L202`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L202) names the commit.
+If the release is unknown, the solver reports *"mm_struct.owner: kernel version unknown"*
+([`anchors.py#L213-L218`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L213-L218)).
+For the general procedure, see [`since` and `until`](../leg-a-anchors.md#version-bounds) on the
+leg A page.
 
-**Pinned by.** [`test_mm_owner_rule_stops_at_3_16`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_rules.py#L72),
-[`test_mm_owner_is_pinned_only_before_3_16`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L210) (3.15 pins, 3.16 yields neither claim nor
-refusal, on x86_64, big-endian, x86_32 and aarch64) and
+**Why this value.** The limit follows the only assignment of `&init_task` to `owner`. Through
+v3.15, `start_kernel` called
+[`mm_init_owner`](https://elixir.bootlin.com/linux/v3.10/source/init/main.c#L502)`(&init_mm, &init_task)`.
+Commit
+[`dc6f6c97f1d3`](https://github.com/torvalds/linux/commit/dc6f6c97f1d3d58fef81f0f9db0c7d068b2cf392)
+removed the call in v3.16. The static initialiser never sets `owner`.
+
+On later releases, the member requires
+[`CONFIG_MEMCG`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L941).
+Even when present, it no longer receives `&init_task`, so the rule would normally find no match.
+The comment at
+[`rules.py#L202`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L202)
+identifies the commit.
+
+**Pinned by.** The test
+[`test_mm_owner_rule_stops_at_3_16`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_rules.py#L72)
+checks the release limit. In
+[`test_mm_owner_is_pinned_only_before_3_16`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L210),
+v3.15 gives a claim and v3.16 gives neither a claim nor a refusal. The test covers x86_64,
+big-endian reads, x86_32 and aarch64. For an unknown release, see
 [`test_mm_owner_is_withheld_without_a_kernel_version`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L225).
 
 ### Reading `init_mm` and naming `init_task`
 
-**What is read.** The [instance window](../../reference/glossary.md#instance-window) of
-`init_mm`: its pointer-aligned words from the base to the next symbol in the run's symbol table, at most
-[`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap) (16 KiB), each masked by
-`canonical_pointer` ([`_scan_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L258)). The member is
-[`owner`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L952), a
-`struct task_struct __rcu *` under [`CONFIG_MEMCG`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L941);
-in v3.10 it is [`owner`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/mm_types.h#L402)
-under [`CONFIG_MM_OWNER`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/mm_types.h#L391).
+**What is read.** Starting at `init_mm`,
+[`_scan_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L258)
+reads the aligned, pointer-sized words in the
+[instance window](../../reference/glossary.md#instance-window). The next symbol or
+[`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap) (16 KiB) limits the window. The
+function stops at an unreadable word and applies `canonical_pointer` to each value it obtains.
 
-**The check.** The rule is
-[`AnchorRule("mm_struct", "owner", "init_mm", "symbol", ("init_task",), until=(3, 16))`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L203):
-`expect` 1, `inner_words` 0. No port declares an alias for `init_task`
-([`rule_targets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L235)). The leg cannot run at all without `init_task`
-([`layout_leg.py#L212`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_leg.py#L212)), so in practice the
-target is always named; the unnamed refusal *"mm_struct.owner: target(s) init_task not in
-kallsyms"* still exists for a run that passes `init_mm` but not `init_task`.
+The kernel declares
+[`owner`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L952) as a
+`struct task_struct __rcu *` under
+[`CONFIG_MEMCG`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/mm_types.h#L941).
+In v3.10, the declaration of
+[`owner`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/mm_types.h#L402) required
+[`CONFIG_MM_OWNER`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/mm_types.h#L391).
 
-**Why this value.** No threshold is tuned here: the target is the task `start_kernel` wrote.
+**The check.** The rule
+[`AnchorRule("mm_struct", "owner", "init_mm", "symbol", ("init_task",), until=(3, 16))`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L203)
+specifies `expect = 1` and `inner_words = 0`. No port defines an alias for `init_task`
+([`rule_targets`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L235)).
+Since the layout leg requires `init_task` to run
+([`layout_leg.py#L212`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/layout_leg.py#L212)),
+it normally has the target address. A direct call to the anchor solver with `init_mm` but
+without `init_task` can still produce *"mm_struct.owner: target(s) init_task not in kallsyms"*.
 
-**Illustration.** The figure shows `init_mm` on a modern kernel. On 3.15 and older, one further
-row would hold `&init_task` and pin `owner`, read exactly like the `user_ns` row.
+**Why this value.** The target is the task that `start_kernel` assigned to `owner`. No threshold
+applies.
+
+**Illustration.** The `user_ns` row shows how the solver compares a pointer on a recent kernel.
+On v3.15 and earlier with `CONFIG_MM_OWNER`, the solver uses the same comparison to find
+`owner`, looking for a word that points to `init_task`. These releases predate the `user_ns`
+member.
 
 ![init_mm's words, one per row: pgd equals init_top_pgt, two self-pointing list heads, the four image labels and init_user_ns](../../assets/diagrams/anchor-init-mm-words.svg)
 
@@ -155,74 +190,95 @@ row would hold `&init_task` and pin `owner`, read exactly like the `user_ns` row
 
 ### One word equals `&init_task`
 
-**What is read.** Every word of the window, compared with the address of `init_task`.
+**What is read.** The solver compares each word in the window with the address of `init_task`.
 
-**The check.** [`_symbol_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L341) keeps each word equal to the address, and
-[`_resolve_counted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L422) needs exactly one: an `EXACT` claim, one pointer wide, with the
-evidence `init_mm+0x… == &init_task`. Zero or several hits give *"mm_struct.owner: expected 1
-symbol hit(s) in init_mm, found N (…)"* with the candidate offsets.
+**The check.** The function
+[`_symbol_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L341)
+collects the matching words. If exactly one word matches,
+[`_resolve_counted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L422)
+assigns its offset to `owner`. This `EXACT` claim spans one pointer. The evidence reads
+`init_mm+0x… == &init_task`.
 
-**Why this value.** `expect` is 1 because `mm_init_owner` wrote `&init_task` into one member. No
-other `init_mm` member points at a task. A kernel built without `CONFIG_MM_OWNER` has no such
-member, gives zero hits, and refuses; that refusal is the correct outcome, not a miss.
+With zero or several matches, the solver lists the candidate offsets and reports
+*"mm_struct.owner: expected 1 symbol hit(s) in init_mm, found N (…)"*.
 
-**Worked example.** In the synthetic kernel of the unit tests
-([`synthetic_anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/synthetic_anchors.py)), on x86_64,
-`owner` is word 60 of `init_mm`. At release 3.15 the word at +0x1e0 is the only one equal to
-`&init_task`, so the claim is `mm_struct.owner` at +0x1e0, 8 bytes, `EXACT`, with the evidence
-`init_mm+0x1e0 == &init_task`. At 3.16 the same word is there, and nothing is claimed.
+**Why this value.** The function `mm_init_owner` wrote `&init_task` to a single member. No other
+member of `init_mm` points to a task, so `expect` is 1. Without `CONFIG_MM_OWNER`, the structure
+lacks this field. In that case, zero matches and a refusal are the expected result.
+
+**Worked example.** In the synthetic x86_64 kernel
+([`synthetic_anchors.py`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/synthetic_anchors.py)),
+`owner` occupies word 60 of `init_mm`. For v3.15, only the word at `+0x1e0` contains
+`&init_task`. The solver assigns `mm_struct.owner` an offset of `+0x1e0`, a width of 8 bytes and
+tier `EXACT`. The evidence reads `init_mm+0x1e0 == &init_task`.
+
+With the release set to v3.16, the same word is present but the anchor makes no claim.
 
 **Pinned by.** [`test_mm_owner_is_pinned_only_before_3_16`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L210).
 
 ### Merge with leg B
 
-**What is read.** No memory: this claim and leg B's code-offset claim for the same member.
+**What is read.** The solver compares the anchor claim with any claim that leg B made for the
+same member. It reads no further bytes.
 
-**The check.** [Leg B](../leg-b-code-offsets.md#merge-with-leg-a) can claim `owner`: the
-[accessor model](../../reference/glossary.md#accessor-model) names 2 aarch64 and 2 x86_64 functions that touch it
-([accessor members](../reference/accessor-members.md)). Where the anchor refuses for want of a hit, two agreeing functions still give a `CODE` claim on their own. Agreeing claims join as
-`anchor+code`; different offsets drop both with *"mm_struct.owner: offset disagreement, …; both
-dropped"* ([`merge.py#L141`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L141)). The
-[order witness](../../reference/glossary.md#order-witness) checks `task_struct` pins only
+**The check.** For [Leg B](../leg-b-code-offsets.md#merge-with-leg-a), the
+[accessor model](../../reference/glossary.md#accessor-model) lists two aarch64 and two x86_64
+functions that access `owner` (see [accessor members](../reference/accessor-members.md)). Even
+if the anchor finds no match, two functions that agree on the offset can establish a `CODE`
+claim.
+
+If both legs find the same offset, the merge records `anchor+code`. If the offsets differ, it
+reports *"mm_struct.owner: offset disagreement, …; both dropped"*
+([`merge.py#L141`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/merge.py#L141)).
+
+The [order witness](../../reference/glossary.md#order-witness) examines only `EXACT` offsets for
+the `task_struct` members in its declaration list
 ([`order.py#L83`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/order.py#L83)).
-On a contradiction the leg withholds the `ORDINAL` claims and skips population and leg B, but
-keeps every `EXACT` pin, this one included ([`_order_witness`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L221)).
+If they contradict the declaration order, the solver withholds all `ORDINAL` claims and skips
+the population stage and leg B. It keeps every `EXACT` claim, including any claim for `owner`
+([`_order_witness`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/leg.py#L221)).
 
-**Why this value.** Two independent routes to one offset either agree or neither is trusted.
+**Why this value.** When two independent sources supply offsets for the same member, the solver
+accepts the result only if they agree.
 
 **Illustration.** ![Leg A and leg B claims for one member: agreement joins them, disagreement drops both](../../assets/diagrams/accessor-merge-outcomes.svg)
 
-**Pinned by.** [`test_a_code_only_member_is_kept_as_code`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L119),
+**Pinned by.** For `comm`, the tests
+[`test_a_code_only_member_is_kept_as_code`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L119),
 [`test_agreeing_with_an_exact_anchor_joins_sources_and_stays_exact`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L124)
-and [`test_disagreeing_with_an_anchor_drops_both_and_names_both_offsets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L153)
-(all three shown on `comm`). For the witness: [`test_other_structs_are_ignored`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_order.py#L120)
-(shown on `pgd` and `owner`),
+and
+[`test_disagreeing_with_an_anchor_drops_both_and_names_both_offsets`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_merge.py#L153)
+cover a claim from leg B alone, agreeing offsets and conflicting offsets. The test
+[`test_other_structs_are_ignored`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_order.py#L120)
+shows why the witness ignores `pgd` and `owner`. For `task_struct`,
 [`test_a_violation_refuses_population_and_withholds_ordinal_claims`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L440)
-and [`test_an_order_violation_skips_the_code_stage`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L692)
-(both shown on `task_struct` pins).
+and
+[`test_an_order_violation_skips_the_code_stage`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_leg.py#L692)
+check the effect of an order violation.
 
 ## Why the answer is unique
 
-No other member of `init_mm` points at `init_task`, so when the owner word reads `&init_task`
-it is the only match. The rule demands one hit and has no tie-break: a second match refuses it. An
-`owner` word that reads anything else, such as NULL, gives zero hits and a refusal, and so does a
-kernel built without `CONFIG_MM_OWNER`, which has no such member. From v3.16 the rule is not
-applied at all, so a stray `&init_task` word in a newer `init_mm` cannot pin it.
+Only `owner` in `init_mm` can point to `init_task`. If the member is absent because
+`CONFIG_MM_OWNER` is disabled, or if it holds a different value such as NULL, the rule finds no
+match. A second occurrence of `&init_task` also causes a refusal.
+
+From v3.16 onwards, the anchor rule no longer applies. Even if a word in the window contains
+`&init_task`, the solver cannot use it to identify `owner`.
 
 ### When it declines
 
-- *"mm_struct.owner: kernel version unknown"*: the rule is version-bounded, and no kernel release
-  was read.
-- *"init_mm: not in kallsyms"*: `init_mm` has no address, named or derived.
-- *"mm_struct.owner: target(s) init_task not in kallsyms"*: the table does not name
+- *"mm_struct.owner: kernel version unknown"* The solver cannot check the upper release limit.
+- *"init_mm: not in kallsyms"* The solver has no address for `init_mm` and cannot derive one. It
+  skips all rules for this instance.
+- *"mm_struct.owner: target(s) init_task not in kallsyms"* The table has no address for
   `init_task`.
-- *"mm_struct.owner: expected 1 symbol hit(s) in init_mm, found N (…)"*: no word, or more than
-  one, equals `&init_task`. On v3.16 and later the rule is out of its window and yields neither a
-claim nor a refusal.
-- *"mm_struct.owner: offset disagreement, …; both dropped"*: the merge found leg B placing the
-  member elsewhere.
+- *"mm_struct.owner: expected 1 symbol hit(s) in init_mm, found N (…)"* Either no word or
+  several words contain `&init_task`. From v3.16 onwards, the rule gives neither a claim nor a
+  refusal.
+- *"mm_struct.owner: offset disagreement, …; both dropped"* The two legs reported different
+  offsets.
 
-Every refusal is recorded under `layout_types.refusals`. See
+The run records each refusal under `layout_types.refusals`. See
 [regimes](../../how-it-works/regimes.md) and the [field index](index.md).
 
 ## Source and tests

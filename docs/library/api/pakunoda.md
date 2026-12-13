@@ -1,7 +1,8 @@
 # `pakunoda`
 
-`pakunoda` is the top-level package. `import pakunoda` is cheap: the package imports
-every name below except `extract_isf` and `__version__` on first access.
+`import pakunoda` loads the top-level package and makes `extract_isf` and `__version__`
+available immediately. To keep the initial import fast, the package loads each remaining name
+when you first access it.
 
 | Name | Kind |
 |---|---|

@@ -25,6 +25,7 @@ from typing import Literal
 ReasonKind = Literal["kernel", "measured", "code", "heuristic"]
 REASON_KINDS: tuple[ReasonKind, ...] = ("kernel", "measured", "code", "heuristic")
 KERNEL_TAG = "v6.12"
+NO_DERIVATION = "The code gives no derivation."
 PACKAGE_ROOT = Path(importlib.import_module("pakunoda").__file__ or "").resolve().parent
 
 #: The keys ``measurements.json`` is planned to carry.
@@ -238,13 +239,13 @@ _BANNER_ENTRIES = (
         literal=64,
         where="scanners/linux_banner_scanner.py:83",
         unit="count",
-        gates='How many "Linux version " prefixes the banner scan examines.',
+        gates='Maximum number of "Linux version " prefixes the banner scanner examines.',
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: when printk-ring and page-cache copies precede the live banner "
-            "in physical order, the live banner is never examined. Too large: only "
-            "costs one regex match per extra decoy."
+            "A low limit can exclude the live banner if copies in the printk ring and page cache "
+            "precede it in physical memory. Each additional decoy costs only one regular "
+            "expression match."
         ),
     ),
     Threshold(
@@ -255,13 +256,13 @@ _BANNER_ENTRIES = (
         literal=496,
         where="scanners/linux_banner_scanner.py:27",
         unit="bytes",
-        gates="Longest banner tail the banner pattern matches after the version number.",
+        gates="Maximum length of the banner text after the version number.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: a long compiler or build string is cut, so the recorded banner "
-            "no longer equals the kernel's and Volatility will not match it. Too large: "
-            "harmless, the match stops at NUL or newline."
+            "A short limit can truncate a long compiler or build string. Volatility then fails to "
+            "match the recorded banner to the kernel. A larger limit is harmless because the "
+            "match ends at a NUL or newline."
         ),
     ),
     Threshold(
@@ -272,13 +273,12 @@ _BANNER_ENTRIES = (
         literal=512,
         where="scanners/linux_banner_scanner.py:131",
         unit="bytes",
-        gates="Bytes read at a prefix hit before the banner pattern is applied.",
+        gates="Number of bytes read at each prefix match before applying the banner pattern.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: shorter than the prefix plus the 496-byte tail, so long banners "
-            "are cut and their termination is not seen. Too large: costs a bigger read "
-            "per hit."
+            "A read shorter than the prefix plus the 496-byte tail can truncate a long banner and "
+            "omit its terminator. Increasing the limit adds bytes to each read."
         ),
     ),
     Threshold(
@@ -289,12 +289,12 @@ _BANNER_ENTRIES = (
         literal=150,
         where="scanners/linux_banner_scanner.py:167",
         unit="bytes",
-        gates="Match length at which a banner earns the `long_banner` evidence item.",
+        gates="Match length required for the `long_banner` evidence item.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too high: real banners lose the evidence item and rank below decoys. "
-            "Too low: format strings and fragments gain it."
+            "If the threshold is too high, genuine banners lose this evidence and rank below "
+            "decoys. A low threshold gives the same evidence to format strings and fragments."
         ),
     ),
     Threshold(
@@ -305,12 +305,12 @@ _BANNER_ENTRIES = (
         literal=250,
         where="scanners/linux_banner_scanner.py:169",
         unit="bytes",
-        gates="Match length at which a banner earns the `full_banner` evidence item.",
+        gates="Match length required for the `full_banner` evidence item.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too high: real banners lose the evidence item and rank below decoys. "
-            "Too low: shorter copies rank level with the complete banner."
+            "Raising the threshold can cause genuine banners to lose this evidence and rank below "
+            "decoys. Lowering it too far gives shorter copies the same rank as complete banners."
         ),
     ),
     Threshold(
@@ -321,13 +321,16 @@ _BANNER_ENTRIES = (
         literal=0.5,
         where="scanners/linux_banner_scanner.py:100",
         unit="ratio",
-        gates="Starting confidence of a banner hit; each evidence item adds 0.1, capped at 0.99.",
+        gates=(
+            "Initial confidence in a banner match. Each item of evidence adds 0.1, up to a "
+            "maximum of 0.99."
+        ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "The value only orders banners against each other and against other "
-            "scanners' confidences; a different base shifts which consumers treat a "
-            "banner as strong evidence."
+            "The score ranks banners against one another and against results from other scanners. "
+            "Changing the initial value can affect which callers treat the banner as strong "
+            "evidence."
         ),
     ),
     Threshold(
@@ -336,11 +339,11 @@ _BANNER_ENTRIES = (
         module=_BANNER_SCANNER,
         attr="MIN_PAGE_SIZE",
         unit="bytes",
-        gates="Granularity a banner copy's VA-to-PA delta must be a multiple of.",
+        gates="Required alignment of the VA-to-PA delta for a banner copy.",
         reason_kind="code",
         reason=(
-            "The smallest page every supported architecture maps; an image delta is a multiple of "
-            "it."
+            "All supported architectures map pages of at least this size. The image delta must be "
+            "a multiple of the smallest page size."
         ),
     ),
     Threshold(
@@ -350,18 +353,19 @@ _BANNER_ENTRIES = (
         attr="_BANNER_ISOLATION_RADIUS",
         unit="bytes",
         gates=(
-            "How far the selected banner may sit from every BTF and kallsyms anchor before it is "
-            "called isolated."
+            "Maximum distance from the nearest BTF or kallsyms anchor before Pakunoda classifies "
+            "the selected banner as isolated."
         ),
         reason_kind="heuristic",
         reason=(
-            "Not derived in the code. The largest banner-to-kallsyms distance seen is 6.6 MiB on "
-            "x86_64."
+            "The code gives no derivation. The largest observed distance between a banner and "
+            "kallsyms was 6.6 MiB on x86_64."
         ),
         measurement="banner_to_kallsyms",
         breaks_if=(
-            "Too small: a genuine banner far from its BTF (100+ MB apart on ARM64) is "
-            "flagged isolated. Too large: a decoy copy far from the image is never flagged."
+            "On ARM64, a genuine banner can be more than 100 MB from its BTF. A small radius can "
+            "mark that banner as isolated, while a large one can leave a distant decoy "
+            "undetected."
         ),
     ),
     Threshold(
@@ -370,12 +374,12 @@ _BANNER_ENTRIES = (
         module=_CONSTANTS,
         attr="MAX_BANNER_HINTS_PER_VERSION",
         unit="count",
-        gates="Banner locations handed to the kallsyms scanner per kernel version.",
+        gates="Number of banner locations passed to the kallsyms scanner per kernel version.",
         reason_kind="code",
         reason=(
-            "A dump holds several banner copies and the lowest is often the un-relocated "
-            "boot image, so several are tried; each hint multiplies the graduated-radius "
-            "search, so the count is bounded."
+            "The copy at the lowest address often belongs to the unrelocated boot image, so "
+            "Pakunoda tries several copies. It limits their number because each hint requires "
+            "another search with increasing radii."
         ),
     ),
     Threshold(
@@ -385,15 +389,14 @@ _BANNER_ENTRIES = (
         attr="_RELEASE_SPAN",
         unit="bytes",
         gates=(
-            "How far past `init_uts_ns` or `linux_proc_banner` the kernel release must appear for "
-            "a banner copy's delta to agree."
+            "Maximum distance after `init_uts_ns` or `linux_proc_banner` at which the release "
+            "string can confirm a banner copy's delta."
         ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: the release string falls outside the window and a correct "
-            "delta finds no agreement. Too large: an unrelated release string nearby "
-            "can confirm a wrong delta."
+            "A narrow window can miss the release string and leave a correct delta unconfirmed. A "
+            "wider one may include an unrelated release string that confirms an incorrect delta."
         ),
     ),
     Threshold(
@@ -403,12 +406,12 @@ _BANNER_ENTRIES = (
         module="pakunoda.arch.base",
         attr="ORIENTATION_RADIUS",
         unit="bytes",
-        gates="Radius read around each banner hit to decide the image's byte order.",
+        gates="Search radius around each banner match for determining byte order.",
         reason_kind="code",
         reason=(
-            "The banner, the vmlinux BTF and the kallsyms tables sit in `.rodata` within "
-            "a few megabytes of one another, and each byte-order probe costs a sweep "
-            "(about 20 s per gigabyte), so the neighbourhood is read, not the image."
+            "The banner, vmlinux BTF and kallsyms tables lie within a few megabytes of one "
+            "another in `.rodata`. Each byte-order probe requires a scan (about 20 s per "
+            "gigabyte), so Pakunoda reads only the surrounding region."
         ),
         measurement="banner_to_kallsyms",
     ),
@@ -417,9 +420,8 @@ _BANNER_ENTRIES = (
 # -- BTF ----------------------------------------------------------------------
 
 _BTF_RADII_BREAKS = (
-    "Too small: the vmlinux BTF lies outside every radius and the scan falls back "
-    "to a full-dump pass, which is slow. Too large: more eBPF program BTF blobs are "
-    "parsed per banner."
+    "If all radii miss the vmlinux BTF, the scanner has to search the entire dump. Increasing the "
+    "radii makes it parse more eBPF program BTF blobs per banner."
 )
 _BTF_ENTRIES = (
     *(
@@ -433,8 +435,9 @@ _BTF_ENTRIES = (
             gates=f"Radius {step + 1} of the graduated BTF search around each banner.",
             reason_kind="heuristic",
             reason=(
-                "Banner, BTF and kallsyms typically lie within single-digit MB of each other on "
-                "x86_64; the largest banner-to-BTF distance seen is 8.7 MiB on x86_64."
+                "On x86_64, the banner, BTF and kallsyms typically lie a few megabytes apart. The "
+                "largest observed distance between a banner and BTF on this architecture was 8.7 "
+                "MiB."
             ),
             measurement="banner_to_btf" if step == 2 else None,
             breaks_if=_BTF_RADII_BREAKS,
@@ -448,11 +451,12 @@ _BTF_ENTRIES = (
         module="pakunoda.scanners.btf_scanner",
         attr="_BLIND_SCAN_MATCH_CEILING",
         unit="count",
-        gates="Most magic matches the blind full-dump scan holds at once.",
+        gates="Maximum number of magic matches held in memory during a full scan without hints.",
         reason_kind="code",
         reason=(
-            "A memory bound, not a bound on effort: the dump is scanned to the end "
-            "anyway. It sits well clear of the few thousand matches a multi-GB image yields."
+            "This limit controls memory use during the full scan. A multi-gigabyte image "
+            "typically yields only a few thousand matches, so the scanner can normally search the "
+            "entire dump before reaching the limit."
         ),
     ),
     Threshold(
@@ -461,11 +465,11 @@ _BTF_ENTRIES = (
         module="pakunoda.scanners.btf_scanner",
         attr="_WINDOWED_SCAN_CAP",
         unit="count",
-        gates="Match cap for the window-bounded BTF stages (narrowed regions, banner radii).",
+        gates="Match limit for BTF scans within narrowed regions or banner search radii.",
         reason_kind="code",
         reason=(
-            "These regions are bounded by construction, so the cap limits a small window rather "
-            "than cutting off the dump."
+            "Each of these scans already covers a limited area. The cap therefore applies only to "
+            "that window and cannot truncate the full scan."
         ),
     ),
     Threshold(
@@ -476,12 +480,14 @@ _BTF_ENTRIES = (
         literal=0.9,
         where="scanners/btf_scanner.py:637",
         unit="ratio",
-        gates="Share of printable-or-NUL bytes a BTF string section sample needs.",
+        gates=(
+            "Minimum fraction of printable or NUL bytes in a sample from the BTF string section."
+        ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too high: a capture with a few damaged bytes in the string section is "
-            "rejected. Too low: binary data that opens with NUL passes as a string section."
+            "A high threshold can reject a capture with only a few damaged bytes. A low one can "
+            "admit binary data that starts with NUL."
         ),
     ),
     Threshold(
@@ -492,10 +498,13 @@ _BTF_ENTRIES = (
         unit="bytes",
         gates="Smallest BTF blob the scanner accepts.",
         reason_kind="heuristic",
-        reason="The code calls it the smallest plausible kernel BTF, without a derivation.",
+        reason=(
+            "The code describes this as the smallest plausible kernel BTF without deriving the "
+            "value."
+        ),
         breaks_if=(
-            "Too large: small module or program BTF that a caller wants is dropped. "
-            "Too small: random magic matches pass the size check."
+            "A high minimum can exclude small module or program BTF blobs that the caller needs. "
+            "A low minimum allows random magic matches to pass the size check."
         ),
     ),
     Threshold(
@@ -508,8 +517,8 @@ _BTF_ENTRIES = (
         gates="Largest BTF blob the scanner accepts.",
         reason_kind="kernel",
         reason=(
-            "Twice `BTF_MAX_SIZE` in `kernel/bpf/btf.c` (16 MiB), the cap the kernel puts on a "
-            "loaded BTF. The largest vmlinux `.BTF` seen is 6.6 MiB on arm64."
+            "The limit is twice the kernel's `BTF_MAX_SIZE` for loaded BTF (16 MiB in "
+            "`kernel/bpf/btf.c`). The largest observed vmlinux `.BTF` was 6.6 MiB on arm64."
         ),
         kernel_link=_k("BTF_MAX_SIZE", "kernel/bpf/btf.c", 192),
         measurement="btf_section_size",
@@ -523,10 +532,11 @@ _BTF_ENTRIES = (
         unit="bytes",
         gates="Largest `hdr_len` a BTF header may declare.",
         reason_kind="heuristic",
-        reason="The 32-byte header plus generous room for future extensions.",
+        reason="The limit allows for the 32-byte header and leaves room for future extensions.",
         breaks_if=(
-            "Too small: a future header extension is rejected as corrupt. Too large: "
-            "a garbage `hdr_len` is accepted and the sections are read from the wrong place."
+            "A low limit can cause the scanner to reject an extended header as corrupt. If the "
+            "limit is too high, the scanner may accept an invalid `hdr_len` and read the sections "
+            "at incorrect offsets."
         ),
     ),
     Threshold(
@@ -536,16 +546,19 @@ _BTF_ENTRIES = (
         module=_CONSTANTS,
         attr="KERNEL_BTF_MIN_TOTAL_SIZE",
         unit="bytes",
-        gates="Size from which a BTF counts as the vmlinux BTF rather than an eBPF program's.",
+        gates=(
+            "Minimum size at which the scanner treats a blob as vmlinux BTF rather than eBPF "
+            "program BTF."
+        ),
         reason_kind="heuristic",
         reason=(
-            "When the banner-radius search finds only BTFs below this size, the scanner "
-            "falls back to a full-dump scan. No derivation of the value is given."
+            "If the search around the banner finds only smaller blobs, the scanner searches the "
+            "entire dump. The code does not derive this threshold."
         ),
         breaks_if=(
-            "Too large: a small vmlinux BTF counts as a program's and forces the slow "
-            "full-dump fallback. Too small: a large program BTF stops the search before "
-            "the vmlinux BTF is found."
+            "A high threshold can misclassify a small vmlinux BTF and trigger a slow full scan. A "
+            "low threshold can stop the search at a large program BTF before the scanner reaches "
+            "the vmlinux BTF."
         ),
     ),
     Threshold(
@@ -555,10 +568,10 @@ _BTF_ENTRIES = (
         module=_CONFIG,
         attr="PakunodaConfig.min_btf_size_bytes",
         unit="bytes",
-        gates="Configurable default for the smallest BTF blob accepted.",
+        gates="Default minimum BTF size. You can override this setting.",
         reason_kind="heuristic",
-        reason="Mirrors `BTF_MIN_SIZE`.",
-        breaks_if="As for `btf-min-size`.",
+        reason="Matches `BTF_MIN_SIZE`.",
+        breaks_if="The same effects apply as for `btf-min-size`.",
     ),
     Threshold(
         key="config-max-btf-size",
@@ -567,10 +580,10 @@ _BTF_ENTRIES = (
         module=_CONFIG,
         attr="PakunodaConfig.max_btf_size_bytes",
         unit="bytes",
-        gates="Configurable default for the largest BTF blob accepted.",
+        gates="Default maximum BTF size. You can override this setting.",
         reason_kind="kernel",
         reason=(
-            "Mirrors `BTF_MAX_SIZE`: twice the kernel's `BTF_MAX_SIZE` (16 MiB, "
+            "Matches `BTF_MAX_SIZE`, which is twice the kernel limit of the same name (16 MiB in "
             "`kernel/bpf/btf.c`)."
         ),
         kernel_link=_k("BTF_MAX_SIZE", "kernel/bpf/btf.c", 192),
@@ -582,14 +595,15 @@ _BTF_ENTRIES = (
         module="pakunoda.parsers.btf.parser",
         attr="BTFParser._INTEGRITY_MIN_TYPES",
         unit="count",
-        gates="Type count from which the named-type integrity gate applies.",
+        gates="Minimum type count for the named-type integrity check.",
         reason_kind="heuristic",
         reason=(
-            "A handful of types is too small a sample to judge; the value itself is not derived."
+            "A few types provide too little evidence to assess a table. The code gives no "
+            "derivation for the exact count."
         ),
         breaks_if=(
-            "Too large: a desynchronised small table escapes the gate. Too small: a "
-            "genuine tiny table with few names is rejected."
+            "A high minimum can exempt a small table whose entries the parser has misaligned. If "
+            "the minimum is too low, the check can reject a valid small table with few names."
         ),
     ),
     Threshold(
@@ -598,12 +612,12 @@ _BTF_ENTRIES = (
         module="pakunoda.parsers.btf.parser",
         attr="BTFParser._INTEGRITY_MIN_NAMED",
         unit="count",
-        gates="Fewest named types a judged BTF table must hold.",
+        gates="Minimum number of named types required in a BTF table subject to the check.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too high: a valid but sparsely named table is rejected. Too low: a "
-            "misparsed table of garbage types passes."
+            "A high minimum can reject a valid table with few named types. A low minimum may "
+            "admit meaningless types from an incorrect parse."
         ),
     ),
     Threshold(
@@ -612,11 +626,13 @@ _BTF_ENTRIES = (
         module="pakunoda.parsers.btf.parser",
         attr="BTFParser._INTEGRITY_MIN_TYPE_BYTES",
         unit="bytes",
-        gates="Type-section size from which a table is judged even if the walk bailed early.",
+        gates=(
+            "Type-section size at which the integrity check applies even if parsing stopped early."
+        ),
         reason_kind="code",
         reason=(
-            "Without it a multi-megabyte blob that desynchronises at type 5 would "
-            "escape every gate by being too small to judge."
+            "Without this size check, a parser that loses its position at type 5 in a "
+            "multi-megabyte blob could return too few types to trigger any integrity check."
         ),
     ),
     Threshold(
@@ -626,13 +642,13 @@ _BTF_ENTRIES = (
         module="pakunoda.parsers.btf.parser",
         attr="MAX_RESOLVE_DEPTH",
         unit="count",
-        gates="Deepest type-reference chain the BTF parser follows.",
+        gates="Maximum depth of a type-reference chain in the BTF parser.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: a long qualifier or typedef chain is cut and its type is "
-            "emitted unresolved. Too large: a reference cycle in corrupt BTF costs "
-            "more work before it stops."
+            "A low limit truncates long chains of qualifiers or typedefs and leaves the emitted "
+            "type unresolved. A high limit increases the work required to stop a cycle in corrupt "
+            "BTF."
         ),
     ),
     Threshold(
@@ -642,11 +658,12 @@ _BTF_ENTRIES = (
         module="pakunoda.arch.btf_names",
         attr="MINIMUM_ARCH_NAME_MATCHES",
         unit="count",
-        gates="Matching BTF identifiers an architecture needs before it may claim the image.",
+        gates="Minimum number of matching BTF identifiers needed to identify an architecture.",
         reason_kind="code",
         reason=(
-            "Strictly above a whole leaked UAPI block (five `s390_*` KVM members, seven "
-            "`ccw_` helpers) and far below the hundreds a real kernel yields."
+            "The threshold exceeds the size of an entire unrelated UAPI block (five `s390_*` KVM "
+            "members or seven `ccw_` helpers). A kernel built for the architecture typically "
+            "provides hundreds of matches."
         ),
     ),
     Threshold(
@@ -659,7 +676,8 @@ _BTF_ENTRIES = (
         gates="Smallest `hdr_len` a BTF header may declare.",
         reason_kind="kernel",
         reason=(
-            "`sizeof(struct btf_header)` before Linux 7.1 appended `layout_off` and `layout_len`."
+            "This is `sizeof(struct btf_header)` before Linux 7.1 added `layout_off` and "
+            "`layout_len`."
         ),
         kernel_link=_k("btf_header", "include/uapi/linux/btf.h", 11),
     ),
@@ -672,14 +690,14 @@ _BTF_ENTRIES = (
         where="scanners/btf_scanner.py:447",
         unit="bytes",
         gates=(
-            "Step at which the BTF magic is searched for; the narrowed and banner-radius regions "
-            "use the same step."
+            "Step size when searching for the BTF magic in both narrowed regions and windows "
+            "around the banner."
         ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too large: a BTF blob that starts on a 4-byte but not a wider boundary is never "
-            "matched. Too small: more magic matches, each validated, for no gain."
+            "A larger step can miss a blob aligned to 4 bytes but not to a wider boundary. A "
+            "smaller step adds magic matches that require validation without improving detection."
         ),
     ),
     Threshold(
@@ -694,8 +712,8 @@ _BTF_ENTRIES = (
         gates="Largest gap allowed between two consecutive BTF sections.",
         reason_kind="code",
         reason=(
-            "The string section's length is byte-granular, so an encoder that appends a section "
-            "after it pads to a multiple of 4; a random offset still lands in this window with "
+            "The string section can end at any byte. If another section follows, the encoder pads "
+            "the length to a multiple of 4. A random offset still falls within this window with "
             "probability 2^-30."
         ),
     ),
@@ -708,15 +726,15 @@ _BTF_ENTRIES = (
         where="scanners/btf_scanner.py:625",
         unit="bytes",
         gates=(
-            "Bytes of the string section read for the printable-ratio check and the kernel "
-            "fingerprint count."
+            "Number of bytes sampled from the string section to check the printable fraction and "
+            "count kernel fingerprints."
         ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: kernel type names that sit later in the string section are not counted, "
-            "so the vmlinux BTF earns fewer fingerprints and less confidence. Too large: a bigger "
-            "read per magic match."
+            "A short sample can omit kernel type names near the end of the section, reducing both "
+            "the fingerprint count and confidence in the vmlinux BTF. A larger sample requires a "
+            "longer read for each magic match."
         ),
     ),
     Threshold(
@@ -727,12 +745,13 @@ _BTF_ENTRIES = (
         literal=5,
         where="scanners/btf_scanner.py:677",
         unit="count",
-        gates="Kernel type names a BTF candidate needs to earn `strong_kernel_fingerprint`.",
+        gates="Minimum number of kernel type names required for `strong_kernel_fingerprint`.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too high: the vmlinux BTF misses the evidence item when few names fall in the "
-            "sample. Too low: an eBPF program BTF that names a few kernel types earns it."
+            "With a high threshold, a sample containing few names may fail to identify the "
+            "vmlinux BTF as a strong match. A low threshold can give the same rating to eBPF "
+            "program BTF that names a few kernel types."
         ),
     ),
     Threshold(
@@ -745,15 +764,15 @@ _BTF_ENTRIES = (
         where="scanners/btf_scanner.py:683",
         unit="ratio",
         gates=(
-            "Starting confidence of a BTF candidate (magic and header); a valid string section "
-            "adds 0.2 and 1, 3, 5 and 8 fingerprints add 0.1 each."
+            "Initial confidence in a BTF candidate with valid magic and header. A valid string "
+            "section adds 0.2. The score increases by 0.1 at each of 1, 3, 5 and 8 fingerprints."
         ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "The value only orders BTF candidates against each other and against other scanners' "
-            "confidences; a different base shifts which consumers treat a candidate as strong "
-            "evidence."
+            "The score ranks BTF candidates against one another and against results from other "
+            "scanners. Changing the initial value can affect which callers treat a candidate as "
+            "strong evidence."
         ),
     ),
     Threshold(
@@ -767,11 +786,12 @@ _BTF_ENTRIES = (
         gates="Highest confidence a BTF candidate can reach.",
         reason_kind="heuristic",
         reason=(
-            "No derivation in the code. The increments sum to 0.9, so the cap never binds today."
+            "The code gives no derivation. The current score reaches at most 0.9, so the cap has "
+            "no effect."
         ),
         breaks_if=(
-            "Too low (below 0.9): the strongest candidates tie. Too high (1.0): a candidate "
-            "could read as certain once increments are added."
+            "A cap below 0.9 can give the strongest candidates equal scores. A cap of 1.0 could "
+            "imply certainty if further increments were added."
         ),
     ),
 )
@@ -779,13 +799,12 @@ _BTF_ENTRIES = (
 # -- kallsyms -----------------------------------------------------------------
 
 _HINT_BREAKS = (
-    "Too small: on ARM64 the canonical `.rodata` copy can lie far from the banner "
-    "copies and is missed at every radius. Too large: each step multiplies the work "
-    "per hint."
+    "Small radii can miss this copy at every step. Larger radii increase the work at each step "
+    "for every hint."
 )
 _TOKEN_BOUND_BREAKS = (
-    "Too narrow: a real `token_index` is rejected and byte order or the table is not "
-    "found. Too wide: random arrays pass as a `token_index`."
+    "A narrow range may exclude a genuine `token_index` and prevent detection of the byte order "
+    "or table. A wide range can admit random arrays as a `token_index`."
 )
 _KALLSYMS_ENTRIES = (
     *(
@@ -802,9 +821,10 @@ _KALLSYMS_ENTRIES = (
             ),
             reason_kind="heuristic",
             reason=(
-                "Banner, BTF and kallsyms typically lie within single-digit MB of each other, but "
-                "on ARM64 the canonical copy may be far from banner copies, so the radius widens. "
-                "The largest banner-to-kallsyms distance seen is 6.6 MiB on x86_64."
+                "The banner, BTF and kallsyms typically lie a few megabytes apart. The search "
+                "radius increases because the canonical kallsyms copy in `.rodata` on arm64 can "
+                "lie far from the banner copies. On x86_64, the largest observed distance between "
+                "a banner and kallsyms was 6.6 MiB."
             ),
             measurement="banner_to_kallsyms" if step == 2 else None,
             breaks_if=_HINT_BREAKS,
@@ -818,11 +838,11 @@ _KALLSYMS_ENTRIES = (
         module=_CONSTANTS,
         attr="MAX_BTF_HINTS",
         unit="count",
-        gates="BTF blob locations the kallsyms scanner anchors on.",
+        gates="Number of BTF blob locations used as starting points for the kallsyms search.",
         reason_kind="code",
         reason=(
-            "Each hint multiplies the graduated-radius search, so forwarding every eBPF program "
-            "BTF would dominate runtime."
+            "Each hint requires a search with increasing radii. Passing the location of every "
+            "eBPF program BTF would account for most of the runtime."
         ),
     ),
     Threshold(
@@ -832,11 +852,11 @@ _KALLSYMS_ENTRIES = (
         module=_CONSTANTS,
         attr="KALLSYMS_MAX_TOKEN_LEN",
         unit="bytes",
-        gates="Longest single token a kallsyms token table may hold.",
+        gates="Maximum length of a single token in the kallsyms token table.",
         reason_kind="measured",
         reason=(
-            "The kernel sets no cap; 47 is the longest seen, on a `CONFIG_RUST` 6.14 "
-            "kernel whose mangled names compress into long tokens."
+            "The kernel imposes no limit. The longest observed token had length 47 on a 6.14 "
+            "kernel with `CONFIG_RUST`, where mangled names compress into long tokens."
         ),
     ),
     Threshold(
@@ -846,11 +866,11 @@ _KALLSYMS_ENTRIES = (
         module=_CONSTANTS,
         attr="KALLSYMS_SLOW_PATH_TOKEN_LEN",
         unit="bytes",
-        gates="Token-length bound for the slow forward token-table parse only.",
+        gates="Token length limit used only by the slower forward parser.",
         reason_kind="code",
         reason=(
-            "A cost decision: at 47 the parse follows ordinary string tables far deeper, "
-            "roughly tripling the scan; longer-token tables are found by the fast path."
+            "At 47, the parser reads much further into ordinary string tables, roughly tripling "
+            "the scan time. The fast path detects tables with longer tokens."
         ),
     ),
     *(
@@ -862,7 +882,7 @@ _KALLSYMS_ENTRIES = (
             unit="bytes",
             gates=gates,
             reason_kind="heuristic",
-            reason="No derivation in the code.",
+            reason=NO_DERIVATION,
             breaks_if=_TOKEN_BOUND_BREAKS,
             test="tests/unit/arch/test_orientation.py" if attr == "_LAST_TOKEN_MAX" else None,
         )
@@ -870,22 +890,22 @@ _KALLSYMS_ENTRIES = (
             (
                 "token-index-first-min",
                 "_FIRST_TOKEN_MIN",
-                "Lowest first-token offset a real `token_index` starts with.",
+                "Minimum offset of the first token in a valid `token_index`.",
             ),
             (
                 "token-index-first-max",
                 "_FIRST_TOKEN_MAX",
-                "Highest first-token offset a real `token_index` starts with.",
+                "Maximum offset of the first token in a valid `token_index`.",
             ),
             (
                 "token-index-last-min",
                 "_LAST_TOKEN_MIN",
-                "Lowest offset the last `token_index` entry may hold.",
+                "Minimum offset in the last `token_index` entry.",
             ),
             (
                 "token-index-last-max",
                 "_LAST_TOKEN_MAX",
-                "Highest offset the last `token_index` entry may hold.",
+                "Maximum offset in the last `token_index` entry.",
             ),
         )
     ),
@@ -913,7 +933,7 @@ _KALLSYMS_ENTRIES = (
             unit="bytes",
             gates=gates,
             reason_kind="heuristic",
-            reason="No derivation in the code.",
+            reason=NO_DERIVATION,
             breaks_if=breaks,
             test="tests/unit/scanners/test_kallsyms_markers.py",
         )
@@ -923,8 +943,8 @@ _KALLSYMS_ENTRIES = (
                 "_MIN_MARKER_DIFF",
                 "Smallest step between consecutive markers (compressed bytes per 256 symbols).",
                 (
-                    "Too high: a table of short names is rejected. Too low: small arrays of "
-                    "integers pass as markers."
+                    "A high minimum rejects tables of short names. A low one can admit small "
+                    "arrays of integers as markers."
                 ),
             ),
             (
@@ -932,8 +952,8 @@ _KALLSYMS_ENTRIES = (
                 "_MAX_MARKER_DIFF",
                 "Largest step between consecutive markers.",
                 (
-                    "Too low: a table of long (Rust) names is rejected. Too high: unrelated arrays"
-                    " pass as markers."
+                    "A low maximum can exclude tables with long names, such as Rust symbols. A "
+                    "high one may admit unrelated arrays as markers."
                 ),
             ),
             (
@@ -941,8 +961,8 @@ _KALLSYMS_ENTRIES = (
                 "_MAX_MARKER_VALUE",
                 "Largest offset a marker may hold.",
                 (
-                    "Too low: a very large `kallsyms_names` is rejected. Too high: garbage words "
-                    "pass as markers."
+                    "A low limit rejects a very large `kallsyms_names` section. A high limit may "
+                    "let invalid words pass as markers."
                 ),
             ),
         )
@@ -954,11 +974,14 @@ _KALLSYMS_ENTRIES = (
         module=_KALLSYMS_SCANNER,
         attr="_MARKERS_WINDOW",
         unit="bytes",
-        gates="How far below `kallsyms_token_table` the first markers walk reads.",
+        gates=(
+            "Distance searched below `kallsyms_token_table` on the first attempt to locate the "
+            "markers."
+        ),
         reason_kind="measured",
         reason=(
-            "Enough for the more than 90 % of kernels whose markers sit next to the token table, "
-            "and cheap."
+            "On more than 90 % of kernels, the markers are adjacent to the token table, so a "
+            "short, inexpensive search suffices."
         ),
     ),
     Threshold(
@@ -968,11 +991,11 @@ _KALLSYMS_ENTRIES = (
         module=_KALLSYMS_SCANNER,
         attr="_MARKERS_WINDOW_WIDE",
         unit="bytes",
-        gates="The retry window for the markers walk.",
+        gates="Size of the search window on the second attempt to locate the markers.",
         reason_kind="code",
         reason=(
-            "On 6.2 and 6.3 `kallsyms_seqs_of_names` sits between markers and token table "
-            "(about 3 bytes per symbol); this bound covers 650,000 symbols."
+            "In kernels 6.2 and 6.3, `kallsyms_seqs_of_names` occupies about 3 bytes per symbol "
+            "between the markers and the token table. This window accommodates 650,000 symbols."
         ),
     ),
     Threshold(
@@ -982,12 +1005,12 @@ _KALLSYMS_ENTRIES = (
         module=_KALLSYMS_SCANNER,
         attr="_MIN_NUM_SYMS_SCAN",
         unit="count",
-        gates="Fewest symbols a forward-scan `num_syms` candidate may claim.",
+        gates="Minimum value of a candidate `num_syms` during the forward scan.",
         reason_kind="heuristic",
-        reason="Real kernels have at least this many symbols; no derivation is given.",
+        reason="Real kernels have at least this many symbols. The code gives no derivation.",
         breaks_if=(
-            "Too high: a small embedded kernel is never found by the forward scan. "
-            "Too low: small integers pass as `num_syms`."
+            "A high minimum can exclude a small embedded kernel. A low one can admit small "
+            "integers as `num_syms`."
         ),
     ),
     Threshold(
@@ -997,13 +1020,16 @@ _KALLSYMS_ENTRIES = (
         module=_KALLSYMS_SCANNER,
         attr="_MAX_RELATIVE_OFFSET",
         unit="bytes",
-        gates="Largest magnitude a relative `kallsyms_offsets` entry may have.",
+        gates="Maximum absolute value of a relative `kallsyms_offsets` entry.",
         reason_kind="heuristic",
-        reason="Not derived in the code. The widest `_end - _text` seen is 60.2 MiB on x86_64.",
+        reason=(
+            "The code gives no derivation. The largest observed value of `_end - _text` was 60.2 "
+            "MiB on x86_64."
+        ),
         measurement="image_span",
         breaks_if=(
-            "Too small: a large image's far symbols fail the check and the table is "
-            "rejected. Too large: arbitrary 32-bit arrays pass as offsets."
+            "A low limit excludes distant symbols in large images and causes the check to reject "
+            "the table. A high limit may admit arbitrary 32-bit arrays as offsets."
         ),
     ),
     Threshold(
@@ -1012,11 +1038,11 @@ _KALLSYMS_ENTRIES = (
         module=_KALLSYMS_SCANNER,
         attr="_SEQS_SAMPLE",
         unit="count",
-        gates="Entries of `kallsyms_seqs_of_names` read for the accept/reject gate.",
+        gates="Number of `kallsyms_seqs_of_names` entries used to accept or reject a candidate.",
         reason_kind="code",
         reason=(
-            "The wrong container is rejected on the first entry, so the sample only bounds the "
-            "cost of confirming a right one."
+            "The first entry rules out an incorrect container. The sample size therefore limits "
+            "only the cost of confirming a valid one."
         ),
     ),
     Threshold(
@@ -1025,11 +1051,11 @@ _KALLSYMS_ENTRIES = (
         module=_KALLSYMS_SCANNER,
         attr="_ZERO_SHIFT_PROBE",
         unit="bytes",
-        gates="Offset added to a candidate link base before asking what slide it implies.",
+        gates="Offset added to a candidate link base before calculating the implied slide.",
         reason_kind="code",
         reason=(
-            "16 MiB clears the 64 KiB `_TEXT_OFFSET` gap on AArch64 and is a multiple of "
-            "every modelled KASLR alignment, so it perturbs the reading by exactly itself."
+            "On AArch64, 16 MiB exceeds the 64 KiB `_TEXT_OFFSET` gap. Since 16 MiB is a multiple "
+            "of every modelled KASLR alignment, the resulting change is exactly 16 MiB."
         ),
     ),
     Threshold(
@@ -1038,14 +1064,15 @@ _KALLSYMS_ENTRIES = (
         module=_KALLSYMS_SCANNER,
         attr="_MIN_IMAGE_SPAN",
         unit="bytes",
-        gates="Smallest span between the lowest and highest address a kallsyms table names.",
+        gates="Minimum span between the lowest and highest addresses in a kallsyms table.",
         reason_kind="heuristic",
         reason=(
-            "Below the floor the candidate is too small to be a kernel; the value is not derived."
+            "Below this limit, the candidate is too small to represent a kernel. The code gives "
+            "no derivation."
         ),
         breaks_if=(
-            "Too high: a tiny kernel is rejected. Too low: a fragment of a table passes "
-            "as a kernel."
+            "A high minimum excludes small kernels. A low minimum can admit a table fragment as a "
+            "kernel."
         ),
     ),
     Threshold(
@@ -1054,16 +1081,16 @@ _KALLSYMS_ENTRIES = (
         module=_KALLSYMS_SCANNER,
         attr="_MAX_IMAGE_SPAN",
         unit="bytes",
-        gates="Largest span between the lowest and highest address a kallsyms table names.",
+        gates="Maximum span between the lowest and highest addresses in a kallsyms table.",
         reason_kind="heuristic",
         reason=(
-            "Above the ceiling the offsets do not describe one image; the value is not derived. "
-            "The widest `_end - _text` seen is 60.2 MiB on x86_64."
+            "Beyond this limit, the offsets no longer describe a single image. The code gives no "
+            "derivation. The largest observed value of `_end - _text` was 60.2 MiB on x86_64."
         ),
         measurement="image_span",
         breaks_if=(
-            "Too low: a large image is rejected. Too high: offsets mixing image and "
-            "module addresses pass."
+            "A low maximum rejects large images. A high one can admit offsets that mix kernel "
+            "image and module addresses."
         ),
     ),
     Threshold(
@@ -1072,11 +1099,11 @@ _KALLSYMS_ENTRIES = (
         module=_KALLSYMS_SCANNER,
         attr="_TOKEN_INDEX_SWEEP_CAP",
         unit="count",
-        gates="Raw `token_index` sweep matches kept per region.",
+        gates="Maximum number of raw `token_index` matches retained per region.",
         reason_kind="measured",
         reason=(
-            "Sized above the worst whole-image match count seen (a non-Linux image), so it does "
-            "not truncate a real sweep."
+            "The limit exceeds the highest match count observed in a full image scan, which came "
+            "from a non-Linux image. It therefore avoids truncating a genuine scan."
         ),
     ),
     Threshold(
@@ -1085,11 +1112,11 @@ _KALLSYMS_ENTRIES = (
         module=_KALLSYMS_SCANNER,
         attr="_PERCPU_DETECT_SAMPLE",
         unit="count",
-        gates="Entries inspected to decide whether offsets use the ABSOLUTE_PERCPU encoding.",
+        gates="Number of entries inspected to detect ABSOLUTE_PERCPU encoding.",
         reason_kind="code",
         reason=(
-            "One negative entry is proof, and text-only tables are negative from index 0, so a "
-            "head window suffices."
+            "A single negative entry is sufficient. In text-only tables, negative entries start "
+            "at index 0, so the scanner needs to inspect only the start of the table."
         ),
     ),
     Threshold(
@@ -1098,12 +1125,12 @@ _KALLSYMS_ENTRIES = (
         module=_KALLSYMS_SCANNER,
         attr="_MAX_TOKEN_TABLE_GAP",
         unit="bytes",
-        gates="Widest padding tried between a token table's end and its index.",
+        gates="Maximum padding tested between the end of a token table and its index.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: a build with wider alignment padding is not found on the fast "
-            "path. Too large: more spurious table/index pairings are tried."
+            "A small limit can cause the fast path to miss builds with wider alignment padding. A "
+            "larger one increases the number of unrelated table and index combinations it tries."
         ),
     ),
     Threshold(
@@ -1112,15 +1139,15 @@ _KALLSYMS_ENTRIES = (
         module=_KALLSYMS_SCANNER,
         attr="_MIN_TOKEN_STEP_AGREEMENT",
         unit="ratio",
-        gates="Share of `token_index` steps a reconstructed token table must explain.",
+        gates="Fraction of `token_index` steps that a reconstructed token table must explain.",
         reason_kind="heuristic",
         reason=(
-            "Real tables explain all 255 steps; the slack is for capture damage, and its size is "
-            "not derived."
+            "A valid table accounts for all 255 steps. The tolerance allows for acquisition "
+            "damage, although the code does not derive its exact size."
         ),
         breaks_if=(
-            "Too high: a table with a few damaged bytes is rejected. Too low: a wrong "
-            "reconstruction is accepted."
+            "A high threshold rejects a table with only a few damaged bytes. A low threshold may "
+            "accept an incorrect reconstruction."
         ),
     ),
     Threshold(
@@ -1130,9 +1157,12 @@ _KALLSYMS_ENTRIES = (
         module=_KALLSYMS_SCANNER,
         attr="_SLOW_PATH_OVERLAP_BYTES",
         unit="bytes",
-        gates="Over-read between slow-path chunks.",
+        gates="Overlap between consecutive chunks on the slow path.",
         reason_kind="code",
-        reason="A token table plus its 512-byte `token_index` is never split at a chunk boundary.",
+        reason=(
+            "The overlap keeps a token table and its 512-byte `token_index` together across a "
+            "chunk boundary."
+        ),
     ),
     Threshold(
         key="kallsyms-min-kernel-num-symbols",
@@ -1141,11 +1171,11 @@ _KALLSYMS_ENTRIES = (
         module=_KALLSYMS_SCANNER,
         attr="_MIN_KERNEL_NUM_SYMBOLS",
         unit="count",
-        gates="Symbol count a table needs before it may end the search early.",
+        gates="Minimum symbol count required to stop the search early.",
         reason_kind="measured",
         reason=(
-            "Production kernels export 80k-300k symbols; well below 10k is almost certainly a "
-            "partial decode or fragment."
+            "Production kernels export 80,000 to 300,000 symbols. A count well below 10,000 "
+            "almost always indicates a partial decode or a fragment."
         ),
     ),
     Threshold(
@@ -1155,11 +1185,11 @@ _KALLSYMS_ENTRIES = (
         module=_KALLSYMS_SCANNER,
         attr="_MAX_IMPLAUSIBLE_BASE_SLOT_CANDIDATES",
         unit="count",
-        gates="Implausible `num_syms` candidates the backward sweep tries.",
+        gates="Number of implausible `num_syms` candidates tested during the backward scan.",
         reason_kind="measured",
         reason=(
-            "On a 7.0 self-relative table the right candidate was found at rank 12; 256 leaves "
-            "about 20x headroom."
+            "For a self-relative table from Linux 7.0, the correct candidate ranked 12th. A limit "
+            "of 256 leaves a margin of about 20 times that rank."
         ),
     ),
     Threshold(
@@ -1172,8 +1202,8 @@ _KALLSYMS_ENTRIES = (
         gates="Longest `kallsyms_names` entry accepted.",
         reason_kind="kernel",
         reason=(
-            "`KSYM_NAME_LEN` is 512 from 6.1 (128 before). Zero margin: raise it alongside the "
-            "kernel."
+            "Since 6.1, `KSYM_NAME_LEN` has been 512 (previously 128). There is no margin. "
+            "Increase the limit if the kernel increases it."
         ),
         kernel_link=_k("KSYM_NAME_LEN", "include/linux/kallsyms.h", 18),
     ),
@@ -1184,11 +1214,13 @@ _KALLSYMS_ENTRIES = (
         module=_KALLSYMS_SCANNER,
         attr="_MAX_ULEB128_SHIFT",
         unit="bits",
-        gates="Largest shift at which a name-length continuation byte is consumed.",
+        gates=(
+            "Maximum shift at which the parser consumes a continuation byte for the name length."
+        ),
         reason_kind="code",
         reason=(
-            "A real entry needs at most two length bytes; the bound stops a run of 0xFF bytes from"
-            " growing a bignum."
+            "A valid entry needs at most two length bytes. The bound prevents a sequence of 0xFF "
+            "bytes from producing an arbitrarily large integer."
         ),
     ),
     Threshold(
@@ -1199,12 +1231,12 @@ _KALLSYMS_ENTRIES = (
         literal=0.6,
         where="scanners/kallsyms_scanner.py:1369",
         unit="ratio",
-        gates="Confidence a kernel-sized table needs to end the search early.",
+        gates="Minimum confidence required to end the search early for a table of kernel size.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too low: a weak candidate inside a banner radius suppresses the wider "
-            "search. Too high: every run pays for the full fallback search."
+            "A low threshold lets a weak match near a banner stop the wider search. A high "
+            "threshold can force the full fallback search on every run."
         ),
     ),
     Threshold(
@@ -1215,12 +1247,15 @@ _KALLSYMS_ENTRIES = (
         literal=2,
         where="scanners/kallsyms_scanner.py:3148",
         unit="count",
-        gates="Known symbol names a names start must decode in the first scan range.",
+        gates=(
+            "Minimum number of known symbols decoded from a candidate start of the names array in "
+            "the initial search range."
+        ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too high: a correct names start with few recognisable names is skipped. "
-            "Too low: a misaligned start that decodes noise is accepted."
+            "A high threshold may exclude a correct start with few recognisable names. A low one "
+            "can admit a misaligned start that produces meaningless names."
         ),
     ),
     Threshold(
@@ -1231,12 +1266,15 @@ _KALLSYMS_ENTRIES = (
         literal=3,
         where="scanners/kallsyms_scanner.py:3148",
         unit="count",
-        gates="Known symbol names a names start must decode on the unconstrained retry.",
+        gates=(
+            "Minimum number of known symbols decoded from a candidate start of the names array on "
+            "the unrestricted retry."
+        ),
         reason_kind="heuristic",
-        reason="The code asks for stricter validation on the retry; the value is not derived.",
+        reason="The retry uses a stricter check. The code gives no derivation for this value.",
         breaks_if=(
-            "Too high: a correct table found only by the retry is skipped. Too low: "
-            "the wider retry accepts noise."
+            "A high threshold can exclude a valid table found only on the second attempt. A low "
+            "one allows the wider search to accept noise."
         ),
     ),
     Threshold(
@@ -1247,12 +1285,12 @@ _KALLSYMS_ENTRIES = (
         literal=0.9,
         where="scanners/kallsyms_scanner.py:3154",
         unit="ratio",
-        gates="Share of `num_syms` a table must decode before it is used.",
+        gates="Fraction of `num_syms` that the scanner must decode before using the table.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too high: a table with damaged pages is discarded. Too low: a wrong "
-            "`num_syms` with a partial decode is accepted."
+            "A high threshold discards tables with damaged pages. A low one may allow a partial "
+            "decode to confirm an incorrect `num_syms`."
         ),
     ),
     Threshold(
@@ -1264,9 +1302,10 @@ _KALLSYMS_ENTRIES = (
         unit="count",
         gates="Lower bound of the plausible `kallsyms_num_syms` range.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too high: small kernels are rejected. Too low: small integers pass as `num_syms`."
+            "A high minimum excludes small kernels. A low minimum allows small integers to pass "
+            "as `num_syms`."
         ),
     ),
     Threshold(
@@ -1279,13 +1318,13 @@ _KALLSYMS_ENTRIES = (
         gates="Upper bound of the plausible `kallsyms_num_syms` range.",
         reason_kind="heuristic",
         reason=(
-            "Not derived in the code. The most text symbols seen in a System.map is 128,752 on "
-            "x86_64."
+            "The code gives no derivation. The highest observed number of text symbols in a "
+            "System.map was 128,752 on x86_64."
         ),
         measurement="text_symbol_count",
         breaks_if=(
-            "Too low: a very large kernel is rejected. Too high: large garbage words pass as "
-            "`num_syms`."
+            "A low maximum can exclude very large kernels. A high one may admit large, unrelated "
+            "words as `num_syms`."
         ),
     ),
     Threshold(
@@ -1295,12 +1334,12 @@ _KALLSYMS_ENTRIES = (
         module=_CONFIG,
         attr="PakunodaConfig.max_scan_results_per_scanner",
         unit="count",
-        gates="Cap on candidate offsets one scanner returns.",
+        gates="Maximum number of candidate offsets returned by a scanner.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: the real candidate is cut off behind decoys. Too large: more candidates "
-            "are validated."
+            "If too many decoys precede the correct candidate, a low limit excludes it. A higher "
+            "limit increases the number of candidates to validate."
         ),
     ),
     Threshold(
@@ -1313,8 +1352,8 @@ _KALLSYMS_ENTRIES = (
         gates="Widest step between consecutive `kallsyms_token_index` entries.",
         reason_kind="code",
         reason=(
-            "The token table is written back to back, so a token of length L occupies L + 1 "
-            "bytes; the step is `KALLSYMS_MAX_TOKEN_LEN + 1`."
+            "The kernel writes the tokens consecutively. A token of length L occupies L + 1 "
+            "bytes, so the maximum step is `KALLSYMS_MAX_TOKEN_LEN + 1`."
         ),
     ),
     Threshold(
@@ -1325,13 +1364,14 @@ _KALLSYMS_ENTRIES = (
         attr="_MAX_SWEEP_ENTRIES",
         unit="count",
         gates=(
-            "`u16` entries past `values[0]` the whole-image `token_index` sweep pattern constrains."
+            "Number of `u16` entries after `values[0]` constrained by the full-image "
+            "`token_index` search pattern."
         ),
         reason_kind="code",
         reason=(
-            "Entry k is bounded by k times the widest token step, so `0xFF // step` is the last "
-            "entry whose high byte is pinned to zero; past it a low-byte class would reject real "
-            "tables."
+            "Entry k cannot exceed k times the maximum token step. Consequently, `0xFF // step` "
+            "is the last index for which the high byte must be zero. Applying the low-byte "
+            "restriction beyond this point would exclude valid tables."
         ),
     ),
     Threshold(
@@ -1340,11 +1380,11 @@ _KALLSYMS_ENTRIES = (
         module=_KALLSYMS_SCANNER,
         attr="_CANDIDATE_TILE_BYTES",
         unit="bytes",
-        gates="Granularity of the slow path's candidate pre-filter.",
+        gates="Block size used to filter candidates on the slow path.",
         reason_kind="code",
         reason=(
-            "Any value at or above the widest token table works; 4 KiB is the smallest that is "
-            "also a page, so tile boundaries align with the zero-page runs the filter skips."
+            "Any block at least as large as the widest token table suffices. The smallest such "
+            "page is 4 KiB, which aligns the blocks with the runs of zero pages the filter skips."
         ),
     ),
     Threshold(
@@ -1354,15 +1394,15 @@ _KALLSYMS_ENTRIES = (
         module=_KALLSYMS_SCANNER,
         attr="_SLOW_PATH_CHUNK_BYTES",
         unit="bytes",
-        gates="Chunk the slow forward token-table parse reads at once.",
+        gates="Number of bytes read per chunk during the slow forward parse of the token table.",
         reason_kind="heuristic",
         reason=(
-            "The code only requires the advance (chunk minus the 8 KiB overlap) to be positive; "
-            "the size itself is not derived."
+            "The code requires only that the chunk size exceed the 8 KiB overlap so the scanner "
+            "advances. It gives no derivation for the size itself."
         ),
         breaks_if=(
-            "Too small: the fixed overlap is re-read for a larger share of each chunk. Too large: "
-            "more memory per read and a coarser deadline check."
+            "In small chunks, the scanner rereads a larger fraction of each chunk. Larger chunks "
+            "require more memory per read and increase the time between deadline checks."
         ),
     ),
     *(
@@ -1383,17 +1423,17 @@ _KALLSYMS_ENTRIES = (
             (
                 0,
                 "kallsyms-names-start-wide",
-                "Offset from `kallsyms_num_syms` at which `kallsyms_names` is tried first.",
+                "First offset from `kallsyms_num_syms` tested for the start of `kallsyms_names`.",
                 "`scripts/kallsyms.c` emits `.balign 8` before each label on 64-bit builds.",
                 362,
             ),
             (
                 1,
                 "kallsyms-names-start-narrow",
-                "Offset from `kallsyms_num_syms` at which `kallsyms_names` is tried second.",
+                "Second offset from `kallsyms_num_syms` tested for the start of `kallsyms_names`.",
                 (
-                    "The count is a `u32`; `scripts/kallsyms.c` emits `.balign 4` on 32-bit "
-                    "builds, and Linux 7.0 x86_64 also places the names at +4."
+                    "The count is a `u32`. On 32-bit builds, `scripts/kallsyms.c` emits `.balign "
+                    "4`. Linux 7.0 on x86_64 also places the names at +4."
                 ),
                 365,
             ),
@@ -1408,14 +1448,18 @@ _KALLSYMS_ENTRIES = (
         where="scanners/kallsyms_scanner.py:1652",
         unit="ratio",
         gates=(
-            "Starting confidence of a decoded kallsyms table; each Volatility-required symbol "
-            "found adds 0.05, up to 0.4, and the result is capped at 0.95."
+            "Initial confidence in a decoded kallsyms table. Each symbol required by Volatility "
+            "and found in the table adds 0.05, up to a total bonus of 0.4. The overall limit is "
+            "0.95."
         ),
         reason_kind="heuristic",
-        reason="No derivation in the code. Base plus the 0.4 bonus cap reaches only 0.9.",
+        reason=(
+            "The code gives no derivation. Even with the maximum bonus of 0.4, the initial score "
+            "increases to only 0.9."
+        ),
         breaks_if=(
-            "The value only orders tables against each other and against other scanners' "
-            "confidences; a different base shifts which consumers treat a table as strong "
+            "The score ranks tables against one another and against results from other scanners. "
+            "Changing the initial value can affect which callers treat the table as strong "
             "evidence."
         ),
     ),
@@ -1433,12 +1477,13 @@ _KALLSYMS_ENTRIES = (
         ),
         reason_kind="heuristic",
         reason=(
-            "The code says markers sit adjacent to the token table on over 90 % of kernels; the "
-            "bound is not derived."
+            "According to the code, the markers are adjacent to the token table on more than 90 % "
+            "of kernels. It gives no derivation for the limit."
         ),
         breaks_if=(
-            "Too small: padding wider than the window sends a real table to the slower "
-            "anywhere-search. Too large: more gap positions, each a backward walk, per candidate."
+            "If the padding exceeds the window, the scanner has to use the slower unrestricted "
+            "search. Increasing the window adds possible gap positions, each of which requires a "
+            "backward walk."
         ),
     ),
     Threshold(
@@ -1451,14 +1496,14 @@ _KALLSYMS_ENTRIES = (
         where="scanners/kallsyms_scanner.py:2151",
         unit="count",
         gates=(
-            "Fewest entries a `kallsyms_markers` run needs to count (adjacent phase; the "
-            "anywhere phase uses the same value)."
+            "Minimum number of entries in a run of `kallsyms_markers`. Both the adjacent and "
+            "unrestricted searches use this minimum."
         ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too high: a kernel with under 50 x 256 symbols has no qualifying run. Too low: short "
-            "increasing runs in unrelated data pass as markers."
+            "A high minimum can exclude kernels with fewer than 50 × 256 symbols. A low one may "
+            "admit short, increasing sequences in unrelated data as markers."
         ),
     ),
     Threshold(
@@ -1469,12 +1514,15 @@ _KALLSYMS_ENTRIES = (
         literal=1000,
         where="scanners/kallsyms_scanner.py:2457",
         unit="count",
-        gates="Floor on the `kallsyms_num_syms` value read near the markers-estimated names start.",
+        gates=(
+            "Minimum `kallsyms_num_syms` value near the start of the names array estimated from "
+            "the markers."
+        ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too high: a small kernel's real count is rejected. Too low: small integers near the "
-            "estimate pass as the count when markers are few."
+            "A high minimum excludes the correct count for a small kernel. With few markers, a "
+            "low minimum can admit small integers near the estimate."
         ),
     ),
     Threshold(
@@ -1485,12 +1533,12 @@ _KALLSYMS_ENTRIES = (
         literal=1000,
         where="scanners/kallsyms_scanner.py:2597",
         unit="count",
-        gates="Names expanded from a candidate names start to score it.",
+        gates="Number of names expanded to score a candidate start of the names array.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: too few known names are decoded to tell a correct start from a misaligned "
-            "one. Too large: each candidate costs more decoding."
+            "With too few known names, the scanner cannot distinguish a valid start from a "
+            "misaligned one. A larger sample requires more decoding for each candidate."
         ),
     ),
     Threshold(
@@ -1502,14 +1550,14 @@ _KALLSYMS_ENTRIES = (
         where="scanners/kallsyms_scanner.py:2992",
         unit="count",
         gates=(
-            "Divisor of the markers-estimated symbol count that sets the narrow `num_syms` range "
-            "(plus or minus 10 %)."
+            "Divisor applied to the symbol count estimated from the markers to obtain the narrow "
+            "`num_syms` range (±10 %)."
         ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too large (narrower range): a count outside it falls through to the full configured "
-            "range, which is slower. Too small: the narrow range admits more false counts."
+            "A large divisor narrows the range. If the count falls outside it, the scanner has to "
+            "search the full configured range. A small divisor admits more incorrect counts."
         ),
     ),
     Threshold(
@@ -1520,12 +1568,12 @@ _KALLSYMS_ENTRIES = (
         literal=512,
         where="scanners/kallsyms_scanner.py:2992",
         unit="count",
-        gates="Smallest half-width of the narrow `num_syms` range.",
+        gates="Minimum half-width of the narrow `num_syms` range.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: a small kernel's range misses the true count. Too large: the narrow "
-            "range stops being narrow."
+            "A small half-width can exclude the correct count for a small kernel. A large one "
+            "removes the benefit of restricting the search."
         ),
     ),
     Threshold(
@@ -1537,15 +1585,18 @@ _KALLSYMS_ENTRIES = (
         literal=32,
         where="scanners/kallsyms_scanner.py:4418",
         unit="count",
-        gates="Entries in the mid-array sample used to check an address table's format.",
+        gates=(
+            "Number of entries sampled from the middle of an address array to identify its format."
+        ),
         reason_kind="heuristic",
         reason=(
-            "The sample is centred because on x86_64 `ABSOLUTE_PERCPU` the head holds per-CPU "
-            "offsets; its size is not derived."
+            "On x86_64 with `ABSOLUTE_PERCPU`, the first entries contain per-CPU offsets. The "
+            "scanner therefore samples the middle of the array. The code does not derive the "
+            "sample size."
         ),
         breaks_if=(
-            "Too small: a few odd entries decide the format. Too large: more reads per check, "
-            "and the window can reach the per-CPU head on small tables."
+            "A few unusual entries can determine the format in a small sample. A large sample "
+            "requires more reads and may extend into the per-CPU offsets of a short table."
         ),
     ),
     Threshold(
@@ -1558,14 +1609,15 @@ _KALLSYMS_ENTRIES = (
         where="scanners/kallsyms_scanner.py:4441",
         unit="count",
         gates=(
-            "Quarters of the mid-array sample that must resolve into kernel VA space for an "
-            "inferred `relative_base` (3 of 4)."
+            "Required fraction of the middle sample that must resolve to kernel VAs for an "
+            "inferred `relative_base`, in quarters (3 of 4)."
         ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too high: a correct base on a table with some out-of-range entries is refused. Too "
-            "low: a wrong base that lands part of the sample in kernel space is kept."
+            "A high threshold can exclude a valid base if some entries fall outside the range. A "
+            "low one may admit an incorrect base that maps only part of the sample into kernel "
+            "space."
         ),
     ),
     Threshold(
@@ -1578,14 +1630,14 @@ _KALLSYMS_ENTRIES = (
         where="scanners/kallsyms_scanner.py:4468",
         unit="count",
         gates=(
-            "Quarters of a sampled window that must satisfy an address-format predicate for the "
-            "format to be accepted (3 of 4)."
+            "Fraction of the sample that must meet the address-format condition, in quarters (3 "
+            "of 4)."
         ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too high: a table with damaged pages fails its real format. Too low: a neighbouring "
-            "format passes on part of the sample."
+            "A high threshold can reject the correct format if some pages are damaged. A low one "
+            "can accept a similar format that fits only part of the sample."
         ),
     ),
 )
@@ -1600,7 +1652,7 @@ _KASLR_ENTRIES = (
         module=_REGISTRY,
         attr="X86_64.kaslr_alignment",
         unit="bytes",
-        gates="Granularity an x86_64 KASLR slide must be a multiple of.",
+        gates="Required alignment of the KASLR slide on x86_64.",
         reason_kind="kernel",
         reason="The default `CONFIG_PHYSICAL_ALIGN` on x86 is 0x200000.",
         kernel_link=_PHYSICAL_ALIGN,
@@ -1612,11 +1664,12 @@ _KASLR_ENTRIES = (
         module=_REGISTRY,
         attr="X86_32.kaslr_alignment",
         unit="bytes",
-        gates="Granularity an i386 KASLR slide must be a multiple of.",
+        gates="Required alignment of the KASLR slide on i386.",
         reason_kind="kernel",
         reason=(
-            "The x86 default of `PHYSICAL_ALIGN` in `arch/x86/Kconfig`. The two link bases are "
-            "0x00F00000 apart, so 2 MiB picks the right one; a finer slide is rejected."
+            "This is the x86 default for `PHYSICAL_ALIGN` in `arch/x86/Kconfig`. Since the two "
+            "link bases differ by 0x00F00000, the 2 MiB alignment distinguishes them. The check "
+            "rejects slides with finer alignment."
         ),
         kernel_link=_PHYSICAL_ALIGN,
     ),
@@ -1627,10 +1680,11 @@ _KASLR_ENTRIES = (
         module=_REGISTRY,
         attr="AARCH64.kaslr_alignment",
         unit="bytes",
-        gates="Granularity an arm64 KASLR slide must be a multiple of.",
+        gates="Required alignment of the KASLR slide on arm64.",
         reason_kind="kernel",
         reason=(
-            "arm64 randomises the kernel VA at `SEGMENT_ALIGN`, 64 KiB for 4 KiB and 16 KiB pages."
+            "On arm64, the kernel randomises its VA in steps of `SEGMENT_ALIGN`, which is 64 KiB "
+            "for 4 KiB and 16 KiB pages."
         ),
         kernel_link=_k("SEGMENT_ALIGN", "arch/arm64/include/asm/memory.h", 163),
     ),
@@ -1642,7 +1696,7 @@ _KASLR_ENTRIES = (
         attr="X86_64.kernel_text_vaddr_range",
         index=0,
         unit="VA",
-        gates="Floor of the x86_64 kernel text window.",
+        gates="Lower bound of the x86_64 kernel text window.",
         reason_kind="kernel",
         reason="Kernel text is linked at `__START_KERNEL_map`.",
         kernel_link=_k("__START_KERNEL_map", "arch/x86/include/asm/page_64_types.h", 50),
@@ -1657,7 +1711,7 @@ _KASLR_ENTRIES = (
         unit="VA",
         gates="Exclusive end of the x86_64 kernel text window.",
         reason_kind="kernel",
-        reason="`__START_KERNEL_map` plus the 1 GiB `KERNEL_IMAGE_SIZE` of a KASLR build.",
+        reason="Add the 1 GiB `KERNEL_IMAGE_SIZE` of a KASLR build to `__START_KERNEL_map`.",
         kernel_link=_k("KERNEL_IMAGE_SIZE", "arch/x86/include/asm/page_64_types.h", 96),
     ),
     Threshold(
@@ -1667,11 +1721,11 @@ _KASLR_ENTRIES = (
         attr="_X86_64_MODULES_VA_RANGE",
         index=0,
         unit="VA",
-        gates="Floor of the x86_64 module region.",
+        gates="Lower bound of the x86_64 module region.",
         reason_kind="kernel",
         reason=(
-            "`MODULES_VADDR = __START_KERNEL_map + KERNEL_IMAGE_SIZE`; the floor uses the "
-            "512 MiB non-KASLR size so it admits both."
+            "The kernel defines `MODULES_VADDR = __START_KERNEL_map + KERNEL_IMAGE_SIZE`. Using "
+            "the 512 MiB size of a non-KASLR build accommodates both layouts."
         ),
         kernel_link=_k("KERNEL_IMAGE_SIZE", "arch/x86/include/asm/page_64_types.h", 98),
     ),
@@ -1693,11 +1747,14 @@ _KASLR_ENTRIES = (
         module=_X86_64,
         attr="_X86_64_MAX_KERNEL_TEXT_SPAN",
         unit="bytes",
-        gates="Largest `_etext - _stext` the page-table text extent accepts on x86_64.",
+        gates=(
+            "Maximum value of `_etext - _stext` accepted when measuring text via the x86_64 page "
+            "tables."
+        ),
         reason_kind="measured",
         reason=(
-            "Twice the largest x86_64 `.text` seen (16-32 MiB), so a walk that ran into modules "
-            "stays visibly out of range."
+            "The limit is twice the largest observed x86_64 `.text` size (observed range 16–32 "
+            "MiB). A walk that extends into modules therefore falls outside the range."
         ),
     ),
     Threshold(
@@ -1706,9 +1763,12 @@ _KASLR_ENTRIES = (
         module=_AARCH64,
         attr="_AARCH64_MAX_KERNEL_TEXT_SPAN",
         unit="bytes",
-        gates="Largest `_etext - _stext` the page-table text extent accepts on arm64.",
+        gates=(
+            "Maximum value of `_etext - _stext` accepted when measuring text via the arm64 page "
+            "tables."
+        ),
         reason_kind="measured",
-        reason="Twice the largest kernel `.text` seen, as on x86_64.",
+        reason="As on x86_64, the limit is twice the largest observed kernel `.text` size.",
     ),
     Threshold(
         key="arm64-image-reach",
@@ -1717,12 +1777,13 @@ _KASLR_ENTRIES = (
         module=_AARCH64,
         attr="_AARCH64_IMAGE_REACH",
         unit="bytes",
-        gates="How far above `KIMAGE_VADDR` the arm64 kernel image is taken to reach.",
+        gates="Maximum extent of the arm64 kernel image above `KIMAGE_VADDR`.",
         reason_kind="measured",
         reason=(
-            "The largest image seen ends 59.4 MiB above its base (6.8.5-301.fc40.aarch64) and the "
-            "lowest real module allocation sits about 385 MiB above. Too low stops image addresses"
-            " translating; too high lets a vmalloc address take the image delta."
+            "The largest observed image (6.8.5-301.fc40.aarch64) ends 59.4 MiB above its base. "
+            "The lowest observed module allocation lies about 385 MiB above the base. A low limit "
+            "excludes valid image addresses from translation, while a high one can apply the "
+            "image delta to a vmalloc address."
         ),
         measurement="image_span",
         measurement_arch="arm64",
@@ -1733,11 +1794,11 @@ _KASLR_ENTRIES = (
         module=_X86_32,
         attr="_X86_32_KERNEL_IMAGE_REACH",
         unit="bytes",
-        gates="How far above a published i386 image base the image is taken to reach.",
+        gates="Maximum extent of the i386 image above its published base.",
         reason_kind="measured",
         reason=(
-            "About 1.9x the largest `_end - _text` seen (17.2 MiB, 6.1.0-50-686-pae) and far below"
-            " module space."
+            "The limit is about 1.9 times the largest observed `_end - _text` (17.2 MiB on "
+            "6.1.0-50-686-pae) and remains well below module space."
         ),
         measurement="image_span",
         measurement_arch="x86_32",
@@ -1748,11 +1809,11 @@ _KASLR_ENTRIES = (
         module=_X86_32,
         attr="_X86_32_KASLR_REACH",
         unit="bytes",
-        gates="Extra reach above the i386 link base to cover KASLR slides.",
+        gates="Additional range above the i386 link base to accommodate KASLR slides.",
         reason_kind="measured",
         reason=(
-            "The largest slide seen is 128 MiB; 160 MiB adds two 16 MiB slots and, with "
-            "the image reach, still ends below the lowest vmalloc base seen."
+            "The largest observed slide was 128 MiB. A range of 160 MiB adds two 16 MiB slots. "
+            "Even with the image extent included, it ends below the lowest observed vmalloc base."
         ),
     ),
     Threshold(
@@ -1764,7 +1825,8 @@ _KASLR_ENTRIES = (
         gates="Exclusive end of the published i386 linear-map window.",
         reason_kind="measured",
         reason=(
-            "The lowest `high_memory` seen across the corpus; the real value is a machine constant."
+            "This is the lowest `high_memory` value observed in the corpus. The actual value is "
+            "specific to the machine."
         ),
     ),
     Threshold(
@@ -1775,13 +1837,13 @@ _KASLR_ENTRIES = (
         attr="_MIN_PROMOTION_OVERLAP",
         unit="count",
         gates=(
-            "Symbols a vmcoreinfo note must share with kallsyms before its `KERNELOFFSET` is "
-            "promoted."
+            "Minimum number of symbols that a vmcoreinfo note must share with kallsyms before "
+            "Pakunoda promotes its `KERNELOFFSET`."
         ),
         reason_kind="code",
         reason=(
-            "With one shared symbol the agreement check cannot fail; two is the smallest set in "
-            "which deltas can disagree."
+            "With only one shared symbol, the agreement check always passes. Two symbols are the "
+            "minimum needed to detect conflicting deltas."
         ),
     ),
     Threshold(
@@ -1791,11 +1853,14 @@ _KASLR_ENTRIES = (
         module=_REGISTRY,
         attr="X86_64.default_stext",
         unit="VA",
-        gates="`_stext` of an x86_64 kernel without KASLR; the slide is read against it.",
+        gates=(
+            "Reference `_stext` address for calculating the x86_64 slide, taken from a kernel "
+            "without KASLR."
+        ),
         reason_kind="kernel",
         reason=(
-            "`__START_KERNEL_map` plus the default `CONFIG_PHYSICAL_START` of 0x1000000, which the "
-            "code says all major distributions keep."
+            "Add the default `CONFIG_PHYSICAL_START` of 0x1000000 to `__START_KERNEL_map`. "
+            "According to the code, all major distributions retain this default."
         ),
         kernel_link=_k("PHYSICAL_START", "arch/x86/Kconfig", 2096),
     ),
@@ -1806,12 +1871,12 @@ _KASLR_ENTRIES = (
         module=_REGISTRY,
         attr="AARCH64.default_stext",
         unit="VA",
-        gates="`_stext` of an arm64 kernel without KASLR, for `VA_BITS=48` after 6.6.",
+        gates="Address of `_stext` on arm64 without KASLR for `VA_BITS=48` after 6.6.",
         reason_kind="kernel",
         reason=(
-            "`KIMAGE_VADDR` (`MODULES_END`, with the 2 GiB `MODULES_VSIZE`) plus the 64 KiB "
-            "`_text`-to-`_stext` offset. The code calls it the most common layout; other widths "
-            "and releases link elsewhere."
+            "Add the 64 KiB offset between `_text` and `_stext` to `KIMAGE_VADDR` (`MODULES_END` "
+            "with a 2 GiB `MODULES_VSIZE`). The code identifies this as the most common layout. "
+            "Other address widths and kernel releases use different link addresses."
         ),
         kernel_link=_k("KIMAGE_VADDR", "arch/arm64/include/asm/memory.h", 46),
     ),
@@ -1825,8 +1890,8 @@ _KASLR_ENTRIES = (
         gates="Offset subtracted from `_stext` to recover `_text` when `_text` is absent.",
         reason_kind="kernel",
         reason=(
-            "`.head.text` opens at `_text` and `.text`, where `_stext` sits, is aligned to "
-            "`SEGMENT_ALIGN` (64 KiB)."
+            "The `.head.text` section starts at `_text`. The kernel aligns `.text`, which starts "
+            "at `_stext`, to `SEGMENT_ALIGN` (64 KiB)."
         ),
         kernel_link=_k("_stext", "arch/arm64/kernel/vmlinux.lds.S", 174),
     ),
@@ -1840,8 +1905,8 @@ _KASLR_ENTRIES = (
         gates="Older of the two i386 `_text` link bases the scanner tries.",
         reason_kind="measured",
         reason=(
-            "`PAGE_OFFSET` plus the old 1 MiB `CONFIG_PHYSICAL_START` default; 2.6.26 links "
-            "`_text` there. The current kernel source no longer shows that default."
+            "Linux 2.6.26 links `_text` at `PAGE_OFFSET` plus the former `CONFIG_PHYSICAL_START` "
+            "default of 1 MiB. This default no longer appears in the current kernel source."
         ),
     ),
     Threshold(
@@ -1851,7 +1916,10 @@ _KASLR_ENTRIES = (
         module=_X86_32,
         attr="_X86_32_MODERN_LINK_BASE",
         unit="VA",
-        gates="Current i386 `_text` link base, the only one offered from 4.19 on.",
+        gates=(
+            "Current i386 link base for `_text`. From 4.19 onwards, the scanner tries only this "
+            "base."
+        ),
         reason_kind="kernel",
         reason="`PAGE_OFFSET` (0xC0000000) plus the 16 MiB default `CONFIG_PHYSICAL_START`.",
         kernel_link=_k("PHYSICAL_START", "arch/x86/Kconfig", 2096),
@@ -1863,15 +1931,19 @@ _KASLR_ENTRIES = (
         module="pakunoda.core.percpu_frame",
         attr="MIN_EVIDENCE",
         unit="count",
-        gates="Independent pieces of evidence a per-CPU section base needs before it is used.",
+        gates=(
+            "Minimum number of independent observations required to establish a per-CPU section "
+            "base."
+        ),
         reason_kind="heuristic",
         reason=(
-            "Two, so a single witness (one name collision between a BTF variable and an unrelated "
-            "kernel symbol) can never set the frame on its own."
+            "Requiring two observations prevents a single name collision between a BTF variable "
+            "and an unrelated kernel symbol from determining the address frame."
         ),
         breaks_if=(
-            "Too small (1): one name collision sets the per-CPU frame. Too large: a kernel with "
-            "few per-CPU witnesses gets no frame and the section is refused."
+            "With a minimum of 1, a name collision can establish the per-CPU frame. A high "
+            "minimum can leave kernels that provide little per-CPU evidence without a frame, "
+            "causing Pakunoda to reject the section."
         ),
     ),
     Threshold(
@@ -1882,17 +1954,20 @@ _KASLR_ENTRIES = (
         attr="MIN_AGREEING_ANCHORS",
         unit="count",
         gates=(
-            "Distinct kallsyms anchors that must propose the same base before a BTF DATASEC "
-            "section's variables are placed; any disagreement refuses the section."
+            "Number of distinct kallsyms anchors that must yield the same base before Pakunoda "
+            "places the variables of a BTF DATASEC section. Any disagreement rules out the "
+            "section."
         ),
         reason_kind="heuristic",
         reason=(
-            "One anchor is always consistent with itself; two independent anchors agreeing to the "
-            "byte is the smallest coincidence that means something (module comment)."
+            "A single anchor always agrees with itself. As the module comment explains, a "
+            "meaningful comparison requires at least two independent anchors that agree to the "
+            "byte."
         ),
         breaks_if=(
-            "Too small (1): one name collision places every variable of the section. Too large: a "
-            "section with few named globals in kallsyms is refused."
+            "A minimum of 1 lets one name collision determine the location of every variable in "
+            "the section. A high minimum can exclude sections for which kallsyms lists few "
+            "globals."
         ),
     ),
     Threshold(
@@ -1903,7 +1978,7 @@ _KASLR_ENTRIES = (
         unit="bytes",
         gates="Offset of `image_size` (`_end - _text`) in the arm64 Image header.",
         reason_kind="kernel",
-        reason="Fixed by `struct arm64_image_header`, the boot protocol's Image header.",
+        reason="The boot protocol defines the offset in `struct arm64_image_header`.",
         kernel_link=KernelLink("image_size", "arch/arm64/include/asm/image.h", 48),
     ),
     Threshold(
@@ -1914,7 +1989,7 @@ _KASLR_ENTRIES = (
         unit="bytes",
         gates="Offset of the `ARM\\x64` magic word in the arm64 Image header.",
         reason_kind="kernel",
-        reason="Fixed by `struct arm64_image_header`, the boot protocol's Image header.",
+        reason="The boot protocol defines the offset in `struct arm64_image_header`.",
         kernel_link=KernelLink("magic", "arch/arm64/include/asm/image.h", 53),
     ),
 )
@@ -1932,9 +2007,9 @@ _INIT_TASK_ENTRIES = (
         gates="Largest plausible distance from `_stext` to `init_task`.",
         reason_kind="measured",
         reason=(
-            "2.5 times the largest gap measured across the ground-truth profiles (51.2 MiB, "
-            "arm64 6.8); it separates the running kernel from a second, never-booted copy of "
-            "the image."
+            "The limit is 2.5 times the largest gap measured in the ground-truth profiles (51.2 "
+            "MiB on arm64 6.8). It distinguishes the running kernel from a second copy of the "
+            "image that never booted."
         ),
         measurement="stext_to_init_task",
     ),
@@ -1946,13 +2021,13 @@ _INIT_TASK_ENTRIES = (
         attr="MAX_TASK_STRUCT_SIZE",
         unit="bytes",
         gates=(
-            "Upper bound on `task_struct` size when matching self-pointers and windows to a base."
+            "Maximum `task_struct` size used when matching self-pointers and windows to a base."
         ),
         reason_kind="measured",
         reason=(
-            "The largest `task_struct` in the corpus is 14,016 bytes (x86_64 6.14), so the size "
-            "headroom is 2 %; the positions it bounds precede `thread`, which `sched.h` requires "
-            "to be last on x86, and sit kilobytes below it."
+            "The largest `task_struct` in the corpus is 14,016 bytes (x86_64 6.14), leaving a "
+            "margin of 2 %. The positions subject to this limit lie several kilobytes before "
+            "`thread`, which `sched.h` requires to be the last member on x86."
         ),
         measurement="task_struct_size",
     ),
@@ -1963,11 +2038,11 @@ _INIT_TASK_ENTRIES = (
         module=_INIT_TASK,
         attr="VALIDATOR_BACKWARD_SPAN",
         unit="bytes",
-        gates="How far before a `task_struct` base a validated candidate may lie.",
+        gates="Maximum distance a validated candidate may precede the base of a `task_struct`.",
         reason_kind="code",
         reason=(
-            "The validator only looks this far back from `comm`, so as an admissibility bound it "
-            "can never reject a true candidate."
+            "The validator looks no further back from `comm` than this distance, so the limit "
+            "cannot exclude a genuine candidate."
         ),
     ),
     Threshold(
@@ -1977,12 +2052,16 @@ _INIT_TASK_ENTRIES = (
         module=_INIT_TASK,
         attr="MIN_VALIDATOR_BACKWARD_SPAN",
         unit="bytes",
-        gates="Smallest backward window from `comm` the validator will read.",
+        gates="Minimum size of the window the validator reads backwards from `comm`.",
         reason_kind="heuristic",
-        reason="Shared notion of too short to hold a `pid`; the value is not derived.",
+        reason=(
+            "The checks share this lower limit for a window large enough to contain `pid`. The "
+            "code gives no derivation."
+        ),
         breaks_if=(
-            "Too large: a donor stating a small `task_struct` cannot narrow the window. "
-            "Too small: a window that cannot hold `pid` is read and never matches."
+            "A high minimum prevents a donor with a small `task_struct` from narrowing the "
+            "window. A low one permits reads of windows too short to contain `pid`, which cannot "
+            "match."
         ),
     ),
     Threshold(
@@ -1993,9 +2072,12 @@ _INIT_TASK_ENTRIES = (
         attr="COMM_TO_PID_DISTANCE_RANGE",
         index=0,
         unit="bytes",
-        gates="Low end of the typical `offsetof(comm) - offsetof(pid)` (logged, not a gate).",
+        gates=(
+            "Lower end of the typical `offsetof(comm) - offsetof(pid)` range. Pakunoda logs it "
+            "without using it to accept or reject a candidate."
+        ),
         reason_kind="measured",
-        reason="Across the ground-truth corpus; the low end comes from i386.",
+        reason="The lowest value in the ground-truth corpus comes from i386.",
     ),
     Threshold(
         key="comm-to-pid-max",
@@ -2005,9 +2087,12 @@ _INIT_TASK_ENTRIES = (
         attr="COMM_TO_PID_DISTANCE_RANGE",
         index=1,
         unit="bytes",
-        gates="High end of the typical `offsetof(comm) - offsetof(pid)` (logged, not a gate).",
+        gates=(
+            "Upper end of the typical `offsetof(comm) - offsetof(pid)` range. Pakunoda logs it "
+            "without using it to accept or reject a candidate."
+        ),
         reason_kind="measured",
-        reason="Across the ground-truth corpus.",
+        reason="The value comes from the ground-truth corpus.",
     ),
     Threshold(
         key="sweep-backward-span",
@@ -2015,11 +2100,11 @@ _INIT_TASK_ENTRIES = (
         module=_INIT_TASK,
         attr="_SWEEP_BACKWARD_SPAN",
         unit="bytes",
-        gates="How far below the validated candidate the self-pointer sweep reaches.",
+        gates="Search distance below the validated candidate for self-pointers.",
         reason_kind="measured",
         reason=(
-            "Covers `offsetof(task_struct, pid)`; the largest offset seen leaves about 1.5x "
-            "headroom."
+            "The window covers `offsetof(task_struct, pid)` and is about 1.5 times the largest "
+            "observed offset."
         ),
     ),
     Threshold(
@@ -2028,14 +2113,15 @@ _INIT_TASK_ENTRIES = (
         module=_INIT_TASK,
         attr="_SWEEP_FORWARD_SPAN",
         unit="bytes",
-        gates="How far past `comm` the self-pointer sweep runs.",
+        gates="Distance searched beyond `comm` for self-pointers.",
         reason_kind="heuristic",
         reason=(
-            "Covers the late-struct `list_head` fields Stage A votes on; inherited, not calibrated."
+            "Stage A uses the `list_head` fields near the end of the structure for voting. The "
+            "inherited limit covers these fields but has not been calibrated."
         ),
         breaks_if=(
-            "Too small: the late `list_head` fields fall outside and Stage A has fewer "
-            "votes. Too large: the next object's self-pointers vote too."
+            "A narrow window excludes the last `list_head` fields and reduces the number of votes "
+            "in Stage A. A wide one can include self-pointers from the next object."
         ),
     ),
     Threshold(
@@ -2044,12 +2130,12 @@ _INIT_TASK_ENTRIES = (
         module=_INIT_TASK,
         attr="_MAX_SWEEP_WINDOW",
         unit="bytes",
-        gates="Sanity ceiling on the whole sweep window for callers other than the main path.",
+        gates="Maximum size of the entire search window for callers outside the main path.",
         reason_kind="heuristic",
-        reason="Inherited slack, not a derivation.",
+        reason="The margin comes from an earlier implementation and has no derivation.",
         breaks_if=(
-            "Too small: a legitimate caller's window is refused. Too large: a bad "
-            "caller reads a wide span before it is refused."
+            "A low maximum can exclude a valid window. A high maximum lets an invalid request "
+            "read a large region before the check rejects it."
         ),
     ),
     Threshold(
@@ -2059,9 +2145,9 @@ _INIT_TASK_ENTRIES = (
         module=_INIT_TASK,
         attr="SELF_BASE_SEARCH_BACKWARD",
         unit="bytes",
-        gates="How far below a `swapper/0` hit the struct base is searched.",
+        gates="Search distance below a `swapper/0` match for the base of the structure.",
         reason_kind="measured",
-        reason="`comm` sits 1.2-3.2 KB into `task_struct` on the corpus kernels.",
+        reason="Across the corpus, `comm` lies 1.2–3.2 KB from the start of `task_struct`.",
     ),
     Threshold(
         key="self-base-search-forward",
@@ -2070,7 +2156,7 @@ _INIT_TASK_ENTRIES = (
         module=_INIT_TASK,
         attr="SELF_BASE_SEARCH_FORWARD",
         unit="bytes",
-        gates="Nearest a candidate base may sit to the `comm` hit.",
+        gates="Minimum distance between a candidate base and the `comm` match.",
         reason_kind="code",
         reason="`comm` is never inside the first cache line of `task_struct`.",
     ),
@@ -2081,7 +2167,10 @@ _INIT_TASK_ENTRIES = (
         module=_INIT_TASK,
         attr="SELF_BASE_SIZE_BOUND",
         unit="bytes",
-        gates="Distance within which a pointer to a candidate base counts as inside the struct.",
+        gates=(
+            "Distance within which a reference to a candidate base counts as internal to the "
+            "structure."
+        ),
         reason_kind="code",
         reason="`MAX_TASK_STRUCT_SIZE` rounded up to 16 KiB.",
         measurement="task_struct_size",
@@ -2098,10 +2187,13 @@ _INIT_TASK_ENTRIES = (
             "struct."
         ),
         reason_kind="heuristic",
-        reason="Children of PID 0 hold `real_parent == &init_task`; the width is not derived.",
+        reason=(
+            "For children of PID 0, `real_parent == &init_task`. The code does not derive the "
+            "window width."
+        ),
         breaks_if=(
-            "Too small: no child of PID 0 is in reach and the running copy finds no "
-            "external reference. Too large: costs a wider read per candidate."
+            "If no child of PID 0 lies within the window, the running copy receives no external "
+            "reference. A wider window increases the amount of data read per candidate."
         ),
     ),
     Threshold(
@@ -2110,12 +2202,17 @@ _INIT_TASK_ENTRIES = (
         module=_INIT_TASK,
         attr="_SELF_BASE_MIN_SPAN",
         unit="bytes",
-        gates="Smallest external window kept when a read crosses a physical-range boundary.",
+        gates=(
+            "Minimum external search window retained when a read crosses a physical memory range "
+            "boundary."
+        ),
         reason_kind="heuristic",
-        reason="Below this the struct itself may not fit; the value is not derived.",
+        reason=(
+            "A smaller window may not contain the entire structure. The code gives no derivation."
+        ),
         breaks_if=(
-            "Too large: the window is not narrowed and the read fails at the boundary. Too small: "
-            "the struct may not fit."
+            "A high minimum can prevent the window from shrinking enough for the read to succeed "
+            "at the boundary. A low one can leave too little room for the structure."
         ),
     ),
     Threshold(
@@ -2125,11 +2222,11 @@ _INIT_TASK_ENTRIES = (
         module=_INIT_TASK,
         attr="SELF_BASE_MIN_SELF_POINTERS",
         unit="count",
-        gates="Self-pointers a base needs when nothing else places it.",
+        gates="Minimum number of self-pointers required when no other evidence locates the base.",
         reason_kind="measured",
         reason=(
-            "`real_parent`, `parent` and `group_leader` all hold `&init_task`; the true base "
-            "scores 3 and others at most 2."
+            "The fields `real_parent`, `parent` and `group_leader` all contain `&init_task`. The "
+            "correct base therefore receives 3 votes, while other bases receive at most 2."
         ),
     ),
     Threshold(
@@ -2138,11 +2235,14 @@ _INIT_TASK_ENTRIES = (
         module=_INIT_TASK,
         attr="SELF_BASE_MIN_READBACK_POINTERS",
         unit="count",
-        gates="Self-pointers a base needs when a symbol or the page tables already place it.",
+        gates=(
+            "Minimum number of self-pointers required when a symbol or the page tables already "
+            "locate the base."
+        ),
         reason_kind="code",
         reason=(
-            "That evidence pins the base, so the count only has to show a task head (two empty "
-            "`list_head`s)."
+            "Since this evidence establishes the base, the count only needs to confirm the head "
+            "of a task structure (two empty `list_head` objects)."
         ),
     ),
     Threshold(
@@ -2151,9 +2251,9 @@ _INIT_TASK_ENTRIES = (
         module=_INIT_TASK,
         attr="SELF_BASE_MIN_EXTERNAL_REFS",
         unit="count",
-        gates="References from outside the struct a verdict needs.",
+        gates="Minimum number of external references required to identify the running copy.",
         reason_kind="code",
-        reason="A copy nobody points at is a never-booted image, not the running one.",
+        reason="A copy with no incoming references belongs to a kernel image that never booted.",
     ),
     Threshold(
         key="init-task-comm-hits",
@@ -2162,12 +2262,15 @@ _INIT_TASK_ENTRIES = (
         module=_INIT_TASK,
         attr="DEFAULT_MAX_HITS",
         unit="count",
-        gates="`comm` hits scored by default.",
+        gates="Number of `comm` matches scored by default.",
         reason_kind="heuristic",
-        reason="An image can hold several kernel copies; the count is not derived.",
+        reason=(
+            "A memory image can contain several kernel copies. The code gives no derivation for "
+            "the count."
+        ),
         breaks_if=(
-            "Too small: the running copy is behind the cap and never scored. Too large: more "
-            "candidates are scored."
+            "A low limit may exclude the running copy from scoring. A higher limit increases the "
+            "number of candidates to score."
         ),
     ),
     Threshold(
@@ -2177,12 +2280,16 @@ _INIT_TASK_ENTRIES = (
         module=_INIT_TASK,
         attr="MAX_BARE_COMM_HITS",
         unit="count",
-        gates="Bare `swapper` comm hits kept (`swapper/0` hits are never capped).",
+        gates=(
+            "Maximum number of matches retained for the bare task name `swapper`. Matches for "
+            "`swapper/0` have no limit."
+        ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: on a 2.6-era kernel, whose idle task is bare `swapper`, the real "
-            "hit is dropped behind decoys. Too large: more candidates are scored."
+            "On kernels from the 2.6 series, the idle task can have the name `swapper`. If decoys "
+            "fill the quota first, Pakunoda drops the genuine match. A higher limit increases the "
+            "number of candidates to score."
         ),
     ),
     Threshold(
@@ -2195,13 +2302,14 @@ _INIT_TASK_ENTRIES = (
         where="init_task.py:2237",
         unit="bytes",
         gates=(
-            "Alignment an `init_task` base must have; the field vote and the heuristic strategy "
-            "apply the same test."
+            "Required alignment of the `init_task` base. The field vote and the heuristic "
+            "strategy use the same test."
         ),
         reason_kind="kernel",
         reason=(
-            "`init_task` is declared `__aligned(L1_CACHE_BYTES)`, 64 bytes on x86_64 and most "
-            "arm64 builds. An i386 build with a 32-byte cache line can place it off this grid."
+            "The kernel declares `init_task` with `__aligned(L1_CACHE_BYTES)`. The alignment is "
+            "64 bytes on x86_64 and most arm64 builds. On i386, a 32-byte cache line can place "
+            "the object between these boundaries."
         ),
         kernel_link=_k("init_task", "init/init_task.c", 65),
     ),
@@ -2215,15 +2323,15 @@ _INIT_TASK_ENTRIES = (
         where="init_task.py:1461",
         unit="count",
         gates=(
-            "Self-pointing list heads that must agree on one page-multiple image delta "
-            "before a comm hit yields a delta; fewer moves on to the next hit."
+            "Minimum number of self-referencing list heads that must agree on an image delta "
+            "aligned to the page size. With fewer matches, the scanner tries the next `comm` "
+            "match."
         ),
         reason_kind="heuristic",
-        reason="No derivation in the code; the docstring states the rule only.",
+        reason="The docstring states the rule without deriving the value.",
         breaks_if=(
-            "Too small: one stale or coincidental self-pointing pair would fix the delta on "
-            "its own. Too large: a kernel with few empty list heads in the sweep window "
-            "yields no delta from the real copy."
+            "A low minimum lets a single stale or coincidental pair determine the delta. A high "
+            "one can exclude the running copy when the window contains few empty list heads."
         ),
     ),
     Threshold(
@@ -2234,12 +2342,13 @@ _INIT_TASK_ENTRIES = (
         literal=200,
         where="init_task.py:2361",
         unit="bytes",
-        gates="Smallest distance below a PID hit the heuristic base search tries.",
+        gates="Minimum distance below a PID match at which the heuristic tests a candidate base.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too large: on a kernel whose `pid` sits near the top of `task_struct` the true base "
-            "is never scored. Too small: more bases are scored and a wrong one can win."
+            "A large minimum excludes the correct base if `pid` is near the start of "
+            "`task_struct`. A smaller minimum adds candidates, one of which may outscore the "
+            "correct base."
         ),
     ),
     Threshold(
@@ -2250,14 +2359,12 @@ _INIT_TASK_ENTRIES = (
         literal=3200,
         where="init_task.py:2361",
         unit="bytes",
-        gates=(
-            "Exclusive upper end of the distances below a PID hit the heuristic base search tries."
-        ),
+        gates=("Exclusive upper bound on the distance searched below a PID match for the base."),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: on a kernel whose `pid` sits deeper in `task_struct` the true base is "
-            "never scored. Too large: more bases are scored and a wrong one can win."
+            "A low bound excludes the correct base if `pid` lies further into `task_struct`. A "
+            "high one adds candidates, one of which may outscore the correct base."
         ),
     ),
     Threshold(
@@ -2268,12 +2375,14 @@ _INIT_TASK_ENTRIES = (
         literal=256,
         where="init_task.py:1575",
         unit="count",
-        gates="Hits kept per `swapper` comm pattern when hit groups are gathered.",
+        gates=(
+            "Number of matches retained per `swapper` task name pattern when grouping the results."
+        ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: page-cache and log copies of the string fill the cap before the live "
-            "`init_task.comm`. Too large: more hits are scored."
+            "A low limit lets page-cache and log copies fill the quota before the scanner reaches "
+            "the live `init_task.comm`. A higher limit increases the number of matches to score."
         ),
     ),
 )
@@ -2288,7 +2397,7 @@ _LAYOUT_ENTRIES = (
         module="pakunoda.core.layout_claims",
         attr="TASK_COMM_LEN",
         unit="bytes",
-        gates="Size of `task_struct.comm` every solver reads and claims.",
+        gates="Size of `task_struct.comm` that each solver reads and claims.",
         reason_kind="kernel",
         reason="`TASK_COMM_LEN`, fixed since 2.6.",
         kernel_link=_k("TASK_COMM_LEN", "include/linux/sched.h", 306),
@@ -2301,16 +2410,15 @@ _LAYOUT_ENTRIES = (
         attr="WINDOW_CAP",
         unit="bytes",
         gates=(
-            "Widest window scanned past an anchored instance's base when kallsyms has no closer "
-            "neighbour."
+            "Maximum search distance from the base of an anchored instance if kallsyms lists no "
+            "closer neighbour."
         ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         measurement="task_struct_size",
         breaks_if=(
-            "Too small: members near the end of a large `task_struct` fall outside the "
-            "window and are not placed. Too large: the window runs into the next object "
-            "and its words can vote."
+            "A short window excludes members near the end of a large `task_struct`. A long one "
+            "can include words from the next object in the vote."
         ),
     ),
     Threshold(
@@ -2320,11 +2428,15 @@ _LAYOUT_ENTRIES = (
         module="pakunoda.pipeline_stages.layout_leg",
         attr="TEXT_ONLY_DATA_SHARE",
         unit="ratio",
-        gates="Share of data-type letters below which a kallsyms table counts as text-only.",
+        gates=(
+            "Fraction of data symbol type letters below which Pakunoda classifies kallsyms as "
+            "text-only."
+        ),
         reason_kind="measured",
         reason=(
-            "`KALLSYMS_ALL=n` tables carry at most one data letter and full tables about half; 1 %"
-            " sits two orders below any full table."
+            "A `KALLSYMS_ALL=n` table contains at most one data letter. In a full table, about "
+            "half the symbols have data letters. The 1 % threshold lies roughly two orders of "
+            "magnitude below the share in a full table."
         ),
     ),
     Threshold(
@@ -2334,11 +2446,14 @@ _LAYOUT_ENTRIES = (
         module=_DERIVED,
         attr="CHUNK_BYTES",
         unit="bytes",
-        gates="Most bytes one image read is asked for, which also caps one decoded function body.",
+        gates=(
+            "Maximum number of bytes per image read. This also limits the size of a function body "
+            "that can be decoded in one read."
+        ),
         reason_kind="code",
         reason=(
-            "Tier A's own read bound; a span is read in chunks of this size and stops at the "
-            "first short or failed read."
+            "Tier A reads a range in chunks of this size and stops at the first short or failed "
+            "read."
         ),
     ),
     Threshold(
@@ -2347,12 +2462,12 @@ _LAYOUT_ENTRIES = (
         module=_DERIVED,
         attr="DATA_SCAN_CAP",
         unit="bytes",
-        gates="How far past `_etext` the data scan for the `init_mm.pgd` word reaches.",
+        gates="Distance searched beyond `_etext` for the `init_mm.pgd` word.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: `init_mm` lies beyond the scan and is not derived. Too large: more decoy "
-            "pgd words are voted on."
+            "A narrow search can miss `init_mm`. A wider search brings more unrelated pgd values "
+            "into the vote."
         ),
     ),
     Threshold(
@@ -2361,12 +2476,15 @@ _LAYOUT_ENTRIES = (
         module=_DERIVED,
         attr="END_CODE_WORDS",
         unit="words",
-        gates="Words from the pgd hit that must hold `_etext` (`init_mm.end_code`).",
+        gates=(
+            "Distance in words from the pgd match within which `_etext` (`init_mm.end_code`) must "
+            "occur."
+        ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: a build with `end_code` further from `pgd` fails. Too large: a stray "
-            "`_etext` word confirms a wrong hit."
+            "A small window excludes builds with a larger gap between `end_code` and `pgd`. A "
+            "large window can let an unrelated `_etext` value confirm an incorrect match."
         ),
     ),
     Threshold(
@@ -2375,12 +2493,14 @@ _LAYOUT_ENTRIES = (
         module=_DERIVED,
         attr="MAX_PGD_WORDS",
         unit="words",
-        gates="Most words an `init_mm` base may sit below `pgd`.",
+        gates="Maximum distance in words from `pgd` back to the base of `init_mm`.",
         reason_kind="heuristic",
-        reason="`pgd` is never the first member; the bound is not derived.",
+        reason=(
+            "The first member is never `pgd`. The code gives no derivation for the upper bound."
+        ),
         breaks_if=(
-            "Too small: a build with more members before `pgd` is missed. Too large: more "
-            "candidate bases compete."
+            "A small limit misses builds with more members before `pgd`. A higher limit increases "
+            "the number of competing bases."
         ),
     ),
     Threshold(
@@ -2390,14 +2510,14 @@ _LAYOUT_ENTRIES = (
         attr="MIN_VOTES",
         unit="count",
         gates=(
-            "Code references the winning `init_mm` base needs (the runner-up may hold at most "
-            "half)."
+            "Minimum number of code references required for the selected `init_mm` base. The next "
+            "candidate may have at most half as many."
         ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too high: a kernel with few referencing functions is refused. Too low: a coincidental"
-            " base wins."
+            "A high minimum can exclude kernels in which few functions reference the base. A low "
+            "minimum lets a coincidental match win."
         ),
     ),
     Threshold(
@@ -2406,12 +2526,12 @@ _LAYOUT_ENTRIES = (
         module=_DERIVED,
         attr="FDT_REACH",
         unit="bytes",
-        gates="How far `fdtab` may lie past `files_struct`'s start.",
+        gates="Maximum offset of `fdt` from the start of `files_struct`.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: `init_files` is not derived on a build with a larger header. Too large: "
-            "unrelated pointers match."
+            "A low limit prevents recovery of `init_files` on builds with a larger header. A high "
+            "limit can admit unrelated pointers."
         ),
     ),
     Threshold(
@@ -2420,10 +2540,15 @@ _LAYOUT_ENTRIES = (
         module=_DERIVED,
         attr="FD_ARRAY_REACH",
         unit="bytes",
-        gates="How far past `fdt` the `fd` pointer may land (`fdt < fd < fdt + FD_ARRAY_REACH`).",
+        gates=(
+            "Maximum reach of the `fd` pointer beyond `fdt` (`fdt < fd < fdt + FD_ARRAY_REACH`)."
+        ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
-        breaks_if="Too small: `init_files` is not derived. Too large: unrelated pointers match.",
+        reason=NO_DERIVATION,
+        breaks_if=(
+            "A low limit prevents recovery of `init_files`. A high one can admit unrelated "
+            "pointers."
+        ),
     ),
     Threshold(
         key="layout-max-raw-bytes",
@@ -2432,11 +2557,12 @@ _LAYOUT_ENTRIES = (
         module="pakunoda.recovery.layout.reads",
         attr="MAX_RAW_BYTES",
         unit="bytes",
-        gates="Most bytes one layout read serves.",
+        gates="Maximum number of bytes returned by a single layout read.",
         reason_kind="code",
         reason=(
-            "Covers the largest struct or inter-symbol window (`task_struct` is under 16 KiB; the "
-            "largest seen is 14,016 bytes on x86_64) and turns a runaway length into a refusal."
+            "The limit covers the largest structure or window between symbols. The reader refuses "
+            "larger requests. A `task_struct` occupies less than 16 KiB. The largest observed "
+            "instance was 14,016 bytes on x86_64."
         ),
         measurement="task_struct_size",
     ),
@@ -2447,11 +2573,11 @@ _LAYOUT_ENTRIES = (
         module="pakunoda.recovery.layout.reads",
         attr="DTB_PROBE_WORDS",
         unit="words",
-        gates="Words of `init_mm` the DTB derivation examines.",
+        gates="Number of words examined in `init_mm` to derive the DTB.",
         reason_kind="measured",
         reason=(
-            "`mm_struct.pgd` sits within the first 128 bytes on every ground-truth build (2.6.26 "
-            "to 6.8)."
+            "On all ground-truth builds from 2.6.26 to 6.8, `mm_struct.pgd` lies within the first "
+            "128 bytes."
         ),
     ),
     Threshold(
@@ -2461,12 +2587,12 @@ _LAYOUT_ENTRIES = (
         module=_POPULATION,
         attr="MIN_TASKS",
         unit="count",
-        gates="Tasks a ring must hold before its invariants mean anything.",
+        gates="Minimum number of tasks needed to assess the ring invariants.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too high: a small system's ring is never used. Too low: a short wrong ring satisfies "
-            "the invariants by chance."
+            "A high minimum excludes task rings on small systems. A low one allows a short, "
+            "unrelated ring to satisfy the invariants by chance."
         ),
     ),
     Threshold(
@@ -2476,12 +2602,12 @@ _LAYOUT_ENTRIES = (
         module=_POPULATION,
         attr="MAX_TASKS",
         unit="count",
-        gates="Tasks the ring walk follows before it is no task list.",
+        gates="Maximum number of tasks the walk visits before rejecting the ring as a task list.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: a busy host's real ring is refused. Too large: a non-closing walk runs "
-            "longer."
+            "A low maximum can exclude the task ring of a busy host. A high maximum prolongs a "
+            "walk that never returns to its starting point."
         ),
     ),
     Threshold(
@@ -2490,12 +2616,13 @@ _LAYOUT_ENTRIES = (
         module=_POPULATION,
         attr="EPSILON",
         unit="ratio",
-        gates="Share of the ring allowed to fail an invariant (tasks caught mid-exit).",
+        gates="Fraction of tasks allowed to violate an invariant, for example during exit.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: a live capture with exiting tasks is refused. Too large: a wrong offset "
-            "survives on most tasks."
+            "A low tolerance can exclude a live capture that includes tasks in the process of "
+            "exiting. A high tolerance allows an incorrect offset to pass if it matches most "
+            "tasks."
         ),
     ),
     Threshold(
@@ -2505,11 +2632,11 @@ _LAYOUT_ENTRIES = (
         module=_POPULATION,
         attr="PID_MAX_LIMIT",
         unit="count",
-        gates="Ceiling no live PID reaches.",
+        gates="Exclusive upper bound on a live PID.",
         reason_kind="kernel",
         reason=(
-            "The kernel's `PID_MAX_LIMIT` (`include/linux/threads.h`) on 64-bit builds; 32-bit "
-            "builds cap lower."
+            "This is the kernel's `PID_MAX_LIMIT` (`include/linux/threads.h`) on 64-bit builds. "
+            "The limit is lower on 32-bit builds."
         ),
         kernel_link=_k("PID_MAX_LIMIT", "include/linux/threads.h", 34),
     ),
@@ -2519,12 +2646,12 @@ _LAYOUT_ENTRIES = (
         module=_POPULATION,
         attr="CRED_WINDOW",
         unit="bytes",
-        gates="`struct cred` bytes examined for the eight uid/gid words.",
+        gates="Number of bytes searched in `struct cred` for the eight UID and GID words.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: the uid/gid octet lies outside on a build with a larger header. Too large:"
-            " other words imitate the octet."
+            "A short search can miss the eight IDs on builds with a larger header. A longer one "
+            "may include other words that resemble these IDs."
         ),
     ),
     Threshold(
@@ -2533,12 +2660,15 @@ _LAYOUT_ENTRIES = (
         module=_POPULATION,
         attr="CRED_CONSISTENT_FRACTION",
         unit="ratio",
-        gates="Share of creds on which the uid/gid octet must be self-consistent.",
+        gates=(
+            "Fraction of credential structures in which the eight UID and GID values must be "
+            "internally consistent."
+        ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too high: setuid processes with mixed ids push a correct offset below it. Too low: a "
-            "wrong offset passes."
+            "A high threshold can exclude the correct offset when setuid processes have different "
+            "IDs. A low one can let an incorrect offset pass."
         ),
     ),
     Threshold(
@@ -2547,12 +2677,14 @@ _LAYOUT_ENTRIES = (
         module=_POPULATION,
         attr="SLOT_WINDOW_PAST_ANCHORS",
         unit="bytes",
-        gates="How far past the last anchored member a candidate slot may lie.",
+        gates=(
+            "Maximum distance from the last anchored member to a candidate slot that follows it."
+        ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: late members are not placed. Too large: more candidate slots compete and "
-            "coincidences grow."
+            "A small limit can exclude members near the end of the structure. A larger limit adds "
+            "competing slots and increases the likelihood of chance matches."
         ),
     ),
     Threshold(
@@ -2574,7 +2706,10 @@ _LAYOUT_ENTRIES = (
         module=_POPULATION,
         attr="PF_WQ_WORKER",
         unit="bit mask",
-        gates="`task_struct.flags` bit a `kworker/` carries and only a kernel thread may carry.",
+        gates=(
+            "Bit in `task_struct.flags` that must be set for `kworker/` tasks and may be set only "
+            "for kernel threads."
+        ),
         reason_kind="kernel",
         reason="The kernel's `PF_WQ_WORKER` (`include/linux/sched.h`), set on workqueue workers.",
         kernel_link=_k("PF_WQ_WORKER", "include/linux/sched.h", 1665),
@@ -2587,8 +2722,8 @@ _LAYOUT_ENTRIES = (
         attr="PF_SUSPEND_TASK",
         unit="bit mask",
         gates=(
-            "Top `task_struct.flags` bit, set on at most one task, so a candidate word must keep "
-            "it clear."
+            "Highest bit in `task_struct.flags`. At most one task can have this bit set, so a "
+            "candidate word must keep it clear."
         ),
         reason_kind="kernel",
         reason=(
@@ -2607,12 +2742,12 @@ _LAYOUT_ENTRIES = (
         gates="Fraction of a model variant's labels an accessor alignment must match.",
         reason_kind="heuristic",
         reason=(
-            "The code calls it provisional, not yet re-pinned from a leave-one-kernel-out "
-            "evaluation."
+            "The code describes the value as provisional. Revalidation with a "
+            "leave-one-kernel-out evaluation is pending."
         ),
         breaks_if=(
-            "Too high: functions that changed shape are refused and members go unplaced. Too low: "
-            "a wrong alignment names offsets."
+            "A high threshold can exclude functions whose structure has changed, leaving members "
+            "unresolved. A low one can assign offsets based on an incorrect alignment."
         ),
     ),
     Threshold(
@@ -2622,15 +2757,15 @@ _LAYOUT_ENTRIES = (
         module=_ACCESSOR_ALIGN,
         attr="MIN_TAU",
         unit="ratio",
-        gates="Instruction-order rank correlation an accessor alignment must reach.",
+        gates="Minimum rank correlation between instruction orders for an accessor alignment.",
         reason_kind="heuristic",
         reason=(
-            "The code calls it provisional, not yet re-pinned from a leave-one-kernel-out "
-            "evaluation."
+            "The code describes the value as provisional. Revalidation with a "
+            "leave-one-kernel-out evaluation is pending."
         ),
         breaks_if=(
-            "Too high: reordered compiler output is refused. Too low: an out-of-order match names "
-            "offsets."
+            "A high threshold can reject instructions reordered by the compiler. A low one may "
+            "assign offsets from an out-of-order match."
         ),
     ),
     Threshold(
@@ -2639,7 +2774,7 @@ _LAYOUT_ENTRIES = (
         module=_ACCESSOR_ALIGN,
         attr="MIN_PAIRS",
         unit="count",
-        gates="Matched pairs an accepted accessor alignment needs.",
+        gates="Minimum number of matched pairs for an accessor alignment.",
         reason_kind="code",
         reason="The rank correlation is undefined below two pairs.",
     ),
@@ -2650,12 +2785,15 @@ _LAYOUT_ENTRIES = (
         attr="MIN_CORROBORATING_ANCHORS",
         unit="count",
         gates=(
-            "Anchor-pinned members a lone function must reproduce for its refusal to report "
-            "corroboration (information only)."
+            "Number of members fixed by anchors that a single function must reproduce for the "
+            "refusal message to report corroboration."
         ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
-        breaks_if="Only changes what a refusal message reports; no claim depends on it.",
+        reason=NO_DERIVATION,
+        breaks_if=(
+            "This value affects only the information in the refusal message. No claim depends on "
+            "it."
+        ),
     ),
     Threshold(
         key="data-ref-sweep-bytes",
@@ -2664,10 +2802,13 @@ _LAYOUT_ENTRIES = (
         module="pakunoda.arch.data_refs",
         attr="MAX_SWEEP_BYTES",
         unit="bytes",
-        gates="How far a whole-body data-reference sweep reads into a function.",
+        gates=(
+            "Number of bytes searched in a function for data references during a full-body scan."
+        ),
         reason_kind="code",
         reason=(
-            "One page, so a caller that does not know the body length can read a single fixed span."
+            "A page provides a fixed read size when the caller does not know the length of the "
+            "function."
         ),
     ),
     Threshold(
@@ -2677,12 +2818,12 @@ _LAYOUT_ENTRIES = (
         module="pakunoda.arch.decode_x86_64",
         attr="MAX_FUNCTION_BYTES",
         unit="bytes",
-        gates="How far the x86_64 decoder looks into a function body.",
+        gates="Maximum number of bytes decoded from the start of an x86_64 function.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: an access late in a long function is not seen. Too large: decoding runs on"
-            " into the next function."
+            "A small limit misses accesses near the end of a long function. A large limit can "
+            "extend the decode into the next function."
         ),
     ),
     Threshold(
@@ -2692,12 +2833,12 @@ _LAYOUT_ENTRIES = (
         module="pakunoda.arch.decode_aarch64",
         attr="MAX_FUNCTION_BYTES",
         unit="bytes",
-        gates="How far the arm64 decoder looks into a function body.",
+        gates="Maximum number of bytes decoded from the start of an arm64 function.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: an access late in a long function is not seen. Too large: decoding runs on"
-            " into the next function."
+            "A small limit misses accesses near the end of a long function. A large limit can "
+            "extend the decode into the next function."
         ),
     ),
 )
@@ -2712,11 +2853,11 @@ _TABLE_ENTRIES = (
         module=_FINGERPRINTS,
         attr="TABLE_SEARCH_SPAN",
         unit="bytes",
-        gates="How far past `_etext` the function-pointer-table anchor search reaches.",
+        gates="Search distance beyond `_etext` for anchors in function pointer tables.",
         reason_kind="measured",
         reason=(
-            "The tables live in `.rodata` after `.text`; 32 MiB is far more than the largest "
-            "distance seen (3.3 MiB, 6.8.5-301.fc40.aarch64)."
+            "The tables reside in `.rodata` after `.text`. The 32 MiB window exceeds the largest "
+            "observed distance by a wide margin (3.3 MiB on 6.8.5-301.fc40.aarch64)."
         ),
         measurement="etext_to_socket_file_ops",
     ),
@@ -2728,15 +2869,17 @@ _TABLE_ENTRIES = (
         attr="_MAX_ANCHOR_HITS",
         unit="count",
         gates=(
-            "Anchor hits past which the table search is inconclusive and the next anchor is tried."
+            "When the number of hits reaches this limit, the scanner discards all hits for "
+            "the current anchor and tries the next one."
         ),
         reason_kind="heuristic",
         reason=(
-            "Past it the anchor is not the rare value the method assumes; the count is not derived."
+            "At this count, the anchor is no longer as rare as the method assumes. The code "
+            "gives no derivation for the limit."
         ),
         breaks_if=(
-            "Too small: a common anchor is abandoned before the real table. Too large: more "
-            "candidates are scored."
+            "With a low limit, the scanner can abandon a common anchor before it reaches the "
+            "correct table. A higher limit increases the number of candidates to score."
         ),
     ),
     Threshold(
@@ -2746,14 +2889,18 @@ _TABLE_ENTRIES = (
         module=_FINGERPRINTS,
         attr="TableSignature.min_agreeing",
         unit="count",
-        gates="Members (anchor included) a table candidate must match by default.",
+        gates=(
+            "Minimum number of matching members in a table candidate by default, including the "
+            "anchor."
+        ),
         reason_kind="heuristic",
         reason=(
-            "Six asks for five corroborating members beyond the anchor; the count is not derived."
+            "A total of six requires five members to corroborate the anchor. The code gives no "
+            "derivation for this number."
         ),
         breaks_if=(
-            "Too high: a build missing some handlers is refused. Too low: a coincidental pointer "
-            "run is accepted."
+            "A high minimum excludes builds that lack some handlers. A low one can admit a "
+            "coincidental sequence of pointers."
         ),
     ),
     Threshold(
@@ -2766,18 +2913,19 @@ _TABLE_ENTRIES = (
         where="recovery/fingerprints.py:316",
         unit="members",
         gates=(
-            "Of the thirteen fingerprinted `sockfs_dentry_operations` members, how many must hold "
-            "the expected value (the `sockfs_dname` anchor or NULL)."
+            "Minimum number of matches among the thirteen members of `sockfs_dentry_operations`. "
+            "The count includes the `sockfs_dname` anchor and the matching NULL entries."
         ),
         reason_kind="heuristic",
         reason=(
-            "Twelve of the members are expected NULL, which is weak evidence, and `d_init` / "
-            "`d_real` exist only from 4.6, so not all thirteen are required; eight is not derived."
+            "Twelve members should contain NULL. Each zero word gives little evidence on its "
+            "own. Older kernels also lack some members. The kernel introduced `d_real` in v4.6 "
+            "and `d_init` in v4.8. The code gives no derivation for the minimum of eight."
         ),
         breaks_if=(
-            "Too small: another `dentry_operations` with mostly NULL slots and a matching anchor "
-            "could pass. Too large: a kernel without the 4.6 members, or with one member set, is "
-            "refused."
+            "A low minimum can admit another `dentry_operations` with a matching anchor and "
+            "mostly NULL slots. A high minimum can exclude layouts that lack a member or "
+            "contain an additional non-NULL entry."
         ),
     ),
     Threshold(
@@ -2790,8 +2938,8 @@ _TABLE_ENTRIES = (
         gates="`super_block.s_magic` value that identifies the sockfs superblock.",
         reason_kind="kernel",
         reason=(
-            "`SOCKFS_MAGIC` is user-visible ABI (`statfs` on a socket reports it), so it cannot "
-            "change."
+            "Applications can read `SOCKFS_MAGIC` through `statfs` on a socket. It is part of the "
+            "user-visible ABI and cannot change."
         ),
         kernel_link=KernelLink("SOCKFS_MAGIC", "include/uapi/linux/magic.h", 89),
     ),
@@ -2802,10 +2950,11 @@ _TABLE_ENTRIES = (
         module=_SOCKFS,
         attr="MIN_SOCKET_FILES",
         unit="count",
-        gates="Socket files that must agree before their shared `f_op` is trusted.",
+        gates="Minimum number of distinct socket files with matching, readable `f_op` values.",
         reason_kind="code",
         reason=(
-            "One file is an observation, two are a vote; a host with a running daemon has dozens."
+            "Two files allow an independent comparison. A host running a daemon typically "
+            "provides dozens."
         ),
     ),
     Threshold(
@@ -2815,15 +2964,15 @@ _TABLE_ENTRIES = (
         module=_SOCKFS,
         attr="MAX_FDS_PER_TASK",
         unit="count",
-        gates="Descriptor slots read from one task's table.",
+        gates="Largest `max_fds` accepted for a descriptor table. Larger tables are skipped.",
         reason_kind="heuristic",
         reason=(
-            "`max_fds` grows by doubling from 64; past this the table is not trusted. The value is"
-            " not derived."
+            "Starting at 64, `max_fds` doubles as the table grows. The code gives no derivation "
+            "for the limit beyond which it rejects the table."
         ),
         breaks_if=(
-            "Too small: a server with many descriptors loses its sockets. Too large: a corrupt "
-            "table is read further."
+            "A low limit may omit sockets on a server with many descriptors. A high limit extends "
+            "the search through a corrupt table."
         ),
     ),
     Threshold(
@@ -2833,11 +2982,11 @@ _TABLE_ENTRIES = (
         module=_SOCKFS,
         attr="MAX_FD_SLOTS",
         unit="count",
-        gates="Descriptor slots read in total.",
+        gates="Maximum total number of slots examined, including empty and unreadable slots.",
         reason_kind="code",
         reason=(
-            "A corrupt `max_fds` cannot turn the walk into a sweep of the dump; the vote is over "
-            "what was seen."
+            "The limit prevents a corrupt `max_fds` from causing a scan of the entire dump. Only "
+            "the observations collected during the walk contribute to the vote."
         ),
     ),
     Threshold(
@@ -2846,14 +2995,15 @@ _TABLE_ENTRIES = (
         module=_HARDWARE,
         attr="_X86_MIN_VALID_GATES",
         unit="count",
-        gates="Well-formed gates a page needs to be accepted as the x86 IDT.",
+        gates="Minimum number of valid gates required to identify a page as the x86 IDT.",
         reason_kind="heuristic",
         reason=(
-            "A real kernel fills all 256 vectors, so 32 is a wide margin; the value is not derived."
+            "A kernel fills all 256 vectors. Requiring only 32 leaves a wide margin, although the "
+            "code does not derive this number."
         ),
         breaks_if=(
-            "Too high: an IDT with damaged gates is missed. Too low: a page that merely opens like"
-            " a gate table passes."
+            "A high minimum can exclude an IDT with damaged gates. A low one can admit a page in "
+            "which only the first entries resemble gates."
         ),
     ),
     Threshold(
@@ -2862,12 +3012,17 @@ _TABLE_ENTRIES = (
         module=_HARDWARE,
         attr="_AARCH64_MIN_MATCHING_SLOTS",
         unit="slots",
-        gates="Vector-table slots that must share a prologue and a clustered branch.",
+        gates=(
+            "Number of vector table slots that must share a prologue and branch to nearby targets."
+        ),
         reason_kind="heuristic",
-        reason="The table has 16 slots and some may differ; the value is not derived.",
+        reason=(
+            "Some of the 16 slots in the table can differ. The code gives no derivation for the "
+            "count."
+        ),
         breaks_if=(
-            "Too high: a kernel with more divergent slots is missed. Too low: unrelated code "
-            "passes as the vector table."
+            "A high minimum excludes kernels with more variation between slots. A low one can "
+            "admit unrelated code as the vector table."
         ),
     ),
     Threshold(
@@ -2876,15 +3031,15 @@ _TABLE_ENTRIES = (
         module=_HARDWARE,
         attr="_AARCH64_CLUSTER_WINDOW",
         unit="bytes",
-        gates="How tightly vector branch targets must cluster.",
+        gates="Maximum spread of the vector branch targets.",
         reason_kind="heuristic",
         reason=(
-            "1 MiB spans the entry trampolines while rejecting scattered noise; the value is not "
-            "derived."
+            "A range of 1 MiB covers the entry trampolines and excludes widely scattered targets. "
+            "The code gives no derivation for this range."
         ),
         breaks_if=(
-            "Too small: entry code spread wider is rejected. Too large: scattered branches count "
-            "as a cluster."
+            "A narrow range excludes entry code distributed over a larger area. A wide one can "
+            "group unrelated branches into a cluster."
         ),
     ),
     Threshold(
@@ -2893,12 +3048,15 @@ _TABLE_ENTRIES = (
         module="pakunoda.recovery.idt_descr",
         attr="_MIN_CONFIRMED_HANDLERS",
         unit="count",
-        gates="Recipe vectors that must confirm by name when any are checkable.",
+        gates=(
+            "Minimum number of vectors in the recipe whose names must match when any names can be "
+            "checked."
+        ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too high: a kernel naming few handlers is refused. Too low: one coincidental name "
-            "confirms a wrong table."
+            "A high minimum excludes kernels that name few handlers. A low minimum allows one "
+            "coincidental name to confirm the wrong table."
         ),
     ),
     Threshold(
@@ -2908,11 +3066,15 @@ _TABLE_ENTRIES = (
         module="pakunoda.recovery.sched_classes",
         attr="MAX_TASKS",
         unit="count",
-        gates="Tasks the scheduling-class ring walk visits before giving up on it closing.",
+        gates=(
+            "Maximum number of tasks per walk of the task ring, including `init_task`. After a "
+            "break, the limit applies separately to each direction."
+        ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: a busy host's ring is refused. Too large: a non-closing walk runs longer."
+            "A low limit may exclude the task ring of a busy host. A high limit prolongs a walk "
+            "that never returns to its starting point."
         ),
     ),
     Threshold(
@@ -2922,12 +3084,15 @@ _TABLE_ENTRIES = (
         module="pakunoda.recovery.sched_classes",
         attr="MIN_HARVESTED_TASKS",
         unit="count",
-        gates="Tasks the two partial walks of a broken ring must harvest together.",
+        gates=(
+            "Minimum number of distinct tasks in the two partial walks of a broken ring combined. "
+            "The count includes `init_task`. An intact ring has no such minimum."
+        ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too high: a broken ring on a small system is refused. Too low: a handful of tasks "
-            "decides the class."
+            "A high minimum excludes broken rings on small systems. A low one lets a few tasks "
+            "determine the class layout."
         ),
     ),
     Threshold(
@@ -2936,12 +3101,15 @@ _TABLE_ENTRIES = (
         module="pakunoda.recovery.sched_classes",
         attr="_MAJORITY_FRACTION",
         unit="ratio",
-        gates="Share of a label's tasks its most common class pointer must hold.",
+        gates=(
+            "Minimum fraction of samples with the same label that must agree on one class pointer."
+        ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too high: a mixed-policy host (RT and fair tasks) is refused. Too low: a minority "
-            "pointer is trusted."
+            "A high threshold can exclude a class after a single priority boost changes one "
+            "task's pointer. A low one may admit a pointer shared by only a minority of the "
+            "tasks with that label."
         ),
     ),
 )
@@ -2956,17 +3124,18 @@ _SYSCALL_ENTRIES = (
         attr="ArraySignature.min_agreeing",
         unit="slots",
         gates=(
-            "Of the twelve fingerprinted `sys_call_table` slots, how many must hold the expected "
-            "handler."
+            "Number of the twelve `sys_call_table` slots in the fingerprint that must contain the "
+            "expected handler."
         ),
         reason_kind="heuristic",
         reason=(
-            "A kernel built without a syscall does not export its handler, so not all twelve are "
-            "required; eight is not derived."
+            "A kernel built without a particular system call does not export its handler. The "
+            "check therefore accepts fewer than twelve matches. The code gives no derivation for "
+            "the choice of eight."
         ),
         breaks_if=(
-            "Too high: a kernel built without some syscalls is refused. Too low: another pointer "
-            "table passes."
+            "A high minimum excludes kernels that omit some system calls. A low minimum can admit "
+            "another pointer table."
         ),
     ),
     Threshold(
@@ -2976,12 +3145,16 @@ _SYSCALL_ENTRIES = (
         module="pakunoda.recovery.sys_call_table_end",
         attr="MAX_PADDING_WORDS",
         unit="words",
-        gates="How many words past the table end the next object is looked for.",
+        gates=(
+            "Number of words checked for the next object, starting at the first word after "
+            "the last entry in `sys_call_table`."
+        ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: alignment padding hides the next object and the length is not read. Too "
-            "large: a later object is taken as the end."
+            "A short search can miss `vdso_mapping` after alignment padding. Pakunoda then "
+            "places its own marker at the measured end of the table. A longer search risks "
+            "selecting an unrelated object."
         ),
     ),
     Threshold(
@@ -2991,9 +3164,13 @@ _SYSCALL_ENTRIES = (
         module=_NAME_FREE,
         attr="MIN_STUB_RUN",
         unit="slots",
-        gates="Shortest run of one stub value the name-free prefilter keeps.",
+        gates="Default minimum run of identical stub pointers for the name-free search.",
         reason_kind="code",
-        reason="Below the longest pinned block of the x86_64 and arm64 native rows.",
+        reason=(
+            "For each applicable row, Pakunoda measures its longest block of pinned slots. The "
+            "minimum run is the smaller of 64 and the shortest of these lengths. Both native "
+            "rows (x86_64 and arm64) have blocks of more than 64 slots."
+        ),
     ),
     Threshold(
         key="sys-call-table-distinct-fraction",
@@ -3001,12 +3178,15 @@ _SYSCALL_ENTRIES = (
         module=_NAME_FREE,
         attr="MIN_DISTINCT_FRACTION",
         unit="ratio",
-        gates="Share of assigned slots that must be distinct handlers.",
+        gates=(
+            "Minimum ratio of distinct handler addresses to entries after excluding all "
+            "occurrences of the stub."
+        ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too high: a table with aliased handlers is refused. Too low: a repetitive pointer "
-            "array passes."
+            "A high threshold can exclude a table with aliased handlers. A low one can admit a "
+            "repetitive pointer array."
         ),
     ),
     Threshold(
@@ -3015,13 +3195,17 @@ _SYSCALL_ENTRIES = (
         module=_NAME_FREE,
         attr="MAX_TABLE_SLOTS",
         unit="slots",
-        gates="Most slots a candidate table may span before its length is read off.",
+        gates=("Maximum number of slots to inspect for a row without an explicit ABI size limit."),
         reason_kind="heuristic",
-        reason="Not derived in the code. The largest table seen spans at most 549 slots on x86_64.",
+        reason=(
+            "The code gives no derivation. The distance to the next symbol gives only an "
+            "upper bound on the table length, as it can include padding. The largest span in the "
+            "sample occurs on x86_64."
+        ),
         measurement="sys_call_table_slots",
         breaks_if=(
-            "Too small: a future table with more syscalls is cut. Too large: a scan runs on past "
-            "the table end."
+            "A short search can miss the first word outside text and leave the length unknown. "
+            "A larger limit can require more readable memory beyond the table."
         ),
     ),
     Threshold(
@@ -3030,12 +3214,12 @@ _SYSCALL_ENTRIES = (
         module=_NAME_FREE,
         attr="STUB_READ_BYTES",
         unit="bytes",
-        gates="Bytes read for a stub body and its one callee.",
+        gates="Number of bytes read for the body of a stub and its single callee.",
         reason_kind="heuristic",
-        reason="A stub is a few words; the value is not derived.",
+        reason="A stub occupies a few words. The code gives no derivation for the exact limit.",
         breaks_if=(
-            "Too small: a stub with a longer prologue is not recognised. Too large: more decoding "
-            "per slot."
+            "A short read can miss a stub with a longer prologue. A longer read requires more "
+            "decoding per slot."
         ),
     ),
 )
@@ -3054,9 +3238,10 @@ _EXPORT_ENTRIES = (
             gates=f"Radius {step + 1} of the banner-local search for `__ksymtab_strings`.",
             reason_kind="code",
             reason=(
-                "The banner and `__ksymtab_strings` both live in `.rodata`, which FG_KASLR does "
-                "not randomise; 8 MB matches `ORIENTATION_RADIUS`, 64 MB the widest kallsyms hint "
-                "radius, and a miss only widens the search to the whole image."
+                "Both the banner and `__ksymtab_strings` reside in `.rodata`, which FG_KASLR does "
+                "not randomise. The 8 MB radius matches `ORIENTATION_RADIUS`, while 64 MB matches "
+                "the widest kallsyms hint radius. If neither search succeeds, the scanner "
+                "examines the entire image."
             ),
         )
         for step in range(2)
@@ -3070,8 +3255,8 @@ _EXPORT_ENTRIES = (
         gates="Step between candidate `__ksymtab` table starts.",
         reason_kind="kernel",
         reason=(
-            "An `s32` field is 4-aligned; the `abs64` sweep tightens to pointer alignment on top "
-            "of it."
+            "An `s32` field requires 4-byte alignment. The `abs64` scan additionally requires "
+            "pointer alignment."
         ),
     ),
     Threshold(
@@ -3081,11 +3266,14 @@ _EXPORT_ENTRIES = (
         attr="_BLOB_GROWTH",
         unit="factor",
         gates=(
-            "Factor the window read around a strings-blob hit grows by until both run ends are "
-            "proven."
+            "Factor by which the window around a string blob match grows until both ends of the "
+            "run are known."
         ),
         reason_kind="code",
-        reason="Geometric growth keeps the number of reads logarithmic in the blob size.",
+        reason=(
+            "With geometric growth, the number of reads increases logarithmically with the size "
+            "of the blob."
+        ),
     ),
     Threshold(
         key="ksymtab-min-tokens",
@@ -3094,12 +3282,18 @@ _EXPORT_ENTRIES = (
         module=_KSYMTAB,
         attr="_MIN_TOKENS",
         unit="count",
-        gates="Distinct tokens a blob needs to be considered as the export string table.",
+        gates=(
+            "Minimum number of distinct tokens required to consider a blob as a candidate export "
+            "string table."
+        ),
         reason_kind="heuristic",
-        reason="Smaller blobs are more likely coincidental ASCII runs; the value is not derived.",
+        reason=(
+            "Shorter blobs are more likely to be coincidental runs of ASCII characters. The code "
+            "gives no derivation for the minimum."
+        ),
         breaks_if=(
-            "Too high: a small kernel's export table is skipped. Too low: ASCII runs compete as "
-            "candidates."
+            "A high minimum excludes export tables from small kernels. A low one lets unrelated "
+            "ASCII strings compete with valid tables."
         ),
     ),
     Threshold(
@@ -3109,11 +3303,12 @@ _EXPORT_ENTRIES = (
         module=_KSYMTAB,
         attr="_MIN_ANCHORS",
         unit="count",
-        gates="Anchor names a strings blob must carry to be eligible.",
+        gates="Minimum number of anchor names required in a candidate string blob.",
         reason_kind="code",
         reason=(
-            "A real table may carry only two or three anchors (config-dependent), while userspace "
-            "blobs can reach four, so a higher floor buys no safety."
+            "Depending on the configuration, a kernel table may contain only two or three "
+            "anchors. Since a user-space blob can contain four, a higher minimum would provide no "
+            "additional assurance."
         ),
     ),
     Threshold(
@@ -3123,11 +3318,14 @@ _EXPORT_ENTRIES = (
         module=_KSYMTAB,
         attr="_MIN_RUN",
         unit="count",
-        gates="Consecutive valid entries a candidate `__ksymtab` must decode.",
+        gates=(
+            "Minimum number of consecutive entries that must decode correctly in a candidate "
+            "`__ksymtab`."
+        ),
         reason_kind="code",
         reason=(
-            "Eight self-consistent PREL32 hits onto token boundaries is far past what random bytes"
-            " produce."
+            "Random bytes are very unlikely to yield eight consistent PREL32 references to token "
+            "boundaries."
         ),
     ),
     Threshold(
@@ -3136,12 +3334,15 @@ _EXPORT_ENTRIES = (
         module=_KSYMTAB,
         attr="_MIN_NAMED_EXPORTS",
         unit="count",
-        gates="Distinct export names a located run must spell before its naming is published.",
+        gates=(
+            "Minimum number of distinct export names a run must provide before Pakunoda publishes "
+            "them."
+        ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too high: a short real table is not named. Too low: a few coincidental names are "
-            "published."
+            "A high threshold excludes the names of short, valid tables. A low one can cause "
+            "Pakunoda to publish coincidental matches."
         ),
     ),
     Threshold(
@@ -3151,11 +3352,11 @@ _EXPORT_ENTRIES = (
         module=_KSYMTAB,
         attr="_MAX_DELTA_PROBES",
         unit="count",
-        gates="Probes the `abs64` delta search may spend.",
+        gates="Maximum number of probes used to find the `abs64` delta.",
         reason_kind="code",
         reason=(
-            "Bounds work independently of dump size; a table shorter than the stride is a miss, "
-            "never a fabrication."
+            "The limit bounds the work independently of the dump size. A stride longer than the "
+            "table can cause the search to miss it, but cannot produce a false table."
         ),
     ),
     Threshold(
@@ -3164,11 +3365,11 @@ _EXPORT_ENTRIES = (
         module=_KSYMTAB,
         attr="_MAX_DELTA_HYPOTHESES",
         unit="count",
-        gates="Distinct deltas the sample may hand the sweep.",
+        gates="Maximum number of distinct deltas passed from the sample to the scan.",
         reason_kind="code",
         reason=(
-            "An image has one delta; four keeps one decoy family from crowding out the real one, "
-            "and a wrong delta only costs time."
+            "An image has one delta. Retaining four candidates prevents a single group of decoys "
+            "from displacing the correct delta. Testing an incorrect candidate only costs time."
         ),
     ),
     Threshold(
@@ -3178,15 +3379,15 @@ _EXPORT_ENTRIES = (
         module=_KSYMTAB,
         attr="_TABLE_SEARCH_BACK",
         unit="bytes",
-        gates="How far before the strings blob the `__ksymtab` table is searched.",
+        gates="Search distance before the string blob for the `__ksymtab` table.",
         reason_kind="heuristic",
         reason=(
-            "`__ksymtab` sits a few megabytes ahead of `__ksymtab_strings`; the bound is not "
-            "derived."
+            "The kernel places `__ksymtab` a few megabytes before `__ksymtab_strings`. The code "
+            "gives no derivation for the limit."
         ),
         breaks_if=(
-            "Too small: the table lies out of reach and the carve declines. Too large: more decoy "
-            "runs are swept."
+            "A narrow window can leave the table out of reach, so the carve declines. A wide "
+            "window increases the number of unrelated runs to examine."
         ),
     ),
     Threshold(
@@ -3196,11 +3397,11 @@ _EXPORT_ENTRIES = (
         module=_KSYMTAB,
         attr="_BLOB_PROBE_RADIUS",
         unit="bytes",
-        gates="Half-width of the first window read to expand a strings-blob anchor hit.",
+        gates="Half-width of the initial window around an anchor match in the string blob.",
         reason_kind="code",
         reason=(
-            "Most hits are short userspace runs, so starting small is cheap; geometric growth "
-            "keeps reads logarithmic."
+            "Most matches are short user-space strings, so a small initial window keeps the first "
+            "read inexpensive. Geometric growth keeps the number of reads logarithmic."
         ),
     ),
     Threshold(
@@ -3211,11 +3412,11 @@ _EXPORT_ENTRIES = (
         attr="_BLOB_EDGE_MARGIN",
         unit="bytes",
         gates=(
-            "Unmatched bytes that must separate a run from a window edge before the edge is the "
-            "blob's boundary."
+            "Minimum gap of unmatched bytes between a run and the edge of the window needed to "
+            "establish the blob boundary."
         ),
         reason_kind="code",
-        reason="A gap longer than any C identifier proves the run really ends.",
+        reason="A gap longer than any C identifier establishes that the run has ended.",
     ),
     Threshold(
         key="ksymtab-kernel-blob-tokens",
@@ -3224,11 +3425,11 @@ _EXPORT_ENTRIES = (
         module=_KSYMTAB,
         attr="_KERNEL_BLOB_TOKENS",
         unit="count",
-        gates="Tokens a banner-local blob must spell before the search adopts it.",
+        gates="Minimum number of tokens required to accept a blob near the banner.",
         reason_kind="code",
         reason=(
-            "Real export tables spell thousands of tokens and userspace blobs a few hundred; too "
-            "high only costs time."
+            "Kernel export tables contain thousands of tokens, while user-space blobs contain a "
+            "few hundred. Raising the minimum too far only increases the search time."
         ),
     ),
     Threshold(
@@ -3238,11 +3439,11 @@ _EXPORT_ENTRIES = (
         module=_KSYMTAB,
         attr="_MAX_TABLE_CANDIDATES",
         unit="count",
-        gates="Ranked strings-blob candidates searched for a table.",
+        gates="Number of ranked string blob candidates examined for an associated table.",
         reason_kind="code",
         reason=(
-            "Density alone picks the `.BTF` string section on a BTF kernel; each candidate costs "
-            "one table search, so four bounds the work."
+            "On a kernel with BTF, density alone selects the `.BTF` string section. Each "
+            "candidate requires a table search, so the limit of four bounds the work."
         ),
     ),
     Threshold(
@@ -3252,12 +3453,16 @@ _EXPORT_ENTRIES = (
         module=_KSYMTAB,
         attr="_MAX_NAME_RESETS",
         unit="count",
-        gates="Lexicographic resets the extended export table may contain.",
+        gates=(
+            "Maximum number of changes back to an earlier name in lexicographic order across the "
+            "extended export table."
+        ),
         reason_kind="kernel",
         reason=(
-            "`include/asm-generic/vmlinux.lds.h` emits `__ksymtab` from `SORT(___ksymtab+*)` and "
-            "`__ksymtab_gpl` from `SORT(___ksymtab_gpl+*)`; each is sorted and they are "
-            "contiguous, so one read across both drops exactly once."
+            "The linker script `include/asm-generic/vmlinux.lds.h` builds `__ksymtab` from "
+            "`SORT(___ksymtab+*)` and `__ksymtab_gpl` from `SORT(___ksymtab_gpl+*)`. The two "
+            "tables are contiguous and sorted separately, so a scan across both encounters "
+            "exactly one reset."
         ),
         kernel_link=_k("___ksymtab", "include/asm-generic/vmlinux.lds.h", 485),
     ),
@@ -3267,11 +3472,11 @@ _EXPORT_ENTRIES = (
         module=_KCRCTAB,
         attr="_MIN_NONZERO_FRACTION",
         unit="ratio",
-        gates="Share of `__kcrctab` entries that must be non-zero.",
+        gates="Minimum fraction of non-zero entries in `__kcrctab`.",
         reason_kind="code",
         reason=(
-            "A zero CRC has probability 2^-32 per export; a table that is 1 % zeros is not a CRC "
-            "table."
+            "The probability of a zero CRC for a single export is 2^-32. A table in which 1 % of "
+            "the entries are zero is therefore inconsistent with a CRC table."
         ),
     ),
     Threshold(
@@ -3280,9 +3485,12 @@ _EXPORT_ENTRIES = (
         module=_KCRCTAB,
         attr="_MAX_DUPLICATE_FRACTION",
         unit="ratio",
-        gates="Share of `__kcrctab` entries that may repeat another's value.",
+        gates="Maximum fraction of `__kcrctab` entries that may duplicate another value.",
         reason_kind="code",
-        reason="Genuine collisions among ~10k 32-bit CRCs number in the tens at most.",
+        reason=(
+            "Among approximately 10,000 32-bit CRCs, at most a few dozen genuine collisions are "
+            "expected."
+        ),
     ),
     Threshold(
         key="kcrctab-relative-reach",
@@ -3290,11 +3498,14 @@ _EXPORT_ENTRIES = (
         module=_KCRCTAB,
         attr="_RELATIVE_REACH",
         unit="bytes",
-        gates="Magnitude below which an `s32` reads as a self-relative displacement.",
+        gates=(
+            "Maximum magnitude, exclusive, for interpreting an `s32` as a self-relative "
+            "displacement."
+        ),
         reason_kind="code",
         reason=(
-            "A kernel image is far smaller than 256 MiB, while a uniform CRC lands inside it one "
-            "time in eight."
+            "A kernel image occupies much less than 256 MiB. A uniformly distributed CRC falls "
+            "within the range only once in eight attempts."
         ),
     ),
     Threshold(
@@ -3303,11 +3514,11 @@ _EXPORT_ENTRIES = (
         module=_KCRCTAB,
         attr="_ENCODING_AGREEMENT_FRACTION",
         unit="ratio",
-        gates="Share of entries whose magnitude must agree with the claimed encoding.",
+        gates="Required fraction of entries whose magnitudes agree with the proposed encoding.",
         reason_kind="code",
         reason=(
-            "Catches the encoding claim being wrong in either direction, given the one-in-eight "
-            "base rate above."
+            "Given the one-in-eight probability above, the check can detect a misclassification "
+            "in either direction."
         ),
     ),
     Threshold(
@@ -3316,12 +3527,18 @@ _EXPORT_ENTRIES = (
         module=_KCRCTAB,
         attr="_ADJACENCY_SLACK",
         unit="bytes",
-        gates="Tolerance on where the strings blob begins relative to the table's computed end.",
+        gates=(
+            "Tolerance for the distance between the calculated end of the table and the start of "
+            "the string blob."
+        ),
         reason_kind="heuristic",
-        reason="The blob's carved start can sit a few bytes early; the value is not derived.",
+        reason=(
+            "The carve can place the start of the blob a few bytes too early. The code gives no "
+            "derivation for the tolerance."
+        ),
         breaks_if=(
-            "Too small: a real table is refused because a CRC byte joined the first name. Too "
-            "large: a non-adjacent table is accepted."
+            "A tight tolerance can reject a valid table if a CRC byte becomes part of the first "
+            "name. A loose tolerance can admit a table that is not adjacent to the blob."
         ),
     ),
     Threshold(
@@ -3331,7 +3548,7 @@ _EXPORT_ENTRIES = (
         module=_KCRCTAB,
         attr="_MAX_TABLE_BYTES",
         unit="bytes",
-        gates="Most bytes read for a CRC table.",
+        gates="Maximum number of bytes read for a CRC table.",
         reason_kind="measured",
         reason="The largest table seen is under 100 KB.",
     ),
@@ -3342,12 +3559,14 @@ _EXPORT_ENTRIES = (
         attr="_VOUCH_SAMPLE",
         unit="count",
         gates=(
-            "`__ksymtab_<name>` entries read back to vouch for the image delta the CRC carve uses."
+            "Number of `__ksymtab_<name>` entries read back to verify the image delta used for "
+            "CRC recovery."
         ),
         reason_kind="code",
         reason=(
-            "A wrong delta fails on the first entry; the sample exists for a delta right almost "
-            "everywhere, which does not occur, so the number is a cost bound."
+            "An incorrect delta fails on the first entry. The sample could also detect a delta "
+            "that works almost everywhere, but such a delta does not occur. The count therefore "
+            "limits the cost of the check."
         ),
     ),
     Threshold(
@@ -3356,11 +3575,13 @@ _EXPORT_ENTRIES = (
         module="pakunoda.donor_crc_index",
         attr="_DIGEST_HEX_LEN",
         unit="hex digits",
-        gates="Length of the per-struct offsets digest a CRC-index row keeps.",
+        gates=(
+            "Length of the digest of member offsets stored for each structure in a CRC index row."
+        ),
         reason_kind="code",
         reason=(
-            "Twelve hex digits are 48 bits, far past what a few hundred distinct layouts per "
-            "struct can collide on."
+            "Twelve hexadecimal digits represent 48 bits. A collision is very unlikely with only "
+            "a few hundred distinct layouts per structure."
         ),
     ),
     Threshold(
@@ -3369,11 +3590,11 @@ _EXPORT_ENTRIES = (
         module=_KERNEL_TABLES,
         attr="_MIN_RUN",
         unit="count",
-        gates="Consecutive valid entries a verbose bug table must decode.",
+        gates="Minimum number of consecutive valid entries in a verbose bug table.",
         reason_kind="code",
         reason=(
-            "Eight entries each resolving to a NUL-preceded kernel source path is far past what "
-            "random bytes produce."
+            "It is very unlikely that eight random entries would each resolve to a kernel source "
+            "path preceded by NUL."
         ),
     ),
     Threshold(
@@ -3383,11 +3604,11 @@ _EXPORT_ENTRIES = (
         module=_KERNEL_TABLES,
         attr="_MIN_RUN_NONVERBOSE",
         unit="count",
-        gates="Consecutive valid entries a non-verbose bug table must decode.",
+        gates="Minimum number of consecutive valid entries in a non-verbose bug table.",
         reason_kind="code",
         reason=(
-            "The per-entry gate is weaker without a source path, so a longer run keeps a false "
-            "match as improbable."
+            "Without a source path, each entry provides less evidence. Requiring a longer run "
+            "keeps the probability of a false match comparably low."
         ),
     ),
     Threshold(
@@ -3399,8 +3620,9 @@ _EXPORT_ENTRIES = (
         gates="Largest plausible `__LINE__` in a bug entry.",
         reason_kind="code",
         reason=(
-            "The largest kernel sources run to a few tens of thousands of lines; 60000 rejects 8/9"
-            " of random u16 values."
+            "The largest kernel source files contain a few tens of thousands of lines. The source "
+            "comment incorrectly states that 8/9 of random u16 values exceed this limit. Of the "
+            "65,536 possible values, 5,535 (about 8.45 %) exceed 60,000."
         ),
     ),
     Threshold(
@@ -3412,8 +3634,8 @@ _EXPORT_ENTRIES = (
         gates="Largest plausible `bug_entry.flags`.",
         reason_kind="code",
         reason=(
-            "`BUGFLAG_TAINT` shifts a taint index into the high byte; real flags top out near "
-            "0x12FF, and 0x1FFF still rejects 7/8 of random values."
+            "`BUGFLAG_TAINT` shifts the taint index into the high byte. Observed flags reach "
+            "about 0x12FF, while a limit of 0x1FFF still excludes 7/8 of random values."
         ),
     ),
     Threshold(
@@ -3424,9 +3646,10 @@ _EXPORT_ENTRIES = (
         unit="bytes",
         gates="Shortest plausible source path in a bug entry.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too high: short paths are refused. Too low: one- or two-byte strings pass as paths."
+            "A high minimum excludes short paths. A low one may admit strings of one or two bytes "
+            "as paths."
         ),
     ),
     Threshold(
@@ -3437,9 +3660,10 @@ _EXPORT_ENTRIES = (
         unit="bytes",
         gates="Longest plausible source path in a bug entry.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: deep source paths are refused. Too large: long text strings pass as paths."
+            "A low maximum can exclude paths with many directory levels. A high one may admit "
+            "long strings of ordinary text as paths."
         ),
     ),
     Threshold(
@@ -3449,9 +3673,12 @@ _EXPORT_ENTRIES = (
         module=_KERNEL_TABLES,
         attr="_MAX_SEEDS",
         unit="count",
-        gates="Carved seeds per layout before the sweep stops.",
+        gates="Maximum number of seeds carved per layout before the scan stops.",
         reason_kind="code",
-        reason="A real table holds a few thousand entries; far more means the gates match noise.",
+        reason=(
+            "A genuine table contains a few thousand entries. Substantially more matches indicate "
+            "that unrelated data meets the criteria."
+        ),
     ),
     Threshold(
         key="tracepoints-min-run",
@@ -3459,11 +3686,11 @@ _EXPORT_ENTRIES = (
         module=_KERNEL_TABLES,
         attr="_MIN_RUN_TRACEPOINTS",
         unit="count",
-        gates="Consecutive valid elements a `__tracepoints_ptrs` candidate must decode.",
+        gates="Minimum number of consecutive valid elements in a `__tracepoints_ptrs` candidate.",
         reason_kind="code",
         reason=(
-            "The per-entry gate is weaker (no source-path read), and a real table holds hundreds "
-            "to thousands."
+            "Each element provides less evidence than a verbose bug entry, as the check reads "
+            "no source path. A code comment estimates hundreds to thousands of entries per table."
         ),
     ),
     Threshold(
@@ -3474,10 +3701,10 @@ _EXPORT_ENTRIES = (
         unit="bytes",
         gates="Longest plausible tracepoint name.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: long tracepoint names are refused. Too large: arbitrary strings pass as "
-            "names."
+            "A low maximum excludes long tracepoint names. A high one can admit arbitrary strings "
+            "as names."
         ),
     ),
     Threshold(
@@ -3488,15 +3715,16 @@ _EXPORT_ENTRIES = (
         attr="_MIN_NAMED_TRACEPOINTS",
         unit="count",
         gates=(
-            "Fewest `__tracepoints_ptrs` elements that must resolve to a named tracepoint; fewer "
-            "means the image delta is likely wrong and naming is refused wholesale (a majority of "
-            "the run must also name)."
+            "Minimum number of distinct names in a `__tracepoints_ptrs` run. The count must "
+            "also reach at least half the number of entries. Too few names suggest an "
+            "incorrect image delta, so Pakunoda publishes none."
         ),
         reason_kind="heuristic",
-        reason="It aliases `_MIN_RUN`; it has no derivation of its own.",
+        reason="The limit is an alias for `_MIN_RUN` and has no separate derivation.",
         breaks_if=(
-            "Too small: a wrong delta that names a few pointers by chance passes. Too large: a "
-            "kernel with few named tracepoints is refused."
+            "The shortest run has 32 entries, so the second check already requires at least "
+            "16 distinct names. Lowering the minimum of eight alone has no effect. Raising "
+            "it above 16 can exclude short runs with few valid names."
         ),
     ),
     Threshold(
@@ -3507,13 +3735,13 @@ _EXPORT_ENTRIES = (
         attr="_SCAN_STEP",
         unit="bytes",
         gates=(
-            "Stride of candidate entry starts in the `__bug_table` and PREL32 `__tracepoints_ptrs` "
-            "sweeps."
+            "Distance between candidate entry starts when scanning `__bug_table` and PREL32 "
+            "`__tracepoints_ptrs`."
         ),
         reason_kind="kernel",
         reason=(
-            "A `bug_entry` begins with a 4-byte-aligned field on every layout, and a PREL32 "
-            "element is one `s32`."
+            "In every layout, a `bug_entry` starts with a field aligned to 4 bytes. Each PREL32 "
+            "element is a single `s32`."
         ),
     ),
     Threshold(
@@ -3524,12 +3752,12 @@ _EXPORT_ENTRIES = (
         attr="TP_PREL32_ENTRY_SIZE",
         unit="bytes",
         gates=(
-            "Size of one PREL32 `__tracepoints_ptrs` element; `__stop___tracepoints_ptrs` is "
-            "derived from it."
+            "Size of a PREL32 `__tracepoints_ptrs` element. Pakunoda uses it to calculate "
+            "`__stop___tracepoints_ptrs`."
         ),
         reason_kind="kernel",
         reason=(
-            "Under `CONFIG_HAVE_ARCH_PREL32_RELOCATIONS` each element is a single `s32` "
+            "With `CONFIG_HAVE_ARCH_PREL32_RELOCATIONS`, each element contains one `s32` "
             "displacement."
         ),
     ),
@@ -3547,7 +3775,10 @@ _SYSTEM_MAP_ENTRIES = (
         unit="bytes",
         gates="Half-width of the window read around a System.map anchor hit.",
         reason_kind="code",
-        reason="More than twice a map's ~7 MB dense region on each side.",
+        reason=(
+            "On each side of the match, the window covers more than twice the roughly 7 MB "
+            "occupied by the dense region of a map."
+        ),
     ),
     Threshold(
         key="system-map-min-shared-names",
@@ -3556,12 +3787,15 @@ _SYSTEM_MAP_ENTRIES = (
         module=_SYSTEM_MAP,
         attr="_MIN_SHARED_NAMES",
         unit="count",
-        gates="Names a page-cached map must share with kallsyms before agreement means anything.",
+        gates=(
+            "Minimum number of names a System.map in the page cache must share with kallsyms for "
+            "an agreement check."
+        ),
         reason_kind="heuristic",
-        reason="No derivation of the value is given.",
+        reason="The value has no documented derivation.",
         breaks_if=(
-            "Too high: a map is refused against a small oracle. Too low: a few coincidental "
-            "agreements validate a foreign map."
+            "A high minimum can exclude a valid map when the reference table is small. A low one "
+            "lets a few chance matches validate a map from another build."
         ),
     ),
     Threshold(
@@ -3571,9 +3805,14 @@ _SYSTEM_MAP_ENTRIES = (
         module=_SYSTEM_MAP,
         attr="_MIN_AGREEMENT",
         unit="ratio",
-        gates="Agreement on shared names below which a map belongs to another build.",
+        gates=(
+            "Agreement threshold for shared names. Below this value, Pakunoda attributes the map "
+            "to a different build."
+        ),
         reason_kind="measured",
-        reason="Genuine maps across the validation corpus all agree above 99.8 %.",
+        reason=(
+            "In the validation corpus, all genuine maps agree on more than 99.8 % of shared names."
+        ),
     ),
     Threshold(
         key="system-map-anchor-hits",
@@ -3582,13 +3821,16 @@ _SYSTEM_MAP_ENTRIES = (
         module=_SYSTEM_MAP,
         attr="_MAX_ANCHOR_HITS",
         unit="count",
-        gates="Anchor hits examined across every pattern combined.",
+        gates="Maximum number of anchor matches examined across all patterns.",
         reason_kind="heuristic",
         reason=(
-            "A page cache can hold several stale maps, but the search has to end; the value is not"
-            " derived."
+            "Several stale maps can remain in the page cache. The limit ensures that the search "
+            "terminates, although the code does not derive the value."
         ),
-        breaks_if="Too small: the right map is behind stale ones. Too large: more maps are scored.",
+        breaks_if=(
+            "A low limit can exclude the correct map if stale copies precede it. A higher limit "
+            "increases the number of maps to score."
+        ),
     ),
     Threshold(
         key="residue-min-text-lines",
@@ -3596,11 +3838,15 @@ _SYSTEM_MAP_ENTRIES = (
         module=_RESIDUE,
         attr="MIN_TEXT_LINES",
         unit="count",
-        gates="Text lines with a kallsyms counterpart needed to judge a System.map page by text.",
+        gates=(
+            "Minimum number of text lines with a kallsyms counterpart required to assess a "
+            "System.map page by its text symbols."
+        ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too high: sparse pages are never judged. Too low: a few lines validate a foreign page."
+            "A high minimum excludes sparse pages from the check. A low one lets a few lines "
+            "validate a page from another build."
         ),
     ),
     Threshold(
@@ -3609,12 +3855,15 @@ _SYSTEM_MAP_ENTRIES = (
         module=_RESIDUE,
         attr="MIN_TEXT_AGREEMENT",
         unit="ratio",
-        gates="Share of those lines that must agree, in one frame, to validate a page.",
+        gates=(
+            "Fraction of these lines that must agree in a single address frame to validate the "
+            "page."
+        ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too high: a page with one stale line is refused. Too low: a sibling build's page "
-            "validates."
+            "A high threshold rejects a page with one stale line. A low one can admit a page from "
+            "a closely related build."
         ),
     ),
     Threshold(
@@ -3623,12 +3872,15 @@ _SYSTEM_MAP_ENTRIES = (
         module=_RESIDUE,
         attr="MIN_ANCHOR_HITS",
         unit="count",
-        gates="Data lines matching an independent anchor that validate a page on their own.",
+        gates=(
+            "Number of data lines that must match an independent anchor to validate a page "
+            "without other evidence."
+        ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too high: data-only pages are never validated. Too low: one coincidence validates a "
-            "page."
+            "A high minimum can prevent validation of pages containing only data symbols. A low "
+            "one lets a single coincidence validate a page."
         ),
     ),
     Threshold(
@@ -3637,12 +3889,15 @@ _SYSTEM_MAP_ENTRIES = (
         module=_RESIDUE,
         attr="PREFILTER_MIN_HITS",
         unit="count",
-        gates="Newline-prefixed kernel-VA prefixes a page needs before it is parsed.",
+        gates=(
+            "Minimum number of kernel VA prefixes immediately after newlines required to parse a "
+            "page."
+        ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too high: partially cached pages are never parsed. Too low: more unrelated pages are "
-            "parsed."
+            "A high minimum excludes partially cached pages. A low one causes the parser to "
+            "examine more unrelated pages."
         ),
     ),
 )
@@ -3657,11 +3912,13 @@ _MODULE_ENTRIES = (
         module="pakunoda.recovery.code_anchored",
         attr="MODULES_EMPTY_MIN_NOMINATIONS",
         unit="count",
-        gates="Distinct functions that must nominate an empty `modules` head.",
+        gates=(
+            "Minimum number of distinct functions that must identify the same empty `modules` head."
+        ),
         reason_kind="code",
         reason=(
-            "An empty `list_head` is indistinguishable from every other, so code is the only "
-            "evidence, and one body is not enough."
+            "Empty `list_head` objects are indistinguishable in memory. Only the code provides "
+            "evidence for the head, and a single function is insufficient."
         ),
     ),
     Threshold(
@@ -3671,12 +3928,14 @@ _MODULE_ENTRIES = (
         module="pakunoda.recovery.code_anchored",
         attr="MAX_CALLEES_PER_ENTRYPOINT",
         unit="count",
-        gates="Distinct callees of one entry point followed.",
+        gates="Maximum number of distinct callees followed from one entry point.",
         reason_kind="heuristic",
-        reason="`__symbol_get` calls about half a dozen; the value is not derived.",
+        reason=(
+            "`__symbol_get` calls about six functions. The code gives no derivation for the limit."
+        ),
         breaks_if=(
-            "Too small: the callee that references `modules` is dropped. Too large: more bodies "
-            "are decoded."
+            "A low limit can exclude the callee that references `modules`. A higher limit "
+            "requires decoding more function bodies."
         ),
     ),
     Threshold(
@@ -3686,10 +3945,11 @@ _MODULE_ENTRIES = (
         module="pakunoda.symbol_synthesis.module_ring",
         attr="_MAX_MODULE_RING",
         unit="count",
-        gates="Termination bound for the `modules` ring walk.",
+        gates="Maximum length of the walk around the `modules` ring.",
         reason_kind="code",
         reason=(
-            "Real module counts are in the low hundreds; this only stops a walk over corrupt data."
+            "Actual module counts are in the low hundreds. The limit serves only to stop walks "
+            "through corrupt data."
         ),
     ),
     Threshold(
@@ -3698,12 +3958,12 @@ _MODULE_ENTRIES = (
         module="pakunoda.symbol_synthesis.module_ring",
         attr="_MODULES_LEGACY_RADIUS",
         unit="bytes",
-        gates="First-stage radius around `init_task` for the `modules` search.",
+        gates="Initial search radius around `init_task` for the `modules` head.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: `modules` relies on the data window alone. Too large: more decoy heads are"
-            " tested."
+            "A small radius leaves only the data window to locate `modules`. A larger radius "
+            "increases the number of unrelated heads to test."
         ),
     ),
     Threshold(
@@ -3716,8 +3976,8 @@ _MODULE_ENTRIES = (
         gates="Largest valid `enum module_state` value in a carved module.",
         reason_kind="kernel",
         reason=(
-            "`enum module_state` in `include/linux/module.h`: LIVE=0, COMING=1, GOING=2, "
-            "UNFORMED=3."
+            "The definition of `enum module_state` in `include/linux/module.h` assigns LIVE=0, "
+            "COMING=1, GOING=2 and UNFORMED=3."
         ),
         kernel_link=_k("MODULE_STATE_UNFORMED", "include/linux/module.h", 322),
     ),
@@ -3728,10 +3988,11 @@ _MODULE_ENTRIES = (
         module=_MODULE_LIST,
         attr="_MAX_RING_ENTRIES",
         unit="count",
-        gates="Termination bound for the carved module ring walk.",
+        gates="Maximum length of the walk around the carved module ring.",
         reason_kind="code",
         reason=(
-            "Real module counts are in the low hundreds; this only stops a walk over corrupt data."
+            "Actual module counts are in the low hundreds. The limit serves only to stop walks "
+            "through corrupt data."
         ),
     ),
     Threshold(
@@ -3741,11 +4002,11 @@ _MODULE_ENTRIES = (
         module=_MODULE_LIST,
         attr="_MAX_CANDIDATES",
         unit="count",
-        gates="Ceiling on carved module candidates.",
+        gates="Maximum number of module candidates retained during carving.",
         reason_kind="code",
         reason=(
-            "A real dump holds a few hundred modules; thousands of survivors mean the gates match "
-            "noise."
+            "A typical dump contains a few hundred modules. If thousands of candidates pass, the "
+            "checks also match unrelated data."
         ),
     ),
     Threshold(
@@ -3754,10 +4015,11 @@ _MODULE_ENTRIES = (
         module=_MODULE_LIST,
         attr="_MAX_HEAD_CANDIDATES",
         unit="count",
-        gates="Distinct head nominations actually walked.",
+        gates="Maximum number of distinct candidate heads from which the scanner starts a walk.",
         reason_kind="code",
         reason=(
-            "Every genuine ring nominates exactly one head, so more nominations than this is noise."
+            "Each genuine ring identifies exactly one head. Additional nominations beyond this "
+            "limit indicate unrelated matches."
         ),
     ),
     Threshold(
@@ -3766,12 +4028,12 @@ _MODULE_ENTRIES = (
         module=_MOD_TREE,
         attr="_CALLEE_DEPTH",
         unit="count",
-        gates="Calls deep the `mod_tree` route follows from the exported caller.",
+        gates="Maximum call depth from the exported caller when locating `mod_tree`.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: a build that inlines differently hides the reference. Too large: more "
-            "bodies are decoded."
+            "A shallow search may miss the reference if the compiler inlines functions "
+            "differently. A deeper search requires decoding more function bodies."
         ),
     ),
     Threshold(
@@ -3780,11 +4042,15 @@ _MODULE_ENTRIES = (
         module=_MOD_TREE,
         attr="_MAX_BODIES",
         unit="count",
-        gates="Bodies the `mod_tree` callee walk decodes at most.",
+        gates=(
+            "Maximum number of function bodies decoded while following callees to locate "
+            "`mod_tree`."
+        ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: the referencing body is not reached. Too large: more decoding per run."
+            "A low limit may exclude the function that contains the reference. A higher one "
+            "increases decoding time per run."
         ),
     ),
     Threshold(
@@ -3793,12 +4059,12 @@ _MODULE_ENTRIES = (
         module=_MOD_TREE,
         attr="_MAX_CLIMB",
         unit="count",
-        gates="Parent links a climb to the tree root follows.",
+        gates="Maximum number of parent links followed to reach the tree root.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: a deep tree's root is not reached. Too large: a cyclic chain is followed "
-            "longer."
+            "A low limit excludes the root of a deep tree. A higher one prolongs the walk if the "
+            "parent chain contains a cycle."
         ),
     ),
     Threshold(
@@ -3807,11 +4073,12 @@ _MODULE_ENTRIES = (
         module=_MOD_TREE,
         attr="_MAX_TREE_NODES",
         unit="count",
-        gates="Nodes the closure walk of the module tree is prepared to believe.",
+        gates="Maximum number of nodes accepted during the closure walk of the module tree.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: a large module set is refused. Too large: a corrupt tree is walked longer."
+            "A low limit excludes large sets of modules. A high limit extends the walk through a "
+            "corrupt tree."
         ),
     ),
     Threshold(
@@ -3821,15 +4088,14 @@ _MODULE_ENTRIES = (
         module=_KOBJECT,
         attr="_SCAN_SPAN",
         unit="bytes",
-        gates="How far above `init_task` the `module_kset` slot scan reaches without `__bss_stop`.",
-        reason_kind="heuristic",
-        reason=(
-            "The preferred bound is `__bss_stop - init_task`; widening this constant would admit "
-            "more impostors."
+        gates=(
+            "Search distance above `init_task` for the `module_kset` slot when `__bss_stop` is "
+            "unavailable."
         ),
+        reason_kind="heuristic",
+        reason=("The preferred limit is `__bss_stop - init_task`."),
         breaks_if=(
-            "Too small: `module_kset` lies beyond the scan. Too large: more impostor slots are "
-            "admitted."
+            "A short search can miss `module_kset`. A longer one includes more unrelated slots."
         ),
     ),
     Threshold(
@@ -3839,10 +4105,11 @@ _MODULE_ENTRIES = (
         module=_KOBJECT,
         attr="_MAX_TRUSTED_SPAN",
         unit="bytes",
-        gates="Ceiling on a `__bss_stop` span before it is trusted as the window bound.",
+        gates="Maximum span accepted when using `__bss_stop` to bound the window.",
         reason_kind="measured",
         reason=(
-            "About ten times the largest distance seen; it guards against a misparsed `__bss_stop`."
+            "The limit is about ten times the largest observed distance. It protects against an "
+            "incorrect parse of `__bss_stop`."
         ),
     ),
     Threshold(
@@ -3852,10 +4119,11 @@ _MODULE_ENTRIES = (
         module=_KOBJECT,
         attr="_MAX_RING_KOBJECTS",
         unit="count",
-        gates="Ceiling on the kset ring walk.",
+        gates="Maximum length of the kset ring walk.",
         reason_kind="code",
         reason=(
-            "Real rings hold a few hundred kobjects at most; a crash-consistent ring may not close."
+            "A typical ring contains at most a few hundred kobjects. A ring captured at the time "
+            "of a crash may never close."
         ),
     ),
 )
@@ -3870,11 +4138,11 @@ _PROC_NET_ENTRIES = (
         module="pakunoda.recovery.proc_net",
         attr="_MAX_PROC_NET_CHILDREN",
         unit="count",
-        gates="Upper bound on `/proc/net` children walked.",
+        gates="Maximum number of children visited under `/proc/net`.",
         reason_kind="code",
         reason=(
-            "Well above any real `init_net`; it only stops a corrupt tree from becoming an "
-            "unbounded walk."
+            "The limit exceeds the number expected in any real `init_net`. Its sole purpose is to "
+            "stop an unbounded walk through a corrupt tree."
         ),
     ),
     Threshold(
@@ -3885,7 +4153,10 @@ _PROC_NET_ENTRIES = (
         unit="bytes",
         gates="Longest `/proc/net` entry name read.",
         reason_kind="code",
-        reason="Real names are short; the bound keeps a bad pointer from reading a page.",
+        reason=(
+            "Actual names are short. The limit prevents a read of an entire page through an "
+            "invalid pointer."
+        ),
     ),
     Threshold(
         key="list-poison2-offset",
@@ -3895,8 +4166,8 @@ _PROC_NET_ENTRIES = (
         attr="_LIST_POISON2_OFFSET",
         unit="value",
         gates=(
-            "Offset of `LIST_POISON2` above `POISON_POINTER_DELTA`; a `prev` holding it marks a "
-            "deleted node."
+            "Offset of `LIST_POISON2` from `POISON_POINTER_DELTA`. A `prev` pointer with this "
+            "value identifies a deleted node."
         ),
         reason_kind="kernel",
         reason="`list_del` writes `LIST_POISON2 = 0x122 + POISON_POINTER_DELTA` into `prev`.",
@@ -3910,11 +4181,12 @@ _PROC_NET_ENTRIES = (
         attr="_POISON_DELTA_TAG",
         unit="value",
         gates=(
-            "Top 16 bits (`_POISON_DELTA_TAG_SHIFT` = 48) a 64-bit `POISON_POINTER_DELTA` carries."
+            "Upper 16 bits of a 64-bit `POISON_POINTER_DELTA` (`_POISON_DELTA_TAG_SHIFT` = 48)."
         ),
         reason_kind="kernel",
         reason=(
-            "x86_64 defaults `CONFIG_ILLEGAL_POINTER_VALUE` to `0xdead000000000000`; x86_32 to 0."
+            "The default value of `CONFIG_ILLEGAL_POINTER_VALUE` is `0xdead000000000000` on "
+            "x86_64 and 0 on x86_32."
         ),
         kernel_link=KernelLink("ILLEGAL_POINTER_VALUE", "arch/x86/Kconfig", 1646),
     ),
@@ -3925,11 +4197,11 @@ _PROC_NET_ENTRIES = (
         module=_SENTINELS,
         attr="_MAX_RING_NODES",
         unit="count",
-        gates="Ceiling on the network-namespace ring walk.",
+        gates="Maximum length of the network namespace ring walk.",
         reason_kind="code",
         reason=(
-            "Far past a typical host and far short of a plausible loop in a ring that does not "
-            "close."
+            "The limit is well above the number expected on a typical host but low enough to stop "
+            "a walk if the ring fails to close."
         ),
     ),
 )
@@ -3943,12 +4215,15 @@ _TIMEKEEPING_ENTRIES = (
         module="pakunoda.recovery.timekeeping",
         attr="_ROUTE_ONE_QUORUM",
         unit="count",
-        gates="Distinct getters that must vote for one base before route 1 may publish.",
+        gates=(
+            "Minimum number of distinct getters that must agree on the timekeeper base. "
+            "Publication also requires confirmation from `offsets[]` and all applicable checks."
+        ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too high: a kernel with few inlined getters never publishes. Too low: one getter "
-            "decides the base alone."
+            "A high minimum can exclude kernels whose compilers inline most getters. A "
+            "minimum of one lets a single getter determine the base for Route 1."
         ),
     ),
     Threshold(
@@ -3957,9 +4232,12 @@ _TIMEKEEPING_ENTRIES = (
         module="pakunoda.recovery.timekeeping",
         attr="_CLOCKSOURCE_NAME_MAX",
         unit="bytes",
-        gates="Longest clocksource name read.",
+        gates="Bytes required for the clocksource name read, including the terminating NUL.",
         reason_kind="code",
-        reason="`arch_sys_counter` is 16 characters; the bound only limits the read.",
+        reason=(
+            "The name `arch_sys_counter` has 16 characters. The check requires a complete "
+            "64-byte read and a non-empty printable ASCII name with a NUL within those bytes."
+        ),
     ),
     Threshold(
         key="timekeeping-flatten-depth",
@@ -3967,12 +4245,12 @@ _TIMEKEEPING_ENTRIES = (
         module="pakunoda.recovery.timekeeping",
         attr="_MAX_FLATTEN_DEPTH",
         unit="count",
-        gates="Recursion bound for the timekeeper leaf flattener.",
+        gates="Maximum recursion depth when flattening the timekeeper structure into leaves.",
         reason_kind="heuristic",
-        reason="BTF is untrusted input; the depth is not derived.",
+        reason="The BTF input is untrusted. The code gives no derivation for this depth.",
         breaks_if=(
-            "Too small: a deeply nested timekeeper loses leaves. Too large: malicious BTF recurses"
-            " longer."
+            "A shallow limit omits leaves from deeply nested timekeepers. A high limit permits "
+            "deeper recursion through malicious BTF."
         ),
     ),
     Threshold(
@@ -3981,15 +4259,15 @@ _TIMEKEEPING_ENTRIES = (
         module="pakunoda.recovery.module_symbols",
         attr="DEFAULT_MAX_MODULES",
         unit="count",
-        gates="Most modules the module-symbol walk visits.",
+        gates="Maximum number of modules visited when collecting module symbols.",
         reason_kind="heuristic",
         reason=(
-            "A distro kernel loads about 100-200 modules; the bound only stops corrupt memory "
-            "turning into an unbounded walk."
+            "A distribution kernel loads about 100 to 200 modules. The limit prevents an "
+            "unbounded walk through corrupt memory."
         ),
         breaks_if=(
-            "Too small: a host with more modules loses the later ones' symbols. Too large: a "
-            "corrupt ring is walked longer."
+            "A low maximum omits symbols from later modules on a host with many modules. A high "
+            "one extends the walk through a corrupt ring."
         ),
     ),
     Threshold(
@@ -3998,15 +4276,15 @@ _TIMEKEEPING_ENTRIES = (
         module="pakunoda.recovery.module_symbols",
         attr="DEFAULT_MAX_SYMBOLS",
         unit="count",
-        gates="Most symbols read from module symbol tables in total.",
+        gates="Maximum total number of symbols read from module symbol tables.",
         reason_kind="heuristic",
         reason=(
-            "ipv6 carries a few thousand core symbols; the bound only stops corrupt memory turning "
-            "into an unbounded walk."
+            "The ipv6 module contains a few thousand core symbols. The limit prevents an "
+            "unbounded walk through corrupt memory."
         ),
         breaks_if=(
-            "Too small: symbols of later modules are not read. Too large: a corrupt table is read "
-            "longer."
+            "A low maximum omits symbols from later modules. A high one extends the read through "
+            "a corrupt table."
         ),
     ),
     Threshold(
@@ -4017,7 +4295,7 @@ _TIMEKEEPING_ENTRIES = (
         unit="bytes",
         gates="Longest symbol name read from a module string table.",
         reason_kind="kernel",
-        reason="`KSYM_NAME_LEN` is 512 from 6.1 on.",
+        reason="Since 6.1, the kernel has set `KSYM_NAME_LEN` to 512.",
         kernel_link=KernelLink("KSYM_NAME_LEN", "include/linux/kallsyms.h", 18),
     ),
     Threshold(
@@ -4029,12 +4307,12 @@ _TIMEKEEPING_ENTRIES = (
         gates="Largest module string-table offset accepted (64 MiB).",
         reason_kind="heuristic",
         reason=(
-            "A strtab offset beyond this is not a real module string table; the value is not "
-            "derived."
+            "An offset beyond this range is inconsistent with a module string table. The code "
+            "gives no derivation for the limit."
         ),
         breaks_if=(
-            "Too small: a module with a huge string table is refused. Too large: a garbage offset "
-            "is followed."
+            "A low limit excludes modules with very large string tables. A high one allows the "
+            "reader to follow an invalid offset."
         ),
     ),
     Threshold(
@@ -4043,13 +4321,12 @@ _TIMEKEEPING_ENTRIES = (
         module="pakunoda.recovery.timekeeping",
         attr="_RAW_INTERVAL_UNSHIFTED_SIZE",
         unit="bytes",
-        gates=(
-            "Width `raw_interval` must have for identity i (the unshifted u64 form) to be tested."
-        ),
+        gates=("Width required for `raw_interval` to test identity i (the unshifted u64 form)."),
         reason_kind="kernel",
         reason=(
-            "Before v4.13 `raw_interval` was a u32 holding the shifted product, so a narrower "
-            "field leaves identity i out."
+            "In v4.11, `raw_interval` was a u32 holding the product shifted right by `shift`. "
+            "Linux v4.12 stores the unshifted product in a u64. The check uses the field "
+            "width and skips the earlier layout."
         ),
     ),
     Threshold(
@@ -4059,11 +4336,14 @@ _TIMEKEEPING_ENTRIES = (
         attr="X86_64.cacheline_alignment_floor",
         unit="bytes",
         gates=(
-            "A divisor of every `____cacheline_aligned` object's address on x86_64 (timekeeping "
-            "identity b)."
+            "Common divisor of the addresses of `____cacheline_aligned` objects on x86_64 "
+            "(timekeeping identity b)."
         ),
         reason_kind="kernel",
-        reason="`CONFIG_X86_L1_CACHE_SHIFT` is 6 or 7 on x86_64; 128 is a multiple of 64.",
+        reason=(
+            "On x86_64, `CONFIG_X86_L1_CACHE_SHIFT` is either 6 or 7. Both layouts meet the "
+            "alignment requirement because 128 is a multiple of 64."
+        ),
         kernel_link=KernelLink("X86_L1_CACHE_SHIFT", "arch/x86/Kconfig.cpu", 318),
     ),
     Threshold(
@@ -4073,11 +4353,14 @@ _TIMEKEEPING_ENTRIES = (
         attr="AARCH64.cacheline_alignment_floor",
         unit="bytes",
         gates=(
-            "A divisor of every `____cacheline_aligned` object's address on aarch64 (timekeeping "
-            "identity b)."
+            "Common divisor of the addresses of `____cacheline_aligned` objects on aarch64 "
+            "(timekeeping identity b)."
         ),
         reason_kind="kernel",
-        reason="`L1_CACHE_SHIFT` is 6 since v4.15 and was 7 before; 128 is a multiple of 64.",
+        reason=(
+            "The value of `L1_CACHE_SHIFT` changed from 7 to 6 in v4.15. Both layouts meet the "
+            "alignment requirement because 128 is a multiple of 64."
+        ),
         kernel_link=KernelLink("L1_CACHE_SHIFT", "arch/arm64/include/asm/cache.h", 8),
     ),
 )
@@ -4093,7 +4376,7 @@ _MOUNT_ENTRIES = tuple(
         unit=unit,
         gates=gates,
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=breaks,
         test=test,
     )
@@ -4102,34 +4385,36 @@ _MOUNT_ENTRIES = tuple(
             "mount-hash-neighbourhood",
             "NEIGHBOURHOOD",
             "bytes",
-            "Largest distance between any two members of one hash-table cluster.",
-            "Too small: the table pair is split. Too large: unrelated pointers join the cluster.",
+            "Maximum distance between any two members of a hash table cluster.",
+            "A small distance separates the two tables. A large one brings unrelated pointers "
+            "into the cluster.",
             "tests/unit/recovery/test_mount_hash_loose.py",
         ),
         (
             "mount-hash-max-buckets",
             "MAX_BUCKETS",
             "count",
-            "Buckets read per table by the classifier.",
-            "Too small: too few nodes to vote. Too large: more reads per candidate.",
+            "Number of buckets the classifier reads per table.",
+            "A small sample may provide too few nodes for a vote. A larger one increases the "
+            "number of reads per candidate.",
             None,
         ),
         (
             "mount-hash-max-nodes",
             "MAX_NODES",
             "count",
-            "Nodes examined at most by the classifier.",
-            "Too small: too few votes. Too large: more reads per candidate.",
+            "Maximum number of nodes the classifier examines.",
+            "A low limit may yield too few votes. A higher one requires more reads per candidate.",
             "tests/unit/recovery/test_mount_hash.py",
         ),
         (
             "mount-hash-min-votes",
             "MIN_VOTES",
             "count",
-            "Exclusive votes a table needs before it is given a kind.",
+            "Minimum number of exclusive votes needed to classify a table.",
             (
-                "Too high: a quiet host's tables stay unclassified. Too low: one coincidence "
-                "classifies a table."
+                "A high minimum can leave tables on a quiet host unclassified. A low minimum lets "
+                "a single coincidence determine the class."
             ),
             None,
         ),
@@ -4138,17 +4423,17 @@ _MOUNT_ENTRIES = tuple(
             "MAX_M_COUNT",
             "count",
             "Largest plausible `mountpoint.m_count`.",
-            "Too small: a busy mountpoint fails the check. Too large: pointers pass as counts.",
+            "A low limit excludes busy mountpoints. A high one can admit pointers as counts.",
             None,
         ),
         (
             "mount-hash-min-coverage",
             "MIN_COVERAGE_PERCENT",
             "percent",
-            "Percentage of hashed nodes whose bucket a table must contain.",
+            "Percentage of hashed nodes for which the table must contain the corresponding bucket.",
             (
-                "Too high: a capture with a few smeared nodes is refused. Too low: a wrong table "
-                "passes."
+                "A high threshold can exclude a capture with a few inconsistent nodes due to "
+                "acquisition smear. A low one can admit the wrong table."
             ),
             None,
         ),
@@ -4156,10 +4441,10 @@ _MOUNT_ENTRIES = tuple(
             "mount-hash-min-covered-nodes",
             "MIN_COVERED_NODES",
             "count",
-            "Floor on the nodes the coverage check counts.",
+            "Minimum number of nodes required for the coverage check.",
             (
-                "Too high: a host with few mounts is refused. Too low: one or two nodes decide "
-                "coverage."
+                "A high minimum excludes hosts with few mounts. A low minimum allows one or two "
+                "nodes to determine coverage."
             ),
             None,
         ),
@@ -4167,10 +4452,10 @@ _MOUNT_ENTRIES = tuple(
             "mount-hash-max-reverse-slots",
             "MAX_REVERSE_SLOTS",
             "slots",
-            "Most slots the reverse check reads whole (8 MiB of buckets).",
+            "Maximum number of slots read in full by the reverse check (8 MiB of buckets).",
             (
-                "Too small: a large-memory host's table is refused. Too large: a corrupt size "
-                "triggers a big read."
+                "A low limit can exclude the table on a host with a large amount of memory. A "
+                "high one permits a large read if the recorded size is corrupt."
             ),
             "tests/unit/recovery/test_mount_hash_membership.py",
         ),
@@ -4187,11 +4472,12 @@ _WALK_ENTRIES = (
         module=_SENTINELS,
         attr="_MAX_SUPER_BLOCKS",
         unit="count",
-        gates="Ceiling on the superblock ring walk.",
+        gates="Maximum number of nodes in the search for `super_blocks`, including the head.",
         reason_kind="code",
         reason=(
-            "A container host mounts dozens to hundreds; 4096 is an order past that and still a "
-            "sub-second walk."
+            "The source comment estimates dozens to hundreds of superblocks on a container "
+            "host. It puts the limit about an order of magnitude higher and estimates a walk "
+            "of less than a second even if the ring fails to close."
         ),
     ),
     Threshold(
@@ -4200,11 +4486,13 @@ _WALK_ENTRIES = (
         module=_SENTINELS,
         attr="_MAX_SMEARED_LINKS_FLOOR",
         unit="count",
-        gates="Back-pointer mismatches a ring may show and still count as one ring (floor).",
+        gates=(
+            "Lower bound on the number of back-pointer mismatches tolerated within a single ring."
+        ),
         reason_kind="code",
         reason=(
-            "One in-flight list operation is what a live-capture smear produces; two leaves a "
-            "margin for a second."
+            "A live capture can record a list operation in progress. A tolerance of two leaves "
+            "room for a second such operation."
         ),
     ),
     Threshold(
@@ -4213,12 +4501,15 @@ _WALK_ENTRIES = (
         module=_SENTINELS,
         attr="_MAX_SMEARED_LINKS_FRACTION",
         unit="ratio",
-        gates="Back-pointer mismatches tolerated as a share of the ring.",
+        gates="Fraction of the ring allowed to have mismatched back-pointers.",
         reason_kind="heuristic",
-        reason="Scales the two-smear margin on a busy host; 5 % is not derived.",
+        reason=(
+            "On a busy host, the tolerance for two concurrent changes scales with the ring size. "
+            "The code gives no derivation for the choice of 5 %."
+        ),
         breaks_if=(
-            "Too small: a busy live capture's ring is refused. Too large: a different ring passes "
-            "as this one."
+            "A low tolerance excludes rings captured on busy systems. A high tolerance can allow "
+            "a different ring to pass the check."
         ),
     ),
     Threshold(
@@ -4237,11 +4528,15 @@ _WALK_ENTRIES = (
         module="pakunoda.recovery.prog_idr",
         attr="_EXPORT_WALK_BUDGET",
         unit="count",
-        gates="Bodies the `prog_idr` export walk may decode.",
+        gates=(
+            "Maximum number of additional function bodies reached by direct calls from "
+            "`bpf_prog_put` in the search for `prog_idr`. The starting function is excluded."
+        ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: the referencing body is not reached. Too large: more decoding per run."
+            "A low limit may exclude the function that contains the reference. A higher one "
+            "increases decoding time per run."
         ),
     ),
     Threshold(
@@ -4250,12 +4545,12 @@ _WALK_ENTRIES = (
         module="pakunoda.recovery.prog_idr",
         attr="_MAX_PROGS",
         unit="count",
-        gates="Programs an IDR walk is prepared to believe.",
+        gates="Maximum number of programs accepted during an IDR walk.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: a host with many BPF programs is refused. Too large: a corrupt tree is "
-            "walked longer."
+            "A low limit excludes hosts with many BPF programs. A high one extends the walk "
+            "through a corrupt tree."
         ),
     ),
     Threshold(
@@ -4264,12 +4559,12 @@ _WALK_ENTRIES = (
         module="pakunoda.recovery.etext",
         attr="MAX_CALL_DEPTH",
         unit="count",
-        gates="Call levels searched below a caller for the `_etext` reference.",
+        gates="Number of call levels searched below a caller for a reference to `_etext`.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: a build that does not inline `core_kernel_text` hides it. Too large: more "
-            "bodies are decoded."
+            "A shallow search can miss the reference when the compiler does not inline "
+            "`core_kernel_text`. A deeper search requires decoding more function bodies."
         ),
     ),
     Threshold(
@@ -4278,11 +4573,11 @@ _WALK_ENTRIES = (
         module="pakunoda.recovery.etext",
         attr="MAX_CALLEE_BODIES",
         unit="count",
-        gates="Callee bodies the `_etext` search decodes at most.",
+        gates="Maximum number of callee bodies decoded when searching for `_etext`.",
         reason_kind="code",
         reason=(
-            "`symbol_put_addr` calls `core_kernel_text` first and the walk is depth first, so it "
-            "is met within the budget."
+            "The first function that `symbol_put_addr` calls is `core_kernel_text`. The "
+            "depth-first walk therefore reaches it within the limit."
         ),
     ),
     Threshold(
@@ -4292,14 +4587,14 @@ _WALK_ENTRIES = (
         attr="WINDOW_CHUNK",
         unit="bytes",
         gates=(
-            "Bytes per step of a virtual-address window sweep (the `idt_descr` and other "
-            "data-window scans)."
+            "Number of bytes per step when scanning a virtual address window for `idt_descr` or "
+            "other data."
         ),
         reason_kind="code",
         reason=(
-            "A read-size bound only: each chunk overlaps the next by the candidate length, so a "
-            "candidate straddling a seam is whole in the earlier chunk and the result does not "
-            "depend on the chunk size."
+            "This value limits only the read size. Consecutive chunks overlap by the candidate "
+            "length, so the earlier chunk contains any candidate that crosses the boundary. The "
+            "result is independent of the chunk size."
         ),
     ),
     Threshold(
@@ -4309,15 +4604,15 @@ _WALK_ENTRIES = (
         module="pakunoda.recovery.tty_drivers",
         attr="_MAX_TTY_DRIVERS",
         unit="count",
-        gates="Most nodes the `tty_drivers` ring walk visits before it gives up.",
+        gates="Maximum number of nodes in the `tty_drivers` ring, including the head.",
         reason_kind="heuristic",
         reason=(
-            "A machine registers tens of tty drivers; 4096 is far past that and still bounds a "
-            "ring that never closes."
+            "A machine typically registers tens of tty drivers. The limit of 4096 is well above "
+            "this number and stops the walk if the ring fails to close."
         ),
         breaks_if=(
-            "Too small: a host with more drivers is refused. Too large: a broken ring is walked "
-            "longer."
+            "A low maximum excludes hosts with more drivers. A high one extends the walk through "
+            "a broken ring."
         ),
     ),
     Threshold(
@@ -4327,15 +4622,15 @@ _WALK_ENTRIES = (
         module="pakunoda.recovery.ftrace_mod_maps",
         attr="_MAX_MOD_MAPS",
         unit="count",
-        gates="Most nodes the `ftrace_mod_maps` ring walk visits before it gives up.",
+        gates="Maximum number of nodes in the `ftrace_mod_maps` ring, including the head.",
         reason_kind="heuristic",
         reason=(
-            "One entry per loaded module, and a machine loads hundreds at most; the bound only "
-            "stops a ring that never closes."
+            "The estimate assumes at most one map per loaded module. A host typically loads "
+            "up to a few hundred modules. The limit stops the walk if the ring fails to close."
         ),
         breaks_if=(
-            "Too small: a host with more module maps is refused. Too large: a broken ring is "
-            "walked longer."
+            "A low maximum excludes hosts with more module maps. A high one extends the walk "
+            "through a broken ring."
         ),
     ),
     Threshold(
@@ -4345,12 +4640,17 @@ _WALK_ENTRIES = (
         module="pakunoda.recovery.ftrace_ops",
         attr="_MAX_CHAIN_STEPS",
         unit="count",
-        gates="`next` hops the head-to-sentinel walk takes before giving up.",
+        gates=(
+            "Maximum number of comparisons with the sentinel, including the first node. "
+            "The walk can reach the sentinel after at most 255 `next` links."
+        ),
         reason_kind="heuristic",
-        reason="No derivation in the code; registered `ftrace_ops` are few.",
+        reason=(
+            "Few `ftrace_ops` instances are registered. The code gives no derivation for the limit."
+        ),
         breaks_if=(
-            "Too small: a system with many registered tracers is refused. Too large: a broken "
-            "chain is followed longer."
+            "A low limit excludes systems with many registered tracers. A high one extends the "
+            "walk along a broken chain."
         ),
     ),
     Threshold(
@@ -4362,15 +4662,17 @@ _WALK_ENTRIES = (
         literal=20,
         where="recovery/prog_idr.py:63",
         unit="bit",
-        gates="Lowest bit of `xa_flags` the `IDR_FREE` mark may sit at (the range is bits 20..31).",
+        gates=(
+            "Lowest bit in `xa_flags` that can contain the `IDR_FREE` mark (bits 20 through 31)."
+        ),
         reason_kind="heuristic",
         reason=(
-            "The mark is `1 << __GFP_BITS_SHIFT`, which moves between versions (bit 27 on 6.1, "
-            "bit 26 on 6.8); the range leaves room for it to move again."
+            "The mark is `1 << __GFP_BITS_SHIFT`. Without lockdep, its position is bit 27 on v6.1 "
+            "and bit 26 on v6.8. The range allows for changes across builds and releases."
         ),
         breaks_if=(
-            "Too narrow: a kernel whose GFP bit count moves outside the range is refused. Too "
-            "wide: a random flags word passes more easily."
+            "A narrow range excludes kernels whose GFP bit count falls outside it. A wide one "
+            "increases the chance that a random flags word passes the check."
         ),
     ),
     Threshold(
@@ -4381,8 +4683,8 @@ _WALK_ENTRIES = (
         attr="_NODE_MIN",
         unit="value",
         gates=(
-            "Internal xarray entries at or below this are markers (retry, zero, sibling), not node "
-            "pointers."
+            "Internal xarray entries at or below this value represent markers (retry, zero or "
+            "sibling). Higher entries can point to nodes."
         ),
         reason_kind="kernel",
         reason="The kernel's `xa_is_node` treats internal entries above 4096 as nodes.",
@@ -4394,11 +4696,11 @@ _WALK_ENTRIES = (
         module="pakunoda.recovery.mount_hash_scan",
         attr="_CHUNK",
         unit="bytes",
-        gates="Bytes of anchors per window read in the mount-hash cluster scan.",
+        gates="Number of bytes of anchors per window when scanning for mount hash clusters.",
         reason_kind="code",
         reason=(
-            "A read-size bound only; each read adds a `NEIGHBOURHOOD` margin so no anchor is cut "
-            "at a seam."
+            "This value limits only the read size. Each read includes an additional "
+            "`NEIGHBOURHOOD` margin to keep anchors intact at window boundaries."
         ),
     ),
     Threshold(
@@ -4408,15 +4710,17 @@ _WALK_ENTRIES = (
         module="pakunoda.recovery.mount_namespace",
         attr="MAX_SUPER_BLOCKS",
         unit="count",
-        gates="Superblocks the mount-namespace walk visits.",
+        gates=(
+            "Maximum number of superblocks in a mount namespace or sockfs walk, excluding the head."
+        ),
         reason_kind="heuristic",
         reason=(
-            "A ceiling that stops a corrupt list turning into an unbounded walk; the value is not "
-            "derived."
+            "The limit prevents an unbounded walk through a corrupt list. The code gives no "
+            "derivation for the value."
         ),
         breaks_if=(
-            "Too small: a host with more entries loses the rest. Too large: a broken list is "
-            "walked longer."
+            "If the list exceeds the limit, the entire ring walk fails. A high limit extends "
+            "the walk through a broken list."
         ),
     ),
     Threshold(
@@ -4426,15 +4730,15 @@ _WALK_ENTRIES = (
         module="pakunoda.recovery.mount_namespace",
         attr="MAX_MOUNTS_PER_LIST",
         unit="count",
-        gates="Mounts read from one superblock's mount list.",
+        gates="Maximum number of mounts read from the mount list of a single superblock.",
         reason_kind="heuristic",
         reason=(
-            "A ceiling that stops a corrupt list turning into an unbounded walk; the value is not "
-            "derived."
+            "The limit prevents an unbounded walk through a corrupt list. The code gives no "
+            "derivation for the value."
         ),
         breaks_if=(
-            "Too small: a host with more entries loses the rest. Too large: a broken list is "
-            "walked longer."
+            "If a list exceeds the limit, Pakunoda skips the mounts of that superblock and "
+            "marks the result as incomplete. A higher limit can prolong a walk of a broken list."
         ),
     ),
     Threshold(
@@ -4444,15 +4748,16 @@ _WALK_ENTRIES = (
         module="pakunoda.recovery.mount_namespace",
         attr="MAX_MOUNTS",
         unit="count",
-        gates="Mounts read in all.",
+        gates="Maximum number of distinct mounts collected across superblocks or in one namespace.",
         reason_kind="heuristic",
         reason=(
-            "A ceiling that stops a corrupt list turning into an unbounded walk; the value is not "
-            "derived."
+            "The limit prevents an unbounded walk through a corrupt list. The code gives no "
+            "derivation for the value."
         ),
         breaks_if=(
-            "Too small: a host with more entries loses the rest. Too large: a broken list is "
-            "walked longer."
+            "On reaching this limit across superblocks, the walk returns the mounts collected "
+            "so far and marks the result as incomplete. A single namespace walk fails if it "
+            "exceeds the limit. A higher limit can prolong a walk of a corrupt list or tree."
         ),
     ),
     Threshold(
@@ -4462,17 +4767,16 @@ _WALK_ENTRIES = (
         attr="MAX_TASK_WALK",
         unit="count",
         gates=(
-            "Ceiling on the `init_task.tasks` walk the donor probe makes before it vouches for a "
-            "donor."
+            "Maximum length of the donor probe's `init_task.tasks` walk before it confirms a donor."
         ),
         reason_kind="heuristic",
         reason=(
-            "The code calls it larger than any plausible process count; it is below the kernel's "
-            "default `pid_max` of 32768, so it is not derived."
+            "The code describes the limit as larger than any plausible process count. However, it "
+            "is below the kernel's default `pid_max` of 32768 and has no derivation."
         ),
         breaks_if=(
-            "Too small: an image with more tasks on the ring than the cap refuses a correct donor. "
-            "Too large: a corrupt ring is walked longer."
+            "If the task count exceeds the limit, the probe rejects a valid donor. A high limit "
+            "extends the walk through a corrupt ring."
         ),
     ),
     Threshold(
@@ -4482,14 +4786,19 @@ _WALK_ENTRIES = (
         module="pakunoda.profile_selector",
         attr="MAX_DONOR_LOAD_ATTEMPTS",
         unit="count",
-        gates="Donor files one run opens before it stops looking and reports a broken cache.",
+        gates=(
+            "Maximum number of donor files opened in one run before Pakunoda reports a broken "
+            "cache and stops the search."
+        ),
         reason_kind="heuristic",
         reason=(
-            "Rank degrades with each attempt and real damage is sparse; the value is not derived."
+            "Each attempt uses a lower-ranked donor, and genuine damage is usually sparse. The "
+            "code gives no derivation for the limit."
         ),
         breaks_if=(
-            "Too small: a cache with a few unreadable files stops before a readable donor. Too "
-            "large: an empty payload directory is walked candidate by candidate."
+            "A few unreadable files can exhaust a small limit before the search reaches a "
+            "readable donor. With a large limit and an empty payload directory, Pakunoda tries "
+            "candidates one by one."
         ),
     ),
 )
@@ -4503,11 +4812,13 @@ _OTHER_ENTRIES = (
         module="pakunoda.recovery.etext",
         attr="TEXT_END_HINT_SLACK",
         unit="bytes",
-        gates="How far below the page-table text end `_etext` may lie.",
+        gates=(
+            "Maximum distance from the end of the text mapping in the page tables back to `_etext`."
+        ),
         reason_kind="code",
         reason=(
-            "The extent is `PFN_ALIGN(_etext)` on x86_64 and `_etext` on arm64, so a page would "
-            "do; 2 MiB admits a large-page leaf."
+            "The mapping ends at `PFN_ALIGN(_etext)` on x86_64 and at `_etext` on arm64. One page "
+            "would suffice in these cases. The 2 MiB limit also accommodates a large-page leaf."
         ),
     ),
     Threshold(
@@ -4517,11 +4828,11 @@ _OTHER_ENTRIES = (
         module="pakunoda.recovery.utsname",
         attr="_MAX_SWEEP_HITS",
         unit="count",
-        gates="Hits either `init_uts_ns` sweep will hold.",
+        gates="Maximum number of matches retained by either `init_uts_ns` scan.",
         reason_kind="code",
         reason=(
-            "Three orders of magnitude above the corpus; when a sweep binds it, no address is "
-            "published."
+            "The limit exceeds the observed count in the corpus by three orders of magnitude. If "
+            "either scan reaches it, Pakunoda publishes no address."
         ),
     ),
     Threshold(
@@ -4530,11 +4841,11 @@ _OTHER_ENTRIES = (
         module="pakunoda.recovery.utsname",
         attr="_IMAGE_SPAN_ABOVE",
         unit="bytes",
-        gates="How far past the `.rodata` anchor the `init_uts_ns` window reaches.",
+        gates="Extent of the `init_uts_ns` search window beyond the `.rodata` anchor.",
         reason_kind="measured",
         reason=(
-            "Clears the largest distance seen across the corpus while keeping slab copies mostly "
-            "outside."
+            "The window covers the largest observed distance in the corpus while excluding most "
+            "slab copies."
         ),
     ),
     Threshold(
@@ -4544,11 +4855,11 @@ _OTHER_ENTRIES = (
         module="pakunoda.symbol_synthesis.init_mm_scan",
         attr="_INIT_MM_SCAN_RADIUS",
         unit="bytes",
-        gates="How far either side of `init_task` the `init_mm` scan looks.",
+        gates="Search radius around `init_task` for `init_mm`.",
         reason_kind="measured",
         reason=(
-            "The next power of two above the largest `init_task`-to-`init_mm` distance seen (4.4 "
-            "MiB, x86_64 5.14.0-611.45.1.el9_7)."
+            "The radius is the next power of two above the largest observed distance between "
+            "`init_task` and `init_mm` (4.4 MiB on x86_64 5.14.0-611.45.1.el9_7)."
         ),
         measurement="init_task_to_init_mm",
     ),
@@ -4562,14 +4873,14 @@ _OTHER_ENTRIES = (
         where="symbol_synthesis/init_mm_scan.py:148",
         unit="MiB",
         gates=(
-            "The narrower radius the `init_mm` scan retries when the wide window leaves the dump's "
-            "range."
+            "Smaller radius used to retry the `init_mm` search if the initial window extends "
+            "beyond the dump."
         ),
         reason_kind="code",
         reason=(
-            "A read that leaves the physical range raises rather than truncating; a narrower "
-            "window is a smaller search, never a wrong answer, because every acceptance rule is a "
-            "property of the candidate."
+            "A read beyond the physical range raises an exception instead of returning partial "
+            "data. Since all acceptance criteria depend on the candidate itself, narrowing the "
+            "window reduces coverage without introducing an incorrect result."
         ),
     ),
     Threshold(
@@ -4581,14 +4892,15 @@ _OTHER_ENTRIES = (
         literal=10,
         where="symbol_synthesis/init_mm_scan.py:396",
         unit="count",
-        gates="Largest `mm_count` an `init_mm` candidate may hold (the range is 1..10).",
+        gates="Maximum `mm_count` for an `init_mm` candidate (range 1 to 10).",
         reason_kind="heuristic",
         reason=(
-            "No derivation in the code; `init_mm.mm_count` starts at 1 and lazy-TLB users raise it."
+            "The value of `init_mm.mm_count` starts at 1 and increases with lazy-TLB users. The "
+            "code gives no derivation for the maximum."
         ),
         breaks_if=(
-            "Too small: a host where many CPUs borrow `init_mm` lazily is refused. Too large: a "
-            "random word pair passes more easily."
+            "A low maximum can exclude a host on which many CPUs borrow `init_mm` lazily. A high "
+            "one increases the chance that a random pair of words passes the check."
         ),
     ),
     Threshold(
@@ -4600,12 +4912,12 @@ _OTHER_ENTRIES = (
         literal=1000,
         where="symbol_synthesis/init_mm_scan.py:398",
         unit="count",
-        gates="Largest `mm_users` an `init_mm` candidate may hold (the range is 1..1000).",
+        gates="Maximum `mm_users` for an `init_mm` candidate (range 1 to 1000).",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: a live `init_mm` with an unusual user count is refused. Too large: a "
-            "random word passes more easily."
+            "A low maximum can exclude a live `init_mm` with an unusual number of users. A high "
+            "one increases the chance that a random word passes the check."
         ),
     ),
     Threshold(
@@ -4615,14 +4927,15 @@ _OTHER_ENTRIES = (
         module="pakunoda.symbol_synthesis.init_mm",
         attr="_MAX_WALKER_TESTED_PGDS",
         unit="count",
-        gates="Distinct `pgd` values that get a page-table walker built to test them.",
+        gates="Maximum number of distinct `pgd` values tested with separate page-table walkers.",
         reason_kind="heuristic",
         reason=(
-            "The walker route is for a handful of survivors, not the thousand a filter can leave; "
-            "16 is not derived."
+            "The walker is intended to test a few remaining candidates. A filter may leave a "
+            "thousand. The code gives no derivation for the limit of 16."
         ),
         breaks_if=(
-            "Too small: the right `pgd` is behind the cap. Too large: a walker is built per decoy."
+            "A low limit can exclude the correct `pgd`. A high one requires a walker for each "
+            "additional decoy."
         ),
     ),
     Threshold(
@@ -4632,16 +4945,17 @@ _OTHER_ENTRIES = (
         module=_IOMEM,
         attr="_IOMEM_SCAN_RADIUS",
         unit="bytes",
-        gates="How far either side of `init_task` the `iomem_resource` scan looks.",
+        gates="Search radius around `init_task` for `iomem_resource`.",
         reason_kind="heuristic",
         reason=(
-            "A code comment says `iomem_resource` sits under 0.5 MiB from `init_task` on the "
-            "validation corpus; `measurements.json` holds no such measurement."
+            "According to a code comment, `iomem_resource` lies less than 0.5 MiB from "
+            "`init_task` in the validation corpus. There is no corresponding measurement in "
+            "`measurements.json`."
         ),
         breaks_if=(
-            "Too small: on a kernel whose `.data` places `iomem_resource` farther from `init_task` "
-            "the root is never scanned. Too large: more physical memory is read and more "
-            "candidates are tested."
+            "A short search misses the root if the kernel's `.data` layout places "
+            "`iomem_resource` further from `init_task`. A wider search reads more physical memory "
+            "and tests more candidates."
         ),
     ),
     Threshold(
@@ -4650,9 +4964,15 @@ _OTHER_ENTRIES = (
         module=_IOMEM,
         attr="_IOMEM_MIN_CHILDREN",
         unit="count",
-        gates="Top-level children that must name an `iomem_resource` candidate as parent.",
+        gates=(
+            "Minimum number of top-level children that must point back to a candidate "
+            "`iomem_resource` as their parent."
+        ),
         reason_kind="code",
-        reason="One back-pointer could be coincidence, and every booted kernel registers several.",
+        reason=(
+            "A single back-pointer could occur by chance. Every booted kernel registers several "
+            "children."
+        ),
     ),
     Threshold(
         key="iomem-max-children",
@@ -4660,11 +4980,12 @@ _OTHER_ENTRIES = (
         module=_IOMEM,
         attr="_IOMEM_MAX_CHILDREN",
         unit="count",
-        gates="Bound on the `iomem_resource` sibling walk.",
+        gates="Maximum length of the `iomem_resource` sibling walk.",
         reason_kind="code",
         reason=(
-            "A real top-level list holds dozens to a few hundred entries; the bound only stops a "
-            "cyclic chain."
+            "A typical top-level list contains dozens to a few hundred entries. The walk rejects "
+            "any repeated node it visits. At the limit, it keeps the count if the last sibling "
+            "pointer is readable, even if that pointer is non-NULL."
         ),
     ),
     Threshold(
@@ -4674,12 +4995,18 @@ _OTHER_ENTRIES = (
         module=_IOMEM,
         attr="_IOMEM_CHILD_NAME_MAX",
         unit="bytes",
-        gates="Bytes read for a resource child's name, NUL included.",
+        gates=(
+            "Number of bytes read for the name of a child resource, including the terminating NUL."
+        ),
         reason_kind="heuristic",
-        reason="Device-tree resource names can exceed 64 bytes; 256 is not derived.",
+        reason=(
+            "Device-tree resource names can exceed 64 bytes. The code gives no derivation for the "
+            "choice of 256."
+        ),
         breaks_if=(
-            "Too small: a long device-tree name silences the whole children derivation. Too large:"
-            " costs nothing for short names."
+            "With a lower limit, one long device-tree name can invalidate the entire walk. "
+            "A higher limit leaves the result for short names unchanged, although the reader "
+            "can fetch more bytes before it checks for the first NUL."
         ),
     ),
     Threshold(
@@ -4688,11 +5015,12 @@ _OTHER_ENTRIES = (
         module=_IOMEM,
         attr="_IOMEM_MIN_END_BITS",
         unit="bits",
-        gates="Fewest all-ones bits `iomem_resource.end` must carry.",
+        gates="Minimum bit length of `iomem_resource.end`. All bits in this value must be set.",
         reason_kind="kernel",
         reason=(
-            "`end` is the highest physical byte (-1, or the CPU's physical width on x86); 32 bits "
-            "separates it from `ioport_resource` (0xffff)."
+            "The value of `end` identifies the highest physical byte (-1, or the CPU's physical "
+            "address width on x86). Requiring 32 bits distinguishes it from `ioport_resource` "
+            "(0xffff)."
         ),
     ),
     Threshold(
@@ -4701,11 +5029,11 @@ _OTHER_ENTRIES = (
         module="pakunoda.symbol_synthesis.code_reads",
         attr="_FUNCTION_READ_LIMIT",
         unit="bytes",
-        gates="Bytes read from a text symbol for the code-anchored decoders.",
+        gates="Number of bytes read from a text symbol for code-anchored decoding.",
         reason_kind="code",
         reason=(
-            "Covers an inlined `lookup_mountpoint` in `get_mountpoint`; a decode that reaches no "
-            "return reports itself incomplete."
+            "The read covers a copy of `lookup_mountpoint` inlined in `get_mountpoint`. If the "
+            "decoder reaches no return instruction, it reports an incomplete decode."
         ),
     ),
     Threshold(
@@ -4715,11 +5043,15 @@ _OTHER_ENTRIES = (
         module="pakunoda.symbol_synthesis.code_reads",
         attr="_TEXT_TIER_MIN_UNEXPORTED",
         unit="count",
-        gates="Non-exported text symbols that prove a complete text-symbol tier filled the table.",
+        gates=(
+            "Minimum number of non-exported text symbols needed to establish that a complete "
+            "text-symbol tier populated the table."
+        ),
         reason_kind="code",
         reason=(
-            "Any complete tier names tens of thousands of static functions, a `KALLSYMS=n` table "
-            "only exports and a few bounds; 256 sits far from both."
+            "A complete tier provides tens of thousands of static function names. A `KALLSYMS=n` "
+            "table contains only exports and a few bounds. The threshold of 256 lies well between "
+            "the two counts."
         ),
     ),
     Threshold(
@@ -4730,17 +5062,18 @@ _OTHER_ENTRIES = (
         attr="MIN_SYSTEMIC_FACTS",
         unit="count",
         gates=(
-            "Checkable facts below which a contradicting vmcoreinfo note says nothing about "
-            "provenance."
+            "Minimum number of checkable facts needed to infer provenance from contradictions in "
+            "a vmcoreinfo note."
         ),
         reason_kind="heuristic",
         reason=(
-            "A two-fact note that disagrees twice is as likely a profile omitting a struct; 8 is "
-            "not derived."
+            "If both facts in a two-fact note disagree, an omitted structure in the profile is an "
+            "equally plausible explanation. The code gives no derivation for the threshold of 8."
         ),
         breaks_if=(
-            "Too high: a foreign note with few facts is never reported. Too low: an incomplete "
-            "profile is reported as a foreign note."
+            "A high minimum leaves a foreign note with few facts unreported. If the minimum is "
+            "too low, omissions in the profile can cause Pakunoda to attribute a matching note to "
+            "another build."
         ),
     ),
     Threshold(
@@ -4749,9 +5082,12 @@ _OTHER_ENTRIES = (
         module="pakunoda.core.vmcoreinfo_layout",
         attr="SYSTEMIC_CONTRADICTION_FRACTION",
         unit="ratio",
-        gates="Share of checked facts that must contradict before the disagreement is systemic.",
+        gates=(
+            "Fraction of checked facts that must disagree before Pakunoda treats the disagreement "
+            "as systemic."
+        ),
         reason_kind="code",
-        reason="A foreign blob does not get one offset wrong, it gets most of them wrong.",
+        reason="A blob from another build typically disagrees on most offsets.",
     ),
     Threshold(
         key="vmcoreinfo-note-read",
@@ -4759,17 +5095,18 @@ _OTHER_ENTRIES = (
         module="pakunoda.scanners.vmcoreinfo_scanner",
         attr="_NOTE_READ_BYTES",
         unit="bytes",
-        gates="Text read at a vmcoreinfo candidate.",
+        gates="Amount of text read at each vmcoreinfo candidate.",
         reason_kind="heuristic",
         reason=(
-            "The code says several times the largest note seen, without turning the read into a "
-            "scan; no measurement backs it. The kernel caps the note at `VMCOREINFO_BYTES` "
-            "(`PAGE_SIZE`), 4 KiB on x86_64."
+            "The code describes the read as several times the largest observed note, yet short "
+            "enough to avoid a scan. No measurement supports this statement. The kernel limits "
+            "the note to `VMCOREINFO_BYTES` (`PAGE_SIZE`), which is 4 KiB on x86_64."
         ),
         kernel_link=_k("VMCOREINFO_BYTES", "include/linux/vmcore_info.h", 23),
         breaks_if=(
-            "Too small: on a 16 or 64 KiB-page arm64 kernel a full note is cut and its late keys "
-            "are lost. Too large: a bigger read per candidate."
+            "A short read can truncate a full note on an arm64 kernel with 16 or 64 KiB pages and "
+            "omit keys near the end. A longer read increases the amount of data read per "
+            "candidate."
         ),
     ),
     Threshold(
@@ -4780,15 +5117,16 @@ _OTHER_ENTRIES = (
         literal=64,
         where="scanners/vmcoreinfo_scanner.py:121",
         unit="count",
-        gates="`OSRELEASE=` hits parsed as vmcoreinfo candidates.",
+        gates="Maximum number of `OSRELEASE=` matches parsed as vmcoreinfo candidates.",
         reason_kind="heuristic",
         reason=(
-            "The string also appears in page-cached kernel source and in format strings, so the "
-            "cap leaves room for decoys outnumbering notes; the value is not derived."
+            "The same string occurs in page-cached kernel sources and format strings. The limit "
+            "allows for more decoys than genuine notes, although the code does not derive the "
+            "value."
         ),
         breaks_if=(
-            "Too small: decoys that precede the note in physical order fill the cap. Too large: "
-            "more candidates are read and parsed."
+            "A low limit can be exhausted by decoys that precede the note in physical memory. A "
+            "high one requires more reads and parsing."
         ),
     ),
     Threshold(
@@ -4799,12 +5137,12 @@ _OTHER_ENTRIES = (
         literal=3,
         where="scanners/vmcoreinfo_scanner.py:125",
         unit="count",
-        gates="Highest-confidence vmcoreinfo candidates returned.",
+        gates="Number of vmcoreinfo candidates returned in descending order of confidence.",
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "Too small: when stale copies outrank the live note, the live note is dropped. Too "
-            "large: consumers see more stale copies."
+            "A low limit may exclude the live note if stale copies outrank it. A higher one "
+            "passes more stale copies to callers."
         ),
     ),
     Threshold(
@@ -4816,15 +5154,14 @@ _OTHER_ENTRIES = (
         where="scanners/vmcoreinfo_scanner.py:173",
         unit="ratio",
         gates=(
-            "Starting confidence of a vmcoreinfo candidate; each evidence item adds 0.1, capped "
-            "at 0.95."
+            "Initial confidence in a vmcoreinfo candidate. Each item of evidence adds 0.1, up to "
+            "a maximum of 0.95."
         ),
         reason_kind="heuristic",
-        reason="No derivation in the code.",
+        reason=NO_DERIVATION,
         breaks_if=(
-            "The value only orders candidates against each other and against other scanners' "
-            "confidences; a different base shifts which consumers treat a note as strong "
-            "evidence."
+            "The score ranks notes against one another and against results from other scanners. "
+            "Changing the initial value can affect which callers treat a note as strong evidence."
         ),
     ),
     Threshold(
@@ -4833,11 +5170,11 @@ _OTHER_ENTRIES = (
         module="pakunoda.scanners.kernel_config_scanner",
         attr="MAX_CONFIG_HITS",
         unit="count",
-        gates="`IKCFG_ST` hits considered.",
+        gates="Maximum number of `IKCFG_ST` matches considered.",
         reason_kind="code",
         reason=(
-            "Most hits are decoys (page-cached copies of `scripts/extract-ikconfig`) that can "
-            "precede the real config."
+            "Most matches come from copies of `scripts/extract-ikconfig` in the page cache. These "
+            "can precede the actual configuration."
         ),
     ),
     Threshold(
@@ -4848,7 +5185,7 @@ _OTHER_ENTRIES = (
         unit="bytes",
         gates="Smallest plausible printk log buffer.",
         reason_kind="kernel",
-        reason="`LOG_BUF_SHIFT` in `init/Kconfig` has range 12..25.",
+        reason="The allowed range for `LOG_BUF_SHIFT` in `init/Kconfig` is 12 to 25.",
         kernel_link=_k("LOG_BUF_SHIFT", "init/Kconfig", 737),
     ),
     Threshold(
@@ -4859,7 +5196,10 @@ _OTHER_ENTRIES = (
         unit="bytes",
         gates="Largest plausible printk log buffer.",
         reason_kind="kernel",
-        reason="`LOG_BUF_LEN_MAX` in `kernel/printk/printk.c` is 2 GiB, `1 << 31` as a u32.",
+        reason=(
+            "The kernel defines `LOG_BUF_LEN_MAX` in `kernel/printk/printk.c` as 2 GiB (`1 << 31` "
+            "as a u32)."
+        ),
         kernel_link=_k("LOG_BUF_LEN_MAX", "kernel/printk/printk.c", 526),
     ),
     Threshold(
@@ -4868,9 +5208,12 @@ _OTHER_ENTRIES = (
         module="pakunoda.core.taint_flags",
         attr="_ENTERPRISE_FLAGS_COUNT",
         unit="count",
-        gates="Slot count below which all-zero `taint_flags` slots are bridged.",
+        gates="Slot count below which the scan continues across all-zero `taint_flags` slots.",
         reason_kind="kernel",
-        reason="The enterprise `TAINT_FLAGS_COUNT`: RHEL 8/9 and SUSE pad the table to 32.",
+        reason=(
+            "RHEL 8/9 and SUSE pad the table to 32 entries, the enterprise value of "
+            "`TAINT_FLAGS_COUNT`."
+        ),
     ),
     Threshold(
         key="taint-desc-window",
@@ -4878,11 +5221,11 @@ _OTHER_ENTRIES = (
         module="pakunoda.core.taint_flags",
         attr="_DESC_WINDOW",
         unit="bytes",
-        gates="How far apart two `desc` pointers of one `taint_flags` run may lie.",
+        gates="Maximum distance between two `desc` pointers in a single run of `taint_flags`.",
         reason_kind="code",
         reason=(
-            "Above any distribution kernel's whole `.rodata`, yet it rejects direct-map, vmalloc "
-            "or module pointers."
+            "The range exceeds the entire `.rodata` section of distribution kernels but still "
+            "excludes pointers into the direct map, vmalloc space or modules."
         ),
     ),
     Threshold(
@@ -4892,11 +5235,13 @@ _OTHER_ENTRIES = (
         module="pakunoda.core.memory_dump",
         attr="_SEAM_WINDOW",
         unit="bytes",
-        gates="How far either side of a segment seam a scan re-reads as one buffer.",
+        gates=(
+            "Distance on either side of a segment boundary that the scanner rereads as one buffer."
+        ),
         reason_kind="code",
         reason=(
-            "Bounds the longest pattern plus lookahead found across a seam; every in-tree pattern "
-            "is far shorter."
+            "The limit covers the longest pattern and its lookahead across the boundary. All "
+            "patterns in the codebase are considerably shorter."
         ),
     ),
     Threshold(
@@ -4906,9 +5251,15 @@ _OTHER_ENTRIES = (
         module="pakunoda.core.dump_viability",
         attr="ENOUGH_DISTINCT",
         unit="count",
-        gates="Distinct pages after which a dump is plainly real.",
+        gates=(
+            "Number of distinct pages at which the viability check stops counting. A dump with "
+            "more than one distinct page already passes."
+        ),
         reason_kind="code",
-        reason="Counting further would hash another gigabyte to refine a number nothing reads.",
+        reason=(
+            "Counting further would require hashing another gigabyte without affecting any "
+            "decision."
+        ),
     ),
 )
 

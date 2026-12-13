@@ -6,6 +6,7 @@ Usage: ``python docs/_tools/gen_cli_reference.py [--check]``.
 from __future__ import annotations
 
 import inspect
+import re
 import sys
 from typing import TYPE_CHECKING
 
@@ -39,7 +40,9 @@ def _param_detail(param: click.Parameter, context: click.Context) -> str:
         detail = record[1] if record else ""
     else:
         detail = f"Argument ({param.type.name})" + ("" if param.required else ", optional")
-    return " ".join(detail.split()).replace("|", "\\|")
+    text = " ".join(detail.split()).replace("|", "\\|")
+    # Keep path placeholders and underscores visible in the rendered table.
+    return re.sub(r"<\w+>[\w./<>-]*", r"`\g<0>`", text)
 
 
 def _params_table(command: click.Command, context: click.Context) -> list[str]:
@@ -75,8 +78,8 @@ def render_cli_reference() -> str:
     header = [
         "# CLI reference",
         "",
-        "Every `pakunoda` command, argument and option, generated from the click "
-        "definitions in `src/pakunoda/cli.py`.",
+        "This reference lists all `pakunoda` commands, arguments and options. "
+        "The generator reads the Click definitions in `src/pakunoda/cli.py`.",
         "",
     ]
     body = _section(cli_main, [PROGRAM], 2)

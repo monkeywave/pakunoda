@@ -1,18 +1,17 @@
 # Raw dumps and containers
 
-Pakunoda reads four kinds of memory image directly. Nothing needs converting
-first. It decides the format from the file's content, plus one rule based on the
-file name for VMware.
+Pakunoda reads four memory image formats without prior conversion. It identifies the format from
+the file contents. For VMware images, it also checks the file names.
 
 | Format | How it is recognised | Address mapping |
 |---|---|---|
-| Raw | anything that matches nothing below | file offset = physical address |
+| Raw | none of the other formats matches | file offset = physical address |
 | [LiME](../reference/glossary.md#lime) | `EMiL` magic at offset 0 | one 32-byte header per physical range |
-| [ELF core](../reference/glossary.md#elf-core) | `\x7fELF` at offset 0; 32-bit and 64-bit, either [byte order](../reference/glossary.md#byte-order) | `PT_LOAD` program headers |
+| [ELF core](../reference/glossary.md#elf-core) | `\x7fELF` at offset 0 (32-bit or 64-bit, either [byte order](../reference/glossary.md#byte-order)) | `PT_LOAD` program headers |
 | VMware `.vmem` | a `.vmss` or `.vmsn` file next to the `.vmem` | the checkpoint's region table |
 
-`pakunoda info <dump>` prints the format it chose and the physical segments. Check
-it before trusting any offset. The outputs on this page are illustrative.
+Before you interpret an offset, run `pakunoda info <dump>` and check the detected format and
+physical segments. The examples on this page show illustrative output.
 
 ```console
 $ pakunoda info memory.vmem --no-banner
@@ -26,26 +25,27 @@ Dump: memory.vmem
 
 ## ELF cores without physical addresses
 
-A `/proc/kcore` capture from a kernel before v4.11, including a 32-bit one, has
-every [`p_paddr`](https://elixir.bootlin.com/linux/v4.10/source/fs/proc/kcore.c#L376)
-at zero and describes only virtual addresses. From v4.11 the kernel writes
-[`p_paddr`](https://elixir.bootlin.com/linux/v6.12/source/fs/proc/kcore.c#L405-L409) for
-RAM and kernel-text segments, and `-1` for every other segment
-([`p_paddr`](https://elixir.bootlin.com/linux/v4.11/source/fs/proc/kcore.c#L377-L380) at v4.11).
-When every `p_paddr` is zero and every `p_vaddr` is set, Pakunoda
-anchors the segments on the lowest `p_vaddr` and says so
+Before v4.11, `/proc/kcore` records only virtual addresses. Every
+[`p_paddr`](https://elixir.bootlin.com/linux/v4.10/source/fs/proc/kcore.c#L376) is zero,
+including on 32-bit kernels. Starting with v4.11, the kernel sets
+[`p_paddr`](https://elixir.bootlin.com/linux/v6.12/source/fs/proc/kcore.c#L405-L409) to the
+physical address for RAM and kernel text, and to `-1` for all other segments (see
+[`p_paddr`](https://elixir.bootlin.com/linux/v4.11/source/fs/proc/kcore.c#L377-L380) in v4.11).
+
+If every `p_paddr` is zero and every `p_vaddr` is set, Pakunoda uses the lowest `p_vaddr` as the
+kernel's [direct-map](../reference/glossary.md#direct-map) base and reports this assumption
 ([`_direct_map_base`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/memory_dump.py#L542)).
-Pakunoda takes that address as the kernel's [direct-map](../reference/glossary.md#direct-map)
-base. Only the segments contiguous with it count as RAM. Vmalloc and module space stay
-readable, but Pakunoda does not report them as physical memory.
+Only segments contiguous with that base count as RAM. You can still read vmalloc and module
+space, although Pakunoda excludes them from the physical memory ranges.
 
-That assumption fails on an arm64 kernel before v4.11, where vmalloc space ends below the
-direct map
+On arm64 kernels before v4.11, vmalloc space ends below the direct map
 ([`VMALLOC_END`](https://elixir.bootlin.com/linux/v4.10/source/arch/arm64/include/asm/pgtable.h#L34)).
-There the anchor lands in module or vmalloc space, so the reported physical ranges are wrong.
+The lowest address therefore falls in module or vmalloc space. In this case, Pakunoda reports
+incorrect physical ranges.
 
-When any `p_paddr` is not zero, Pakunoda uses every `p_paddr` as given. On a `/proc/kcore`
-from v4.11 or later, `pakunoda info` then also lists the `-1` segments as physical memory.
+If at least one `p_paddr` is non-zero, Pakunoda uses all the recorded values. For `/proc/kcore`
+captures from v4.11 onwards, `pakunoda info` therefore also lists segments with `-1` as physical
+memory.
 
 ```console
 $ pakunoda info kcore.img --no-banner
@@ -60,17 +60,19 @@ Dump: kcore.img
 
 ## VMware: keep the `.vmsn` beside the `.vmem`
 
-A `.vmem` has no header. When guest RAM is larger than the space below the PCI
-hole, the file stores the pieces with no gap between them. For RAM above the hole,
-the file offset is then not the physical address. The region table that says where each piece
-belongs is in the `.vmss` (suspend) or `.vmsn` (snapshot) file. Copy it with the
-`.vmem` under the same base name. Without it, Pakunoda reads the `.vmem` as raw, and
-reads above the hole are wrong.
+A `.vmem` file has no header. If guest RAM extends beyond the PCI hole, VMware stores the
+regions on either side of the hole consecutively. Above the hole, the file offset therefore
+differs from the physical address.
+
+The `.vmss` (suspend) or `.vmsn` (snapshot) file contains the region table that maps each part
+of the image to its physical address. Copy this file together with the `.vmem` and keep the same
+base name for both. Without the table, Pakunoda treats the image as raw and reads the wrong data
+above the hole.
 
 ## Opening the same image in Volatility 3
 
-Volatility's `-f` lets its automagic detect the container, so it needs one it can
-recognise.
+When you pass `-f`, Volatility relies on its automagic to recognise the container. Choose the
+option that matches your image.
 
 | Image | Volatility 3 option |
 |---|---|
@@ -82,5 +84,5 @@ recognise.
 python vol.py -s symbols --single-location "file:///cases/memdump.img" linux.lsmod.Lsmod
 ```
 
-`pakunoda extract` prints a ready-made `vol -f ...` line. For a headerless raw
-image, replace its `-f` with `--single-location` as shown above.
+`pakunoda extract` prints an example command that uses `vol -f ...`. For a headerless raw image,
+replace `-f` and its argument with `--single-location` and the file URL shown above.

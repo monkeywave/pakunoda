@@ -1,50 +1,63 @@
 # Recovered symbols
 
-One page per symbol, or symbol family, that Pakunoda recovers when [kallsyms](../../reference/glossary.md#kallsyms) does not name it.
+Each page describes a symbol or a family of symbols that Pakunoda recovers when
+[kallsyms](../../reference/glossary.md#kallsyms) omits the corresponding names.
 
-The list comes from the code, not from this page. `COMPLETION_TARGETS` in
-[`symbol_synthesis/symbol_sets.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/symbol_sets.py)
-lists every name that a synthesis family declares. A few more names are recovered outside those
-families: by the synthesis' name-free system-call-table route or by the [banner](../../reference/glossary.md#banner-linux-banner) placement. Others
-are recovered after the merge, by the [`init_task`](../../reference/glossary.md#init-task) finder, by the layout leg or by a table carve. Symbols recovered
-together share one page. The docs tests check that every recovered name has a page and that every
-page names a recovered symbol.
+The inventory comes from the code. In
+[`symbol_synthesis/symbol_sets.py`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/symbol_sets.py),
+`COMPLETION_TARGETS` lists all names declared by the synthesis families. Other names come from
+the name-free system call table search or the location of the
+[banner](../../reference/glossary.md#banner-linux-banner). Pakunoda also recovers symbols after
+the merge, when locating [`init_task`](../../reference/glossary.md#init-task), during layout
+recovery or by carving a table.
 
-Each page follows the same shape: what the object is in the kernel, how Pakunoda finds it, why the
-answer is unique, and when it declines. For the machinery the pages share (the name sources, the
-step order, the [gap-fill](../../reference/glossary.md#gap-only) and [refusal](../../reference/glossary.md#decline-refusal) rules) see [Symbols without kallsyms](../index.md). For which
-kernels need these recoveries at all, see [Kernel regimes](../../how-it-works/regimes.md).
+Symbols recovered together share a page. The documentation tests verify that each recovered name
+has a page and that each page refers to a recovered symbol.
+
+Each page describes the kernel object, how Pakunoda locates it, why the result is unique and
+when recovery stops without a result. See [Symbols without kallsyms](../index.md) for the
+sources of symbol names, the order of the steps and the
+[gap-fill](../../reference/glossary.md#gap-only) and
+[refusal](../../reference/glossary.md#decline-refusal) rules.
+[Kernel regimes](../../how-it-works/regimes.md) explains which kernels require these techniques.
 
 ## Technique families
 
 | Technique | Idea |
 |---|---|
-| anchor | the object is found by its own signature in memory |
-| pointer chain | pointers are followed out of `init_task` (or another recovered object) to the global |
-| data scan | the image's [data window](../../reference/glossary.md#data-window) is scanned for the one object that fits |
-| list walk | a ring is walked from a known member to its static [sentinel](../../reference/glossary.md#sentinel), or harvested along the [task ring](../../reference/glossary.md#task-ring) |
-| [fingerprint](../../reference/glossary.md#fingerprint) | a table is recognised by the function addresses it holds |
-| [code-anchored](../../reference/glossary.md#code-anchored) | a function that touches the object is decoded and its address operand read |
-| table carve | a kernel section of fixed shape is carved from the image |
-| post-merge | a cheap tier that runs on the merged table, after the synthesis |
+| anchor | Identify the object by its signature in memory. |
+| pointer chain | Follow pointers from `init_task` or another recovered object to the global variable. |
+| data scan | Search the image's [data window](../../reference/glossary.md#data-window) for the only object that meets the criteria. |
+| list walk | Follow a ring from a known member to its static [sentinel](../../reference/glossary.md#sentinel), or collect entries while traversing the [task ring](../../reference/glossary.md#task-ring). |
+| [fingerprint](../../reference/glossary.md#fingerprint) | Identify a table by the function addresses it contains. |
+| [code-anchored](../../reference/glossary.md#code-anchored) | Decode a function that accesses the object and read its address operand. |
+| table carve | Carve a kernel section with a known layout from the image. |
+| post-merge | Run an inexpensive recovery step on the merged table after synthesis. |
 
-Code-anchored routes need an instruction decoder, which exists for x86_64 and aarch64 only.
-Pages for symbols with more than one route say which route runs on which architecture.
+Code-anchored recovery requires an instruction decoder. Pakunoda provides one for x86_64 and
+aarch64 only. Where several techniques can recover the same symbol, its page specifies which
+ones apply to each architecture.
 
 ### From the code's groups to the techniques
 
-The code does not group symbols by technique. It declares one
+`FAMILIES` contains 28
 [`SymbolFamily`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/families.py#L67)
-row per recovery in `FAMILIES`, 28 rows, and sorts each row into one of four groups by its
-`optional_set`: none (the row is *demanded* and opens the
-[demand gate](../../reference/glossary.md#demand-gate)), or one of the three optional sets
-`proc_net`, `timekeeping` and `static_objects`. A further nine names have pages but no family row.
-Seven of them are recovered outside the synthesis. The synthesis' `function_tables` step can
-publish the other two, `ia32_sys_call_table` and `x32_sys_call_table`, through its name-free
-route. These two arrays exist up to v6.8, and the stable trees removed them in 5.15.154, 6.1.85, 6.6.26
-and 6.8.5 ([the 6.9 change](sys_call_table.md#the-compat-tables-and-the-69-change)). The techniques below are the union of
-the `technique:` lists on the members' pages; the `seq_afinfo` family counts as pointer chain
-only, since the shared page's [post-merge tier](../../reference/glossary.md#post-merge-tier) seeks just the `*_seq_ops`.
+entries, one per recovery. The code groups them by `optional_set`. If this field is unset, the
+family is *demanded* and can open the [demand gate](../../reference/glossary.md#demand-gate).
+Otherwise, it belongs to one of three optional sets (`proc_net`, `timekeeping` or
+`static_objects`).
+
+Nine additional names have pages but no family entry. Pakunoda recovers seven of them outside
+synthesis. The `function_tables` step can recover the other two, `ia32_sys_call_table` and
+`x32_sys_call_table`, without relying on symbol names. Both arrays existed through v6.8. The
+stable branches also incorporated
+[the 6.9 change](sys_call_table.md#the-compat-tables-and-the-69-change), removing the arrays in
+5.15.154, 6.1.85, 6.6.26 and 6.8.5.
+
+The table combines the `technique:` lists from the pages in each group. Only the pointer chain
+applies to `seq_afinfo` because the
+[post-merge tier](../../reference/glossary.md#post-merge-tier) on the shared page searches
+exclusively for `*_seq_ops`.
 
 | Code group | Families, names | Runs in | Techniques |
 |---|---|---|---|
@@ -54,17 +67,19 @@ only, since the shared page's [post-merge tier](../../reference/glossary.md#post
 | `static_objects` | 7, 13 | the synthesis, else the static-object post-merge tier (never for `vdso_mapping`) | data scan, code-anchored, list walk |
 | no family | –, 9 | the `init_task` finder, the banner placement, the layout leg, the table carves, the text-bound tiers, the synthesis' name-free route | anchor (`init_task`, `linux_banner`), list walk (`kthreadd`), table carve (the two `__tracepoints_ptrs` bounds), post-merge and code-anchored (`_text`, `_etext`), fingerprint (`ia32_sys_call_table`, `x32_sys_call_table`, on kernels that still have these arrays) |
 
-So two of the eight techniques, anchor and table carve, recover no completion target. The
-synthesis runs only once `init_task` is known, and the anchor is what supplies it. A post-merge
-object tier (`/proc/net`, timekeeping, static objects) runs only when the synthesis did not
+Of the eight techniques, two recover no completion target. These are the anchor and the table
+carve. For example, an anchor supplies `init_task`, which must be known before synthesis can
+start.
+
+If synthesis runs, it already searches for optional names. By default, the post-merge tiers for
+`/proc/net`, timekeeping and static objects therefore run only if synthesis did not run
 ([`_tier_demand`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/pipeline_stages/post_merge_tiers.py#L263)).
-When it did, the synthesis has already sought the optional names. The `_text` and `_etext` tiers
-run whether or not the synthesis ran.
+The `_text` and `_etext` tiers run in either case.
 
 ## All symbols
 
 <!-- symbol-table:start -->
-<!-- GENERATED by docs/_tools/gen_symbol_index.py. Do not edit by hand; re-run the script instead. -->
+<!-- GENERATED by docs/_tools/gen_symbol_index.py. Run the script to update this content. Do not edit it by hand. -->
 
 | Page | Symbols covered | Technique | Architectures |
 |---|---|---|---|
@@ -106,29 +121,36 @@ run whether or not the synthesis ran.
 | [`vdso_mapping`](vdso_mapping.md) | `vdso_mapping` | code-anchored | x86_64 |
 <!-- symbol-table:end -->
 
-The Architectures column repeats each page's front matter. The table is generated by
-`docs/_tools/gen_symbol_index.py` from the docs inventory.
+`docs/_tools/gen_symbol_index.py` generates this table from the documentation inventory. It
+reads the Architectures column from each page's front matter.
 
 ## Completion targets
 
 [`COMPLETION_TARGETS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/symbol_sets.py#L97)
-is every name that a synthesis family declares: 52 names in 28 families. 28 names are demanded
-([`SYNTHESIZABLE_SYMBOLS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/symbol_sets.py#L41)):
-while one of them is missing, the demand gate holds the synthesis open, and the refusal backstop
-reports it if no step explains its absence. 24 are optional
-([`OPTIONAL_SYNTHESIZABLE_SYMBOLS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/symbol_sets.py#L92)):
-each serves one optional plugin, never opens the gate and is never swept by the backstop. Both
-sets are derived from `FAMILIES` by
-[`names_where`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/families.py#L249),
-and `tests/unit/test_catalog_snapshot.py` pins their exact contents, so a change to either set
-fails a test. No test reads the table below, so a change to a set must also be made here by hand.
+contains 52 names from 28 synthesis families. Of these, 28 are demanded
+([`SYNTHESIZABLE_SYMBOLS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/symbol_sets.py#L41)).
+As long as one of them is missing, the demand gate remains open. If no step accounts for its
+absence, the refusal backstop reports it.
 
-Demanded is the code's own rule, not membership of Volatility's list. Seven demanded names are
-not in [`VOL3_REQUIRED_SYMBOLS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/constants.py#L121):
-`init_cred`, `init_fs`, `init_nsproxy`, `init_user_ns`, `iomem_resource`, `mod_tree` and
-`sys_call_table`. No optional name is in it. Pakunoda drops a demanded name from the demand before
-it asks the gate, but only when the run shows that its Condition fails. When the run cannot tell,
-because the release is unknown or the run has no BTF, the name stays demanded; see
+The remaining 24 names are optional
+([`OPTIONAL_SYNTHESIZABLE_SYMBOLS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/symbol_sets.py#L92)).
+Each serves a single optional plugin. Missing optional names neither open the gate nor trigger
+the backstop.
+
+[`names_where`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/symbol_synthesis/families.py#L249)
+derives both sets from `FAMILIES`. The test in `tests/unit/test_catalog_snapshot.py` checks
+their exact contents and fails if either set changes. No test reads the table below. Update it
+manually whenever you change either set.
+
+Pakunoda determines demand independently of Volatility's list. Seven demanded names are absent
+from
+[`VOL3_REQUIRED_SYMBOLS`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/core/constants.py#L121)
+(`init_cred`, `init_fs`, `init_nsproxy`, `init_user_ns`, `iomem_resource`, `mod_tree` and
+`sys_call_table`). The list contains no optional names.
+
+Before evaluating the gate, Pakunoda removes a demanded name only if it can establish that the
+condition in the table is false. If Pakunoda cannot evaluate the condition because the release
+is unknown or BTF is missing, the name remains in demand. See
 [The demand gate](../index.md#demand-gate).
 
 | Family | Names | Status | Condition |
@@ -153,7 +175,7 @@ because the release is unknown or the run has no BTF, the name stays demanded; s
 | `sysctl_table_root` | [`sysctl_table_root`](sysctl_table_root.md) | demanded | – |
 | `mount_hash` | [`mount_hashtable`](mount_hash.md), [`mountpoint_hashtable`](mount_hash.md) | demanded | – |
 | `seq_ops` | [`arp_seq_ops`](proc_net_seq.md), [`packet_seq_ops`](proc_net_seq.md), [`raw6_seq_ops`](proc_net_seq.md), [`raw_seq_ops`](proc_net_seq.md), [`tcp4_seq_ops`](proc_net_seq.md), [`tcp6_seq_ops`](proc_net_seq.md), [`udp6_seq_ops`](proc_net_seq.md), [`udp_seq_ops`](proc_net_seq.md), [`unix_seq_ops`](proc_net_seq.md) | optional, `proc_net` | – |
-| `timekeeping` | [`timekeeper_data`](timekeeping.md), [`tk_core`](timekeeping.md) | optional, `timekeeping` | `tk_core` to 6.16, `timekeeper_data` from 6.17; either answers |
+| `timekeeping` | [`timekeeper_data`](timekeeping.md), [`tk_core`](timekeeping.md) | optional, `timekeeping` | `tk_core` through 6.16 and `timekeeper_data` from 6.17 onwards. Either name suffices. |
 | `prog_idr` | [`prog_idr`](prog_idr.md) | optional, `static_objects` | BTF has `struct bpf_prog_aux` |
 | `keyboard_notifier_list` | [`keyboard_notifier_list`](keyboard_notifier_list.md) | optional, `static_objects` | BTF has `struct keyboard_notifier_param` |
 | `tty_drivers` | [`tty_drivers`](tty_drivers.md) | optional, `static_objects` | BTF has `struct tty_driver` |

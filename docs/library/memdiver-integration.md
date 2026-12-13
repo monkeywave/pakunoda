@@ -1,15 +1,14 @@
 # MemDiver integration
 
-MemDiver, a memory-analysis workbench, embeds Pakunoda in two ways. It uses
-`extract_isf` as one *provider* in a chain that finds a kernel profile for an
-image. And it calls the [probes](probes.md) as individual analysis tools. This
-page shows both patterns in a generic form you can adapt to your own tool.
+MemDiver is a memory analysis workbench that integrates Pakunoda in two ways. It calls
+`extract_isf` as one of several *providers* that can supply a kernel profile for an image. For
+individual analyses, it calls the [probes](probes.md) directly. You can adapt both approaches to
+your own tools.
 
 ## A profile provider chain
 
-A consumer rarely wants to run a full extraction every time it opens an image.
-MemDiver resolves a profile through a chain of providers and stops at the first
-hit:
+Repeating the full extraction each time you open an image can be expensive. MemDiver queries a
+sequence of providers and stops as soon as one returns a profile.
 
 ```mermaid
 ---
@@ -26,14 +25,14 @@ flowchart LR
     P -->|hit| W[write to cache]
 ```
 
-Pakunoda sits after the cheap lookups and before Volatility's own symbol
-directories. The provider writes a successful extraction to the cache, so the next
-open of the same image is a cache hit.
+MemDiver performs the inexpensive lookups first. It then tries Pakunoda before searching
+Volatility's own symbol directories. If extraction succeeds, the provider caches the profile so
+that MemDiver can reuse it the next time it opens the same image.
 
 ## The Pakunoda provider
 
-The provider below follows the rules MemDiver applies. It is a sketch, not
-MemDiver's code.
+This example shows how to implement MemDiver's rules in a generic provider. The code is
+illustrative and does not reproduce MemDiver's implementation.
 
 ```python
 import hashlib
@@ -84,30 +83,28 @@ class PakunodaProvider:
         return None
 ```
 
-Four rules define the design.
+The provider follows four rules.
 
-1. **Pakunoda is optional.** The import happens inside `resolve`. When the package
-   is missing, the provider is a miss with a clear reason, and the rest of the chain
-   still runs.
-2. **A [decline](../reference/glossary.md#decline-refusal) is a miss, not an exception.**
-   `extract_isf` does not raise for a run that stops early, so the provider reads
-   `success` and `errors` and passes the reason to the chain. The chain collects these
-   reasons and shows them all when every provider misses.
-3. **A cancel is not a miss.** If the user pressed Cancel, a move to the next
-   provider would start new work that the user did not ask for. The provider finds the
-   `"Cancelled by the caller"` prefix in `errors` and raises `Cancelled` instead.
-4. **Built is not usable.** A profile with `success` True can still fail
-   Volatility's load gates. The provider checks `loadability` and treats an
-   unloadable profile as a miss, quoting `loadability.reason`.
+1. **Keep Pakunoda optional.** Import the package inside `resolve`. If the package is missing,
+   the provider records the reason for the miss and the chain continues.
+2. **Record each [decline](../reference/glossary.md#decline-refusal) as a miss.** When
+   extraction stops early, `extract_isf` returns a result without raising an exception. The
+   provider reads `success` and `errors` and passes the reason to the chain. If every provider
+   misses, the chain displays all the reasons.
+3. **Stop the chain on cancellation.** A user who selects Cancel expects the work to stop. If a
+   message in `errors` starts with `"Cancelled by the caller"`, the provider raises `Cancelled`
+   to prevent the next provider from starting.
+4. **Check loadability.** Even if `success` is True, Volatility may reject the profile. The
+   provider inspects `loadability` and records a miss with the explanation from
+   `loadability.reason` if Volatility cannot load the profile.
 
-Recording `pakunoda.__version__` next to the cached file lets you invalidate the
-cache when you upgrade Pakunoda.
+Store `pakunoda.__version__` alongside the cached file so you can invalidate the cache after an
+upgrade.
 
 ## Wiring progress and cancel through a job
 
-MemDiver runs extraction as a background job. The job hands its own progress
-reporter and its cancel flag to the chain, which passes them to the Pakunoda
-provider:
+MemDiver runs extraction as a background job. The job supplies its progress reporter and
+cancellation flag to the chain, which forwards both to the Pakunoda provider.
 
 ```python
 import threading
@@ -123,32 +120,33 @@ def on_stage(stage: str, elapsed: float) -> None:
 provider = PakunodaProvider(cache_dir, progress=on_stage, cancel=stop.is_set)
 ```
 
-The rules for both callbacks are on [Progress and cancellation](progress-and-cancel.md).
+See [Progress and cancellation](progress-and-cancel.md) for the requirements of both callbacks.
 
 ## Probes as analysis tools
 
-For interactive questions MemDiver does not build a profile. It opens the image
-once per session and calls probes. It keeps the
+For interactive analysis, MemDiver opens the image once per session and calls individual probes
+without building a profile. It retains the results for the
 [banner](../reference/glossary.md#banner-linux-banner),
 [kallsyms](../reference/glossary.md#kallsyms) and
-[`init_task`](../reference/glossary.md#init-task) answers for the session:
+[`init_task`](../reference/glossary.md#init-task) throughout the session.
 
-- `open_dump` once, closed when the session ends.
-- `best_banner` for the kernel and a first guess at the architecture.
-- `scan_vmcoreinfo` for the [vmcoreinfo](../reference/glossary.md#vmcoreinfo) note
-  that `find_init_task` and the architecture
-  [self-test](../reference/glossary.md#self-test) below take.
-- `scan_kallsyms` with the banner offset as a hint.
-- `find_init_task` once per session, with the kallsyms runtime symbols and the
-  note. MemDiver walks `task_struct` only from a `verified` base.
-- `find_page_table_root` for the DTB.
+- Open the image with `open_dump` and close it when the session ends.
+- Call `best_banner` to identify the kernel and obtain an initial estimate of the architecture.
+- Use `scan_vmcoreinfo` to retrieve the [vmcoreinfo](../reference/glossary.md#vmcoreinfo) note
+  for `find_init_task` and the architecture [self-test](../reference/glossary.md#self-test)
+  described below.
+- Pass the banner offset to `scan_kallsyms` as a hint.
+- Call `find_init_task` once per session with the runtime symbols from kallsyms and the note.
+  MemDiver walks `task_struct` only from a `verified` base.
+- Use `find_page_table_root` to locate the DTB.
 
-When the user names no architecture and neither the banner nor the ELF header
-gives one, MemDiver runs a self-test. It runs `find_page_table_root` once per
-candidate architecture, `x86_64` and `aarch64`. It accepts the answer only when
-exactly one candidate gives a `verified` root. A wrong architecture decodes the
-table entries in the wrong format, so its walk does not reproduce `init_task`'s
-mapping. A verified root is therefore evidence, not a guess.
+If the user omits the architecture and neither the banner nor the ELF header identifies it,
+MemDiver tests both candidates. It calls `find_page_table_root` once for `x86_64` and once for
+`aarch64`. MemDiver accepts the result only if exactly one candidate yields a `verified` root.
+
+This test works because the format of a page-table entry depends on the architecture. With the
+wrong format, the walk fails to reproduce the mapping of `init_task`. A verified root therefore
+provides evidence for the selected architecture. The example below also tests `x86_32`.
 
 ```python
 from pakunoda import probes
@@ -163,8 +161,7 @@ def architecture_by_self_test(dump, candidates=("x86_64", "aarch64", "x86_32")):
     return verified[0] if len(verified) == 1 else None
 ```
 
-MemDiver also imports internal modules, for example
-[BTF](../reference/glossary.md#btf) parsing,
-[`__ksymtab`](../reference/glossary.md#ksymtab) carving and the
-[ISF](../reference/glossary.md#isf) validator. [API stability](stability.md) lists
-them, with the warning that they can change.
+MemDiver also imports internal modules to parse [BTF](../reference/glossary.md#btf), carve
+[`__ksymtab`](../reference/glossary.md#ksymtab) and validate the
+[ISF](../reference/glossary.md#isf). See [API stability](stability.md) for a list of these
+interfaces and the limitations on their stability.

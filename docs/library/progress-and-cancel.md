@@ -1,18 +1,18 @@
 # Progress and cancellation
 
-An extraction can take from seconds to many minutes, depending on the image and
-the leg that answers. `extract_isf` takes three job controls so a caller can show
-progress, stop a run, or bound it:
+Depending on the image and the recovery method that succeeds, extraction can take a few seconds
+or many minutes. Use the following arguments to `extract_isf` to monitor progress, cancel a job
+or limit its duration.
 
 | Keyword | Type | Effect |
 |---|---|---|
-| `progress` | `StageProgress = Callable[[str, float], None]` | Called once per stage boundary. |
-| `cancel` | `CancelRequested = Callable[[], bool]` | Polled at every checkpoint; true stops the run. |
-| `timeout_s` | `float` | Seconds before the run stops. |
+| `progress` | `StageProgress = Callable[[str, float], None]` | Pakunoda calls this function once at each stage boundary. |
+| `cancel` | `CancelRequested = Callable[[], bool]` | Pakunoda checks this predicate at every checkpoint. A true result stops the run if no profile exists yet. |
+| `timeout_s` | `float` | Time limit in seconds. |
 
-The package exports both type aliases for annotations
-(`from pakunoda import StageProgress, CancelRequested`). You do not need to
-import them; any matching callable works.
+For type annotations, you can import both aliases with
+`from pakunoda import StageProgress, CancelRequested`. The imports are optional. Any callable
+with the corresponding signature works.
 
 ```mermaid
 sequenceDiagram
@@ -29,11 +29,12 @@ sequenceDiagram
 
 ## Progress
 
-Pakunoda calls `progress(stage, elapsed_seconds)` on the calling thread, just before
-the named stage starts. The second argument is seconds since the run began. It is
-**not** a fraction done: the run skips or repeats stages per image, so there is no
-honest fraction to report. Pakunoda logs and ignores an exception that the callback
-raises; it never fails the run.
+Just before each stage starts, Pakunoda calls `progress(stage, elapsed_seconds)` on the calling
+thread. The second argument gives the number of seconds since extraction began. Since the
+pipeline can skip or repeat stages depending on the image, the elapsed time does not indicate
+the fraction of work completed.
+
+If the callback raises an exception, Pakunoda logs it and continues the run.
 
 ```python
 import pakunoda
@@ -44,8 +45,8 @@ def show(stage: str, elapsed: float) -> None:
 result = pakunoda.extract_isf("memdump.lime", progress=show)
 ```
 
-On the x86_64 Ubuntu 22.04 capture from the [Quickstart](../usage/quickstart.md)
-(illustrative timings):
+The following timings illustrate a run on the x86_64 Ubuntu 22.04 capture from the
+[Quickstart](../usage/quickstart.md).
 
 ```text
 [   0.0s] viability
@@ -59,16 +60,16 @@ On the x86_64 Ubuntu 22.04 capture from the [Quickstart](../usage/quickstart.md)
 [  16.6s] isf_validate
 ```
 
-Stage names are for display. Their set and order depend on the image. Do not
-write code that depends on them.
+Use stage names for display only. The stages that run and their order depend on the image, so
+your code must not rely on either.
 
 ## Cancel
 
-`cancel` is a zero-argument predicate. Pakunoda polls it at every stage boundary,
-when each scanner starts, and inside the [BTF](../reference/glossary.md#btf) and
-[kallsyms](../reference/glossary.md#kallsyms) sweeps. The sweeps can poll it very
-often. Keep it cheap. Make sure that it never raises.
-`threading.Event().is_set` is the intended shape.
+`cancel` takes no arguments. Pakunoda polls it at each stage boundary, at the start of each scan
+and repeatedly during the [BTF](../reference/glossary.md#btf) and
+[kallsyms](../reference/glossary.md#kallsyms) sweeps. Since these sweeps may call the predicate
+frequently, use a fast function that never raises an exception, such as
+`threading.Event().is_set`.
 
 ```python
 import threading
@@ -81,7 +82,7 @@ threading.Timer(5.0, stop.set).start()   # stands in for a "Cancel" button
 result = pakunoda.extract_isf("memdump.lime", progress=show, cancel=stop.is_set)
 ```
 
-The output below shows illustrative times:
+The following output shows illustrative timings.
 
 ```pycon
 >>> result.success, result.timed_out
@@ -90,20 +91,19 @@ The output below shows illustrative times:
 "Cancelled by the caller after 4.9s, during 'BTF candidate validation'. No profile was written."
 ```
 
-A cancelled run returns normally. `success` is False, `cancelled` is True,
-`timed_out` stays False, and the first error starts with `"Cancelled by the caller"`.
-Once the run has built a profile, Pakunoda ignores `cancel`, so the run still returns
-that profile after a late cancel.
+After cancellation, the function returns normally. The result has `success` set to False,
+`cancelled` set to True and `timed_out` set to False. The first error starts with
+`"Cancelled by the caller"`. Once Pakunoda has built a profile, it ignores `cancel` and returns
+the profile even if the caller requests cancellation.
 
-To run the extraction off the main thread, call `extract_isf` from a worker thread
-(or a `concurrent.futures` executor). Set the event from the UI thread. The
-`progress` callback then runs on the worker thread.
+To keep the main thread free, call `extract_isf` from a worker thread or a `concurrent.futures`
+executor. Set the event from the UI thread. In this setup, the worker thread also runs the
+`progress` callback.
 
 ## Timeout
 
-`timeout_s` is the same setting as the `scan_timeout_seconds` config field and the
-CLI's `--timeout`. It is off by default. The output below shows illustrative
-times:
+`timeout_s` corresponds to the configuration field `scan_timeout_seconds` and the CLI option
+`--timeout`. By default, there is no timeout. The example uses illustrative timings.
 
 ```pycon
 >>> result = pakunoda.extract_isf("memdump.lime", timeout_s=3)
@@ -113,14 +113,13 @@ times:
 "Timed out after 4.2s (limit 3.0s), before stage 'btf_scan'. ..."
 ```
 
-Pakunoda checks the deadline at the same checkpoints as `cancel`, so a run stops
-shortly after the limit, not exactly on it. Pakunoda cannot interrupt one pattern
-search over the image, and [donor](../reference/glossary.md#donor) downloads have
-their own socket timeout.
-For a hard bound, run the extraction in a subprocess.
+Pakunoda checks the deadline at the same checkpoints as `cancel`. Consequently, the run may
+continue briefly after the deadline. Pakunoda cannot interrupt an individual pattern search over
+the image, and [donor](../reference/glossary.md#donor) downloads use a separate socket timeout.
+If you need a hard time limit, run the extraction in a subprocess.
 
-Passing `timeout_s` together with a different `scan_timeout_seconds` raises
-`ValueError`:
+If you supply different values for `timeout_s` and `scan_timeout_seconds`, the call raises
+`ValueError`.
 
 ```pycon
 >>> pakunoda.extract_isf("memdump.lime", timeout_s=60, scan_timeout_seconds=120)
@@ -136,5 +135,5 @@ ValueError: timeout_s=60 conflicts with scan_timeout_seconds=120; pass one of th
 | Timed out | False | False | True | starts with `Timed out after` |
 | [Declined](../reference/glossary.md#decline-refusal) or failed | False | False | False | the reason |
 
-A built profile can still be one Volatility 3 refuses. Check
+Volatility 3 may reject a profile even after a successful extraction. Check
 `result.loadability.loadable` before you pass the profile to another tool.

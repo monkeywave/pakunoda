@@ -12,53 +12,60 @@ tests:
 
 # `nsproxy.pid_ns`
 
-The pre-3.11 name of the PID namespace pointer in `struct nsproxy`. Pakunoda pins it on kernels
-older than 3.11 from the one word of `init_nsproxy` that holds the address of `init_pid_ns`. From
-3.11 on the same slot is [`nsproxy.pid_ns_for_children`](nsproxy.pid_ns_for_children.md).
+Before v3.11, the PID namespace pointer in `struct nsproxy` was named `pid_ns`. Pakunoda
+searches `init_nsproxy` for the one word that points to `init_pid_ns`. From v3.11 onwards, the
+same member is called [`nsproxy.pid_ns_for_children`](nsproxy.pid_ns_for_children.md).
 
 ## At a glance
 
 | | |
 |---|---|
-| Kernel object | `nsproxy.pid_ns`, absent at v6.12; last declared in [`pid_ns`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/nsproxy.h#L30) at v3.10 |
-| Used when | no BTF; leg A anchors on `init_nsproxy`, kallsyms names `init_nsproxy` and `init_pid_ns`, and the kernel release is known |
-| Architectures | x86_64, aarch64 and x86_32; the claim is one pointer: 8 bytes on x86_64 and aarch64, 4 on x86_32 |
-| Kernel versions | before 3.11 (rule `until=(3, 11)`, exclusive) |
+| Kernel object | The last release to declare [`pid_ns`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/nsproxy.h#L30) in `struct nsproxy` was v3.10. This name is absent in v6.12. |
+| Used when | Without BTF, leg A needs a known release and the addresses of `init_nsproxy` and `init_pid_ns` in the symbol table. |
+| Architectures | x86_64, aarch64 and x86_32. The pointer occupies 8 bytes on x86_64 and aarch64 and 4 bytes on x86_32. |
+| Kernel versions | Before v3.11. The upper limit `until=(3, 11)` is exclusive. |
 | Tier | EXACT |
-| Emitted to the ISF | run metadata only: the claim is recorded under `layout_types.claims`. The ISF gets at most a name-only, size-0 `nsproxy` stub with no members, written when `task_struct.nsproxy` is emitted ([what reaches the ISF](../index.md#what-reaches-the-isf)) |
+| Emitted to the ISF | No. Pakunoda records the claim under `layout_types.claims`. When the emitter writes `task_struct.nsproxy`, it includes a size-0 `nsproxy` stub with no members in the ISF (see [what reaches the ISF](../index.md#what-reaches-the-isf)). |
 | Pakunoda function | `recovery.layout.anchors.recover_static_anchors` |
 
 ## What it is in the kernel
 
-At v3.10, [`struct nsproxy`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/nsproxy.h#L25)
+In v3.10,
+[`struct nsproxy`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/nsproxy.h#L25)
 declares [`pid_ns`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/nsproxy.h#L30)
-between `mnt_ns` and `net_ns`, and [`init_nsproxy`](https://elixir.bootlin.com/linux/v3.10/source/kernel/nsproxy.c#L31)
-sets [`pid_ns`](https://elixir.bootlin.com/linux/v3.10/source/kernel/nsproxy.c#L38) to
-[`init_pid_ns`](https://elixir.bootlin.com/linux/v3.10/source/kernel/pid.c#L70) without a
-configuration guard. The member was renamed in 3.11 to
-[`pid_ns_for_children`](https://elixir.bootlin.com/linux/v3.11/source/include/linux/nsproxy.h#L34),
-because it names the namespace new children are born into, not necessarily the caller's own. The
-slot and its initial value did not move. At v6.12 only the new name exists
+between `mnt_ns` and `net_ns`. In all configurations, the initialiser of
+[`init_nsproxy`](https://elixir.bootlin.com/linux/v3.10/source/kernel/nsproxy.c#L31) points
+[`pid_ns`](https://elixir.bootlin.com/linux/v3.10/source/kernel/nsproxy.c#L38) to
+[`init_pid_ns`](https://elixir.bootlin.com/linux/v3.10/source/kernel/pid.c#L70).
+
+The pointer identifies the namespace in which the kernel creates new children. This namespace
+can differ from the caller's own PID namespace. To reflect this distinction, the kernel renamed
+the member to
+[`pid_ns_for_children`](https://elixir.bootlin.com/linux/v3.11/source/include/linux/nsproxy.h#L34)
+in v3.11. The offset and initial value remained unchanged. In v6.12, only the new name appears
 ([`pid_ns_for_children`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/nsproxy.h#L37)).
 
 ![The words of a static instance matched against named symbol addresses, each match pinning one member](../../assets/diagrams/init-task-words.svg)
 
-The diagram shows `init_task`; the same word-equality test runs over `init_nsproxy`.
+The diagram shows `init_task`. The solver compares the words of `init_nsproxy` with symbol
+addresses in the same way.
 
 ## How Pakunoda finds it
 
-The rule is `AnchorRule("nsproxy", "pid_ns", "init_nsproxy", "symbol", ("init_pid_ns",),
-until=(3, 11))`: kind `symbol`, expect 1, version window "before 3.11"
-([anchor rules](../reference/anchor-rules.md), [leg A](../leg-a-anchors.md)).
+The `symbol` rule
+`AnchorRule("nsproxy", "pid_ns", "init_nsproxy", "symbol", ("init_pid_ns",), until=(3, 11))`
+requires one match and applies only before v3.11 (see
+[anchor rules](../reference/anchor-rules.md) and [leg A](../leg-a-anchors.md)).
 
-1. **Check the version.** `rules_for("init_nsproxy", release)` includes this rule only when the
-   parsed `(major, minor)` release is below `(3, 11)`. On 3.11 and later the
-   `pid_ns_for_children` rule takes its place.
-2. **Read the window.** `init_nsproxy` up to the next symbol in the run's symbol table (at most 16 KiB), as masked
-   pointer-sized words.
-3. **Count hits.** Words equal to `&init_pid_ns`; exactly one is required.
-4. **Claim.** That offset is `pid_ns`, one pointer wide, `EXACT`, with the evidence
-   `init_nsproxy+0x… == &init_pid_ns`.
+1. **Check the version.** The function `rules_for("init_nsproxy", release)` selects this rule if
+   the parsed `(major, minor)` pair is less than `(3, 11)`. From v3.11 onwards, it selects
+   `pid_ns_for_children`.
+2. **Read the window.** Read the pointer-sized words in `init_nsproxy` and apply the pointer
+   mask to each non-NULL value. Stop at the next symbol in the table or after 16 KiB, whichever
+   comes first.
+3. **Count hits.** Exactly one word must contain `&init_pid_ns`.
+4. **Claim.** Assign the matching offset to `pid_ns`. The `EXACT` claim spans one pointer and
+   carries the evidence `init_nsproxy+0x… == &init_pid_ns`.
 
 ```mermaid
 ---
@@ -76,123 +83,150 @@ flowchart TD
     E -->|"0 or 2+"| X
 ```
 
-`test_rules.py` checks the split (`test_nsproxy_pid_ns_rename_at_3_11`), and `test_anchors.py`
-checks that a 3.10 release claims `pid_ns` and not `pid_ns_for_children`. The accessor model of
-[leg B](../leg-b-code-offsets.md) names no function that reads `nsproxy.pid_ns`, so this anchor is
-the only source.
+In `test_rules.py`, `test_nsproxy_pid_ns_rename_at_3_11` checks which name the rule selects. For
+v3.10, `test_anchors.py` verifies that only `pid_ns` receives a claim. The accessor model for
+[leg B](../leg-b-code-offsets.md) lists no function that reads `nsproxy.pid_ns`. Thus, only the
+anchor can supply an offset.
 
 ## Details
 
-The two steps below follow the chart. What every `symbol` rule shares is on the leg A page:
-[instance addresses](../leg-a-anchors.md#instance-addresses),
-[`symbol` rules](../leg-a-anchors.md#kind-symbol), [counting hits](../leg-a-anchors.md#counting),
-[`since` and `until`](../leg-a-anchors.md#version-bounds) and [decoys](../leg-a-anchors.md#decoys).
-The instance and the target have their own pages:
+The leg A page covers [instance addresses](../leg-a-anchors.md#instance-addresses),
+[`symbol` rules](../leg-a-anchors.md#kind-symbol),
+[counting hits](../leg-a-anchors.md#counting), the release limits
+[`since` and `until`](../leg-a-anchors.md#version-bounds) and possible
+[decoys](../leg-a-anchors.md#decoys). For details of the instance and its target, see
 [`init_nsproxy`](../../no-kallsyms/symbols/init_nsproxy.md) and
-[`init_pid_ns`](../../no-kallsyms/symbols/init_pid_ns.md). This section covers what is specific to
-`pid_ns`: the same word has a second name from 3.11 on, and only the release decides which name
-the claim carries.
+[`init_pid_ns`](../../no-kallsyms/symbols/init_pid_ns.md). Here we examine why the release alone
+determines which name the solver assigns to the matching word.
 
 ![The words of init_nsproxy on x86_64 before 3.11 and at v6.12: one word holds &init_pid_ns under two names, and two words hold &init_time_ns from 5.6](../../assets/diagrams/nsproxy-version-words.svg)
 
 ### The release picks the name {#pid-ns-release}
 
-**What is read.** No memory: the run's kernel version, parsed to `(major, minor)` by
-[`_release_of`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L251).
-A string with no parseable version gives no release.
+**What is read.** The function
+[`_release_of`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L251)
+parses the kernel version as a `(major, minor)` pair. It reads no image data. If the string
+contains no recognisable version, the release is unknown.
 
-**The check.** The rule is
-[`AnchorRule("nsproxy", "pid_ns", "init_nsproxy", "symbol", ("init_pid_ns",), until=(3, 11))`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L210).
+**The check.** For
+[`AnchorRule("nsproxy", "pid_ns", "init_nsproxy", "symbol", ("init_pid_ns",), until=(3, 11))`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L210),
+the function
 [`applies_to`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/rules.py#L90)
-keeps it when the release is below `(3, 11)`; `until` is exclusive, so 3.11 itself runs the
-`pid_ns_for_children` rule instead. With no release, every version-bounded rule is refused
-([`anchors.py#L213-L218`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L213-L218)),
-these two among them: *"nsproxy.pid_ns: kernel version unknown"* and
-*"nsproxy.pid_ns_for_children: kernel version unknown"*. The unbounded `nsproxy` rules still run.
+accepts releases below `(3, 11)`. Since `until` is exclusive, v3.11 already uses the
+`pid_ns_for_children` rule.
 
-**Why this value.** 3.11 is the kernel release that renamed the member. At v3.10
+An unknown release causes a refusal for every rule with a release limit
+([`anchors.py#L213-L218`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L213-L218)).
+For this pointer, the solver records both *"nsproxy.pid_ns: kernel version unknown"* and
+*"nsproxy.pid_ns_for_children: kernel version unknown"*. The `nsproxy` rules without release
+limits can still run.
+
+**Why this value.** The kernel renamed the member in v3.11. In v3.10,
 [`struct nsproxy`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/nsproxy.h#L25)
-declares [`pid_ns`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/nsproxy.h#L30)
-and the initialiser writes [`pid_ns`](https://elixir.bootlin.com/linux/v3.10/source/kernel/nsproxy.c#L38)
-`= &init_pid_ns`. At v3.11 the same slot is
-[`pid_ns_for_children`](https://elixir.bootlin.com/linux/v3.11/source/include/linux/nsproxy.h#L34),
-and v6.12 keeps it ([`pid_ns_for_children`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/nsproxy.h#L37)).
+declared [`pid_ns`](https://elixir.bootlin.com/linux/v3.10/source/include/linux/nsproxy.h#L30)
+and the initialiser set
+[`pid_ns`](https://elixir.bootlin.com/linux/v3.10/source/kernel/nsproxy.c#L38) to
+`&init_pid_ns`. In v3.11,
+[`pid_ns_for_children`](https://elixir.bootlin.com/linux/v3.11/source/include/linux/nsproxy.h#L34)
+occupied the same position. The declaration of
+[`pid_ns_for_children`](https://elixir.bootlin.com/linux/v6.12/source/include/linux/nsproxy.h#L37)
+in v6.12 still uses this name.
 
-**The discriminator, and its limit.** Nothing in memory separates the two spellings: the word,
-its offset and its target are the same under both. The name comes from the release number alone.
-A vendor kernel that reports a pre-3.11 release but carries the rename would get its claim under
-the old name; the code has no check for that.
+**The discriminator, and its limit.** The word, its offset and its target are identical under
+both names. Only the release number distinguishes them. If a vendor backports the rename while
+reporting a release before v3.11, the solver uses the old name. It cannot detect the backport
+from this pointer.
 
-**Worked example** (from the tests). `test_pre_4_19_pids_array_is_ordinal_from_its_first_hit`
-runs the synthetic kernel with the release string `3.10.0-1062.el7.x86_64`: `(3, 10)` is below
-`(3, 11)`, so the `pid_ns` rule runs and `pid_ns_for_children` does not.
+**Worked example** (from the tests). The test
+`test_pre_4_19_pids_array_is_ordinal_from_its_first_hit` uses `3.10.0-1062.el7.x86_64` for the
+synthetic kernel. Since `(3, 10)` is less than `(3, 11)`, the solver selects `pid_ns` and skips
+`pid_ns_for_children`.
 
-**Pinned by.** [`test_nsproxy_pid_ns_rename_at_3_11`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_rules.py#L66),
+**Pinned by.** The test
+[`test_nsproxy_pid_ns_rename_at_3_11`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_rules.py#L66)
+checks the name change, and
 [`test_applies_to_window`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_rules.py#L92)
-(the exclusive `until`) and
+checks the exclusive upper limit. For an unknown release, see
 [`test_unknown_kernel_version_withholds_bounded_rules_only`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L324)
-(shown on `thread_pid` and `pids`).
+(`thread_pid` and `pids`).
 
 ### One word equals `&init_pid_ns` {#pid-ns-hit}
 
-**What is read.** The [instance window](../../reference/glossary.md#instance-window) of
-`init_nsproxy`: its pointer-sized words from the base to the next named symbol, at most
-[`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap) (16 KiB), each masked
-([`_scan_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L258)).
-The target is [`init_pid_ns`](https://elixir.bootlin.com/linux/v3.10/source/kernel/pid.c#L70),
-the root PID namespace, built on every kernel.
+**What is read.** Starting at `init_nsproxy`,
+[`_scan_window`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L258)
+reads the aligned, pointer-sized words in the
+[instance window](../../reference/glossary.md#instance-window). The next symbol or
+[`WINDOW_CAP`](../../reference/thresholds.md#layout-window-cap) (16 KiB) limits the window. The
+function stops at an unreadable word and applies `canonical_pointer` to each value it obtains.
 
-**The check.** [`_resolve_rule`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L290)
-refuses *"nsproxy.pid_ns: target(s) init_pid_ns not in kallsyms"* when the table has no address
-for the target. Otherwise [`_symbol_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L341)
-keeps every word equal to `&init_pid_ns`, and
+The target [`init_pid_ns`](https://elixir.bootlin.com/linux/v3.10/source/kernel/pid.c#L70) is
+the root PID namespace. Every kernel includes it.
+
+**The check.** If the table lacks the target address,
+[`_resolve_rule`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L290)
+reports *"nsproxy.pid_ns: target(s) init_pid_ns not in kallsyms"*. Otherwise,
+[`_symbol_hits`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L341)
+collects each word that contains `&init_pid_ns`.
+
+The function
 [`_resolve_counted`](https://github.com/monkeywave/pakunoda/blob/main/src/pakunoda/recovery/layout/anchors.py#L422)
-needs exactly one. One hit is an `EXACT` claim one pointer wide, with the evidence
-`init_nsproxy+0x… == &init_pid_ns`; any other count is refused with the candidate offsets.
+requires exactly one match. It returns an `EXACT` claim with the width of one pointer and the
+evidence `init_nsproxy+0x… == &init_pid_ns`. For any other count, the solver refuses the
+assignment and lists the candidate offsets.
 
-**Why this value.** `expect` is 1 because the initialiser writes `&init_pid_ns` into one member
-only. Each other namespace member holds a different static, or NULL when its option is off.
-[`mnt_ns`](https://elixir.bootlin.com/linux/v3.10/source/kernel/nsproxy.c#L37) is the exception: it
-starts as `NULL`, and `init_mount_tree` stores a slab object in
-[`mnt_ns`](https://elixir.bootlin.com/linux/v3.10/source/fs/namespace.c#L2700) at boot. `count`
-holds a reference count, not a kernel address.
+**Why this value.** The initialiser writes `&init_pid_ns` to only one member, so the rule
+specifies `expect = 1`. Other namespace pointers refer to different static objects or remain
+NULL if the corresponding option is disabled. The pointer
+[`mnt_ns`](https://elixir.bootlin.com/linux/v3.10/source/kernel/nsproxy.c#L37) starts as `NULL`.
+At boot, `init_mount_tree` sets
+[`mnt_ns`](https://elixir.bootlin.com/linux/v3.10/source/fs/namespace.c#L2700) to point to an
+object in slab memory. The word `count` holds the reference count.
 
-**Decoys.** `init_struct_pid` also holds `&init_pid_ns` (in `numbers[0].ns`), but the
-[`pid.numbers`](pid.numbers.md) rule reads that instance's own window, so the two rules never see
-each other's word. A window that runs past `init_nsproxy` into the next object could add a second
-hit; the count then refuses rather than picks ([decoys](../leg-a-anchors.md#decoys)).
+**Decoys.** The member `numbers[0].ns` of `init_struct_pid` also points to `init_pid_ns`. The
+[`pid.numbers`](pid.numbers.md) rule reads that pointer in a separate window. If the window for
+`init_nsproxy` extends into the next object and includes a second match, the solver rejects both
+candidates (see [decoys](../leg-a-anchors.md#decoys)).
 
-**Worked example** (illustrative). With the v3.10 layout on x86_64, `count` (padded to 8 bytes),
-`uts_ns`, `ipc_ns` and `mnt_ns` sit at +0x00, +0x08, +0x10 and +0x18, so the one hit is at +0x20 and the claim reads
-`nsproxy.pid_ns` at +0x20, 8 bytes, `EXACT`, evidence `init_nsproxy+0x20 == &init_pid_ns`. On
-x86_32 the same slot is at +0x10, 4 bytes.
+**Worked example** (illustrative). In the v3.10 x86_64 layout, `count` starts at `+0x00` and
+occupies 8 bytes with padding. The pointers `uts_ns`, `ipc_ns` and `mnt_ns` follow at `+0x08`,
+`+0x10` and `+0x18`, respectively.
 
-**Pinned by.** [`test_pre_4_19_pids_array_is_ordinal_from_its_first_hit`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L188)
-(the 3.10 claim), [`test_wrong_hit_count_refuses_the_whole_set_naming_candidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L241)
-and [`test_missing_target_refuses_rather_than_pins`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L253)
-(shown on the `cred` pair and on `sched_class`).
+Only the word at `+0x20` contains `&init_pid_ns`. This gives `nsproxy.pid_ns` an offset of
+`+0x20`, a width of 8 bytes and tier `EXACT`. The evidence reads
+`init_nsproxy+0x20 == &init_pid_ns`. On x86_32, the offset is `+0x10` and the width is 4 bytes.
+
+**Pinned by.** The test
+[`test_pre_4_19_pids_array_is_ordinal_from_its_first_hit`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L188)
+checks the v3.10 claim. For an incorrect count, see
+[`test_wrong_hit_count_refuses_the_whole_set_naming_candidates`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L241)
+(the `cred` pair). The test
+[`test_missing_target_refuses_rather_than_pins`](https://github.com/monkeywave/pakunoda/blob/main/tests/unit/recovery/layout/test_anchors.py#L253)
+covers a missing target for `sched_class`.
 
 ## Why the answer is unique
 
-`init_nsproxy` stores `&init_pid_ns` in this member only, so the window holds one equal word.
-`init_pid_ns` is also the target of `pid.numbers`, but that rule scans `init_struct_pid`, a
-different window. The name, though, comes from the release number alone: the rule does not read
-the build to see which spelling it uses. Exactly one of the two rules applies to any known release,
-so the slot is never claimed under both names.
+Only one member of `init_nsproxy` points to `init_pid_ns`. The rule for `pid.numbers` uses the
+same address in a different window, at `init_struct_pid`.
+
+On any known release, the solver selects exactly one of the two names for the PID namespace
+pointer. It relies entirely on the reported release and does not check the name in the build.
+Thus, the same word never receives claims under both names.
 
 ### When it declines
 
-- *"nsproxy.pid_ns: kernel version unknown"*: no release could be parsed. Every bounded rule is
-  refused this way, so `pid_ns_for_children` is refused next to it; the unbounded `nsproxy` rules
-  still run.
-- *"init_nsproxy: not in kallsyms"*: no `nsproxy` rule runs. This is the usual outcome on a
-  text-only kallsyms (`CONFIG_KALLSYMS_ALL=n`).
-- *"nsproxy.pid_ns: target(s) init_pid_ns not in kallsyms"*: the table does not name the target.
-- *"nsproxy.pid_ns: expected 1 symbol hit(s) in init_nsproxy, found N (…)"*: no word, or more than
-  one, equals the target.
+- *"nsproxy.pid_ns: kernel version unknown"* The solver cannot parse the release. It also
+  refuses `pid_ns_for_children` and all other rules with a release limit. The remaining
+  `nsproxy` rules can still run.
+- *"init_nsproxy: not in kallsyms"* The solver skips all `nsproxy` rules. This is the usual
+  result with a text-only table (`CONFIG_KALLSYMS_ALL=n`), since the layout leg cannot derive
+  `init_nsproxy`.
+- *"nsproxy.pid_ns: target(s) init_pid_ns not in kallsyms"* The table lacks the address of
+  `init_pid_ns`.
+- *"nsproxy.pid_ns: expected 1 symbol hit(s) in init_nsproxy, found N (…)"* Either no word or
+  several words contain `&init_pid_ns`.
 
-Every refusal is recorded under `layout_types.refusals`. See [regimes](../../how-it-works/regimes.md)
-and the [field index](index.md).
+The run records each refusal under `layout_types.refusals`. See
+[regimes](../../how-it-works/regimes.md) and the [field index](index.md).
 
 ## Source and tests
 

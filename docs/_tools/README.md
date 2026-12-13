@@ -1,24 +1,23 @@
 # Documentation tooling
 
-Excluded from the site (`exclude_docs` in `mkdocs.yml`). Everything here runs from
-the repository root.
+Run all commands from the repository root. The `exclude_docs` setting in `mkdocs.yml` excludes
+this directory from the site.
 
 ## Toolchain (verified 2026-11-04)
 
-- **Zensical 0.0.74** (PyPI `zensical`), the static-site generator from the Material
-  for MkDocs team. It looks for `zensical.toml`, then `mkdocs.yml`, then
-  `mkdocs.yaml`, so this repository's `mkdocs.yml` is read as is; `-f` selects
+- **Zensical 0.0.74** (PyPI `zensical`) is the static site generator from the Material for
+  MkDocs team. It looks for `zensical.toml`, `mkdocs.yml` and `mkdocs.yaml` in that order. This
+  allows it to use the repository's `mkdocs.yml` without modification. Specify `-f` to select
   another file.
-- **mkdocstrings 1.0.8 + mkdocstrings-python 2.0.10** for `library/api/`. Zensical
-  supports mkdocstrings natively: the `plugins.mkdocstrings` block in `mkdocs.yml` is
-  mapped onto its Markdown extension. Zensical ignores mkdocstrings' `watch`, and
-  sources outside the project are not watched in preview.
-- Mermaid needs no plugin: the `pymdownx.superfences` custom fence named `mermaid`
-  (class `mermaid`) renders it in both Zensical and Material.
-- Search is built in to Zensical (enabled even if not listed); `search` stays in
-  `plugins` for the MkDocs fallback.
+- **mkdocstrings 1.0.8 + mkdocstrings-python 2.0.10** generate the content under `library/api/`.
+  Zensical maps the `plugins.mkdocstrings` block in `mkdocs.yml` to its built-in Markdown
+  extension. It ignores the mkdocstrings `watch` option, so the preview does not monitor sources
+  outside the project.
+- The custom `pymdownx.superfences` fence named `mermaid` (class `mermaid`) renders Mermaid
+  diagrams in both Zensical and Material without a separate plugin.
+- Zensical enables search by default. Keep `search` in `plugins` for the MkDocs fallback.
 
-All three are pinned in the `docs` extra of `pyproject.toml`.
+The `docs` extra in `pyproject.toml` pins all three package versions.
 
 ## Build, serve, check
 
@@ -32,11 +31,11 @@ uv venv .docs-venv && uv pip install --python .docs-venv -e '.[docs]'
 .docs-venv/bin/python docs/_tools/check_kernel_links.py   # needs network
 ```
 
-`zensical build --strict` aborts on any warning (broken link, missing nav target).
-`zensical serve --strict` is accepted but currently unsupported, so always confirm
-with a strict build.
+`zensical build --strict` stops on any warning, including a broken link or a missing navigation
+target. Although `zensical serve --strict` accepts the option, it does not currently enforce it.
+Always verify the site with a strict build.
 
-Fallback, proving the content does not depend on Zensical alone:
+Use the following fallback build to verify that the content also works without Zensical.
 
 ```sh
 uv venv .mkdocs-venv
@@ -46,30 +45,30 @@ uv pip install --python .mkdocs-venv -e . 'mkdocs-material==9.7.*' 'mkdocs<2' 'm
 
 ## Why no plugins besides mkdocstrings
 
-Zensical implements a fixed list of MkDocs plugins itself and runs no arbitrary
-plugin code, and MkDocs 2.0 drops the plugin system entirely. So the site uses only
-`search` and `mkdocstrings`, which both toolchains support. Anything dynamic is a
-standalone script whose output is committed and checked for freshness:
+Zensical implements a fixed set of MkDocs plugins and cannot run arbitrary plugin code. MkDocs
+2.0 removes the plugin system entirely. The site uses only `search` and `mkdocstrings`, which
+both toolchains support. Standalone scripts generate the dynamic content. The repository
+includes their output, and the tests check that it is up to date.
 
 | Script | Writes | Source of truth |
 |---|---|---|
-| `gen_cli_reference.py` | `usage/cli-reference.md` | the click group `pakunoda.cli:main` |
+| `gen_cli_reference.py` | `usage/cli-reference.md` | the Click group `pakunoda.cli:main` |
 | `gen_layout_tables.py` | `no-btf/reference/anchor-rules.md`, `no-btf/reference/accessor-members.md` | `recovery/layout/rules.py::ANCHOR_RULES`, the bundled accessor model |
-| `gen_thresholds.py` | `reference/thresholds.md` | the registry in `thresholds.py`, which imports every constant's live value; `measurements.json` when present |
+| `gen_thresholds.py` | `reference/thresholds.md` | the registry in `thresholds.py`, which imports the current value of each constant, and `measurements.json` when available |
 | `inventory.py` | nothing (imported) | the expected symbol and field pages |
-| `check_kernel_links.py` | nothing | verifies every elixir link against the kernel source |
+| `check_kernel_links.py` | nothing | checks each Elixir link against the kernel source |
 
-Every generator takes `--check` and exits 1 when the committed page is stale.
-`tests/docs/` runs the same checks offline in the normal test suite.
+Each generator accepts `--check` and exits with status 1 if the stored page is out of date. The
+standard test suite runs the same checks offline in `tests/docs/`.
 
 ## Writing per-item pages
 
 Copy `templates/symbol_page.md` to `docs/no-kallsyms/symbols/<slug>.md` or
-`templates/field_page.md` to `docs/no-btf/fields/<struct>.<member>.md`. The slug must
-be one `inventory.py` lists (`python docs/_tools/inventory.py` prints them all), and
-the front-matter `source:` and `tests:` paths must exist.
+`templates/field_page.md` to `docs/no-btf/fields/<struct>.<member>.md`. Run
+`python docs/_tools/inventory.py` to list the valid slugs. Choose one from `inventory.py` and
+verify that every path in the `source:` and `tests:` fields of the front matter exists.
 
-Kernel links use the reference version v6.12 and name the identifier in the link
-text, so the checker can confirm the line:
+Link each kernel identifier to its definition in v6.12. Include the identifier in the link text
+so the checker can verify the line, as in
 ``[`init_task`](https://elixir.bootlin.com/linux/v6.12/source/init/init_task.c#L65)``.
-Use `#L<a>-L<b>` for a range. For `struct foo` or `foo.bar` the last token is checked.
+Use `#L<a>-L<b>` for a range. For `struct foo` or `foo.bar`, the checker verifies the last token.
