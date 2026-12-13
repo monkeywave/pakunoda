@@ -12,19 +12,11 @@ the image. If BTF or kallsyms is missing, it can use the kernel's
 can also use a [donor](reference/glossary.md#donor) profile from the same or a closely matching
 build.
 
-```mermaid
----
-config:
-  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
-  themeVariables: {fontSize: 13px}
----
-flowchart LR
-    dump["Memory image<br/>(raw, LiME, ELF core, VMware)"] --> pak["pakunoda extract"]
-    pak --> isf["ISF profile<br/>(*.isf.json)"]
-    isf --> vol["Volatility 3<br/>-s &lt;symbols dir&gt;"]
-    dump --> vol
-    vol --> out["linux.pslist, linux.lsmod, ..."]
-```
+![From a memory image to Volatility 3: Pakunoda locates linux_banner, recovers kallsyms names and BTF types, completes the missing symbols and builds the ISF, whose five sections Volatility 3 loads to analyse the same image](assets/diagrams/overview-pipeline.svg)
+
+`pakunoda extract` works in four phases. It locates the banner, recovers the symbol names from
+kallsyms and the types from BTF, completes the symbols that kallsyms omits and builds the ISF.
+Volatility 3 then loads the profile with `-s <symbols dir>` and analyses the same image.
 
 <div class="grid cards" markdown>
 

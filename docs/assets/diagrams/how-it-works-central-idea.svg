@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 422" width="800" height="422" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Three self-describing kernel artefacts and the ISF sections each one fills</title>
+  <desc id="d">Left, a panel for a Linux memory image, headed kernel read-only data for its solid boxes, holds three rows, one for each artefact the kernel embeds to describe itself. First row: BTF, type information; it needs CONFIG_DEBUG_INFO_BTF=y, upstream since 5.2 and backported by RHEL 8 to 4.18. A dashed box under it gives what replaces BTF when it is absent: the OFFSET() and SIZE() lines of the vmcoreinfo note, layout recovery from the image, or an external donor profile. Second row: kallsyms, names to addresses; it needs CONFIG_KALLSYMS and holds data symbols only with CONFIG_KALLSYMS_ALL=y. A dashed box under it gives what replaces the missing names when kallsyms is text-only or absent: the SYMBOL() lines of the vmcoreinfo note, the __ksymtab export table and the pointers of init_task. Third row: linux_banner, the release string "Linux version …", present in every kernel; it has no dashed box. Right, the five top-level sections of a Volatility 3 ISF, Intermediate Symbol Format 6.2.0, in their order. metadata holds the format, producer and provenance and is written by Pakunoda itself; no arrow enters it. base_types holds sizes, signedness and byte order, user_types struct and union layouts, enums named constants, and symbols link-time addresses; a small note says each symbol's type resolves in the same profile, as a base type, an array or a user type. Under symbols, joined to it by a line, sits constant_data in symbols.linux_banner: the banner bytes Volatility matches against the image. Arrows: one line leaves the BTF row and splits on a vertical bus into three arrows, to base_types, user_types and enums; BTF gives no addresses. One arrow goes from the kallsyms row to symbols, labelled minus KASLR slide, because the ISF stores link-time addresses; kallsyms gives no types. One arrow goes from the banner row to constant_data; the banner does not go to metadata. Each dashed box joins its row's outgoing line with a thin dashed line, so a section is filled from the artefact or, when the artefact is missing, from what replaces it. Footer: by default, each recovery step checks its result against the image or declines. Legend: solid, read from the artefact; dashed, recovered when it is missing.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .cell { fill: none; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <!-- Left panel: the memory image -->
+  <rect class="cell" x="20" y="20" width="320" height="350"/>
+  <rect class="word" x="34" y="30" width="16" height="22"/>
+  <path class="cell" d="M29,35 H34 M29,41 H34 M29,47 H34 M50,35 H55 M50,41 H55 M50,47 H55"/>
+  <text x="64" y="40" class="lbl">Linux memory image</text>
+  <text x="64" y="55" class="small">kernel read-only data (solid boxes)</text>
+
+  <!-- Row 1: BTF -->
+  <rect class="sym" x="30" y="74" width="300" height="60"/>
+  <text x="40" y="92" class="lbl">BTF</text>
+  <text x="140" y="92">type information</text>
+  <text x="40" y="109" class="small">needs CONFIG_DEBUG_INFO_BTF=y</text>
+  <text x="40" y="123" class="small">upstream since 5.2; RHEL 8 backport: 4.18</text>
+  <rect class="dash" x="46" y="140" width="284" height="38"/>
+  <text x="56" y="156" class="small">if absent: vmcoreinfo OFFSET()/SIZE(),</text>
+  <text x="56" y="170" class="small">layout recovery or an external donor</text>
+
+  <!-- Row 2: kallsyms -->
+  <rect class="sym" x="30" y="195" width="300" height="60"/>
+  <text x="40" y="213" class="lbl">kallsyms</text>
+  <text x="140" y="213">names → addresses</text>
+  <text x="40" y="230" class="small">needs CONFIG_KALLSYMS; data symbols</text>
+  <text x="40" y="244" class="small">only with CONFIG_KALLSYMS_ALL=y</text>
+  <rect class="dash" x="46" y="261" width="284" height="38"/>
+  <text x="56" y="277" class="small">if text-only or absent: vmcoreinfo</text>
+  <text x="56" y="291" class="small">SYMBOL(), __ksymtab, init_task pointers</text>
+
+  <!-- Row 3: linux_banner -->
+  <rect class="sym" x="30" y="316" width="300" height="44"/>
+  <text x="40" y="334" class="lbl">linux_banner</text>
+  <text x="140" y="334">release string</text>
+  <text x="40" y="350" class="small">"Linux version …"; present in every kernel</text>
+
+  <!-- Right: the ISF sections -->
+  <text x="470" y="40" class="lbl">Volatility 3 ISF</text>
+  <text x="470" y="55" class="small">Intermediate Symbol Format 6.2.0</text>
+  <path class="cell" d="M470,62 H790"/>
+
+  <rect class="word" x="470" y="70" width="96" height="26"/>
+  <text x="518" y="87" class="lbl" text-anchor="middle">metadata</text>
+  <text x="578" y="87">format, producer, provenance</text>
+  <text x="578" y="101" class="small">written by Pakunoda</text>
+
+  <rect class="word" x="470" y="108" width="96" height="26"/>
+  <text x="518" y="125" class="lbl" text-anchor="middle">base_types</text>
+  <text x="578" y="125">sizes, signedness, byte order</text>
+
+  <rect class="word" x="470" y="140" width="96" height="26"/>
+  <text x="518" y="157" class="lbl" text-anchor="middle">user_types</text>
+  <text x="578" y="157">struct and union layouts</text>
+
+  <rect class="word" x="470" y="172" width="96" height="26"/>
+  <text x="518" y="189" class="lbl" text-anchor="middle">enums</text>
+  <text x="578" y="189">named constants</text>
+
+  <rect class="word" x="470" y="212" width="96" height="26"/>
+  <text x="518" y="229" class="lbl" text-anchor="middle">symbols</text>
+  <text x="578" y="229">link-time addresses</text>
+  <text x="578" y="243" class="small">each type resolves in this profile</text>
+
+  <path class="cell" d="M510,238 V325"/>
+  <rect class="word" x="486" y="325" width="112" height="26"/>
+  <text x="542" y="342" class="lbl" text-anchor="middle">constant_data</text>
+  <text x="610" y="342">bytes Volatility matches</text>
+  <text x="610" y="356" class="small">in symbols.linux_banner</text>
+
+  <!-- BTF: one line into a bus, three arrows -->
+  <path class="ln" d="M330,104 H412 Q420,104 420,112 V177 Q420,185 428,185 H470" marker-end="url(#a)"/>
+  <path class="ln" d="M420,121 H470" marker-end="url(#a)"/>
+  <path class="ln" d="M420,153 H470" marker-end="url(#a)"/>
+  <path class="dash" d="M330,159 H358 V104"/>
+
+  <!-- kallsyms: to symbols, slide removed -->
+  <path class="ln" d="M330,225 H470" marker-end="url(#a)"/>
+  <text x="374" y="218" class="small">− KASLR slide</text>
+  <path class="dash" d="M330,280 H358 V225"/>
+
+  <!-- banner: to constant_data -->
+  <path class="ln" d="M330,338 H486" marker-end="url(#a)"/>
+
+  <!-- Footer -->
+  <text x="20" y="393" class="small">By default, each recovery step checks its result against the image or declines.</text>
+  <text x="20" y="411" class="small">solid: read from the artefact · dashed: recovered when it is missing</text>
+</svg>

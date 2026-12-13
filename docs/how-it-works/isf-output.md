@@ -11,22 +11,10 @@ validates each profile against the JSON schema in
 
 ## The five sections
 
-```mermaid
----
-config:
-  flowchart: {nodeSpacing: 24, rankSpacing: 28, padding: 6}
-  themeVariables: {fontSize: 13px}
----
-flowchart LR
-    ISF[ISF JSON] --> M[metadata: format, producer, sources]
-    ISF --> B[base_types: int, char, pointer, long ...]
-    ISF --> U[user_types: structs and unions with field offsets]
-    ISF --> E[enums: constants and their base type]
-    ISF --> S[symbols: link-time address and type]
-    S -->|type refers to| U
-    U -->|fields refer to| B
-    E -->|base refers to| B
-```
+The numbers mark the five sections. The arrows show which section resolves a reference: the
+type of `init_task` names a user type, and pointer fields and enum bases refer to base types.
+
+![An abbreviated ISF profile in JSON with numbered markers on its five sections, metadata, base_types, user_types, enums and symbols, and arrows showing that the type of init_task names a user type and that pointer fields and enum bases refer to base_types](../assets/diagrams/isf-output-annotated.svg)
 
 The schema requires all five keys at the top level, even for empty sections. In memory,
 `TypeStore.to_isf_dict` creates them in the order `metadata`, `base_types`, `user_types`,

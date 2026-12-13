@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 424" width="800" height="424" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">An abbreviated ISF profile with its five top-level sections numbered</title>
+  <desc id="d">An abbreviated Volatility 3 ISF profile is set as JSON text between two horizontal rules; all values are illustrative. Five numbered badges in one column at the right mark the first line of each top-level section, in the order the profile is built. Badge 1, metadata, which Pakunoda writes itself: format 6.2.0; a producer block named dwarf2json, version 0.9.0, with Pakunoda's own name, its version and the KASLR shift nested under the key pakunoda; and the sources, symbols from kallsyms and types from the vmlinux BTF. Badge 2, base_types: int, 4 bytes, signed, of kind int, and pointer, 8 bytes with little-endian byte order. Badge 3, user_types: struct list_head, 16 bytes, whose field next has type pointer to struct list_head at offset 0, and task_struct, elided. Badge 4, enums: mod_mem_type, 4 bytes, with base int and the constants MOD_TEXT 0 and MOD_DATA 1. Badge 5, symbols: init_task at address 18446744071608273216 with type struct task_struct, and linux_banner, whose constant_data holds the banner bytes in base64, beginning TGludXggdmVyc2lvbiA2, which decodes to "Linux version 6". Symbol addresses are link-time addresses, with the KASLR slide removed, written as decimal integers; the one shown is illustrative. Three arrows show references between sections. In the left gutter, one runs from the list_head field type of kind pointer up to the pointer base type, labelled pointer size, and one runs from the enum's base int up to base_types, labelled base type. On the right, one runs from init_task's type up to the task_struct entry in user_types, labelled names a user type. A legend below the listing repeats the sections: 1 metadata, format, producer and provenance; 2 base_types, sizes, signedness and byte order; 3 user_types, struct and union layouts and field offsets; 4 enums, named constants and their base type; 5 symbols, link-time addresses, types and the banner bytes. A footnote says the key order is the order in which the profile is built, and that Pakunoda writes the file with sorted keys.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .badge { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="20" y="24" class="lbl">An ISF profile, abbreviated</text>
+  <text x="20" y="40" class="small">values illustrative</text>
+
+  <!-- listing rules -->
+  <path class="ln" d="M20,50 L784,50 M20,352 L784,352"/>
+
+  <!-- the JSON, one text element per line -->
+  <g xml:space="preserve">
+    <text x="150" y="68">{</text>
+    <text x="150" y="84">  <tspan class="lbl">"metadata"</tspan>: {"format": "6.2.0",</text>
+    <text x="150" y="100">    "producer": {"name": "dwarf2json", "version": "0.9.0", …,</text>
+    <text x="150" y="116">      "pakunoda": {"name": "pakunoda", …, "kaslr_shift": …, …}},</text>
+    <text x="150" y="132">    "linux": {"symbols": [{"kind": "system-map", "name": "kallsyms"}],</text>
+    <text x="150" y="148">              "types": [{"kind": "dwarf", "name": "vmlinux_btf"}]}},</text>
+    <text x="150" y="164">  <tspan class="lbl">"base_types"</tspan>: {"int": {"size": 4, "signed": true, "kind": "int", …},</text>
+    <text x="150" y="180">    "pointer": {"size": 8, …, "endian": "little"}, …},</text>
+    <text x="150" y="196">  <tspan class="lbl">"user_types"</tspan>: {"list_head": {"kind": "struct", "size": 16,</text>
+    <text x="150" y="212">      "fields": {"next": {"type": {"kind": "pointer", "subtype":</text>
+    <text x="150" y="228">          {"kind": "struct", "name": "list_head"}}, "offset": 0}, …}},</text>
+    <text x="150" y="244">    "task_struct": {…}, …},</text>
+    <text x="150" y="260">  <tspan class="lbl">"enums"</tspan>: {"mod_mem_type": {"size": 4, "base": "int",</text>
+    <text x="150" y="276">      "constants": {"MOD_TEXT": 0, "MOD_DATA": 1, …}}, …},</text>
+    <text x="150" y="292">  <tspan class="lbl">"symbols"</tspan>: {"init_task": {"address": 18446744071608273216,</text>
+    <text x="150" y="308">      "type": {"kind": "struct", "name": "task_struct"}},</text>
+    <text x="150" y="324">    "linux_banner": {…, "constant_data": "TGludXggdmVyc2lvbiA2…"}, …}</text>
+    <text x="150" y="340">}</text>
+  </g>
+
+  <!-- reference arrows, broken where their label sits -->
+  <path class="ln" d="M160,256 L35,256 Q30,256 30,251 L30,165 Q30,160 35,160 L59,160 M126,160 L158,160" marker-end="url(#a)"/>
+  <text x="64" y="164" class="small">base type</text>
+  <path class="ln" d="M189,208 L49,208 Q44,208 44,203 L44,181 Q44,176 49,176 L59,176 M145,176 L173,176" marker-end="url(#a)"/>
+  <text x="64" y="180" class="small">pointer size</text>
+  <path class="ln" d="M570,304 L590,304 Q595,304 595,299 L595,245 Q595,240 590,240 L532,240 M414,240 L351,240" marker-end="url(#a)"/>
+  <text x="420" y="244" class="small">names a user type</text>
+
+  <!-- section badges -->
+  <rect class="badge" x="668" y="72" width="18" height="16" rx="8"/>
+  <text x="674" y="84" class="small">1</text>
+  <rect class="badge" x="668" y="152" width="18" height="16" rx="8"/>
+  <text x="674" y="164" class="small">2</text>
+  <rect class="badge" x="668" y="184" width="18" height="16" rx="8"/>
+  <text x="674" y="196" class="small">3</text>
+  <rect class="badge" x="668" y="248" width="18" height="16" rx="8"/>
+  <text x="674" y="260" class="small">4</text>
+  <rect class="badge" x="668" y="280" width="18" height="16" rx="8"/>
+  <text x="674" y="292" class="small">5</text>
+
+  <!-- legend -->
+  <rect class="badge" x="20" y="360" width="18" height="16" rx="8"/>
+  <text x="26" y="372" class="small">1</text>
+  <text x="46" y="372" class="small"><tspan class="lbl">metadata</tspan>: format, producer, provenance</text>
+  <rect class="badge" x="20" y="379" width="18" height="16" rx="8"/>
+  <text x="26" y="391" class="small">2</text>
+  <text x="46" y="391" class="small"><tspan class="lbl">base_types</tspan>: sizes, signedness, byte order</text>
+  <rect class="badge" x="20" y="398" width="18" height="16" rx="8"/>
+  <text x="26" y="410" class="small">3</text>
+  <text x="46" y="410" class="small"><tspan class="lbl">user_types</tspan>: struct and union layouts, field offsets</text>
+  <rect class="badge" x="392" y="360" width="18" height="16" rx="8"/>
+  <text x="398" y="372" class="small">4</text>
+  <text x="418" y="372" class="small"><tspan class="lbl">enums</tspan>: named constants, base type</text>
+  <rect class="badge" x="392" y="379" width="18" height="16" rx="8"/>
+  <text x="398" y="391" class="small">5</text>
+  <text x="418" y="391" class="small"><tspan class="lbl">symbols</tspan>: link-time addresses, types, banner bytes</text>
+  <text x="392" y="410" class="small">Key order as built; Pakunoda writes the file with sorted keys.</text>
+</svg>

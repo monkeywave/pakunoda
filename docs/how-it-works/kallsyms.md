@@ -16,6 +16,10 @@ runtime, `kernel/kallsyms.c` reads it
 Like [BTF](../reference/glossary.md#btf), kallsyms resides in the read-only data near the
 banner.
 
+The figure shows what a decoded table provides and how its entries become ISF symbols.
+
+![Four decoded kallsyms entries with runtime address, type letter and name: two text symbols that every table holds and two data symbols that only a CONFIG_KALLSYMS_ALL=y table holds, and the ISF symbols entries with link-time addresses after the KASLR slide is removed](../assets/diagrams/kallsyms-symbols-to-isf.svg)
+
 ## The tables
 
 The kernel stores kallsyms in a sequence of arrays and individual values. For v6.12, `write_src`

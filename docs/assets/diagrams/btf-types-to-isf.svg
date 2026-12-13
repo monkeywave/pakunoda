@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 270" width="700" height="270" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">BTF type records and the ISF entries they become</title>
+  <desc id="d">Left, four .BTF type records in bpftool-like form; the type ids are illustrative. Record 1 is INT 'int', size 4, signed. Record 2 is STRUCT 'list_head', size 16, with two members: 'next' of type id 3 at bit offset 0 and 'prev' of type id 3 at bit offset 64. Record 3 is PTR to type id 2. Record 4 is ENUM 'pid_type', size 4, with five enumerators, the first PIDTYPE_PID with value 0. Arrows in the left margin show that records refer to each other by type id: both members of record 2 point to record 3, the PTR, and record 3 points back to record 2. The PTR has no ISF entry of its own; it becomes the field's pointer type. Right, the ISF entries the records become, joined by arrows. Record 1 becomes base_types "int" with kind int, size 4, signed true and endian little. Record 2 becomes user_types "list_head" with kind struct, size 16 and fields next at offset 0, whose type is a pointer, and prev at offset 8; the byte offset is the bit offset divided by 8. Record 4 becomes enums "pid_type" with size 4, base "unsigned int" and constants starting with PIDTYPE_PID 0; kind_flag 0 gives the base unsigned int. BTF holds layouts, not addresses: its DATASEC records give only offsets within a section, and it carries no release string.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <!-- Headers -->
+  <text x="20" y="20" class="lbl">.BTF type records</text>
+  <text x="153" y="20" class="small">(type ids illustrative)</text>
+  <text x="430" y="20" class="lbl">ISF entries</text>
+
+  <!-- BTF records -->
+  <rect class="word" x="38" y="32" width="252" height="24"/>
+  <text x="46" y="48" class="small">[1] INT 'int' size=4 SIGNED</text>
+
+  <rect class="word" x="38" y="64" width="252" height="52"/>
+  <text x="46" y="80" class="small">[2] STRUCT 'list_head' size=16 vlen=2</text>
+  <text x="62" y="94" class="small">'next' type_id=3 bits_offset=0</text>
+  <text x="62" y="108" class="small">'prev' type_id=3 bits_offset=64</text>
+
+  <rect class="word" x="38" y="124" width="140" height="24"/>
+  <text x="46" y="140" class="small">[3] PTR → type_id=2</text>
+  <text x="188" y="134" class="small">no entry of its own; becomes</text>
+  <text x="188" y="147" class="small">the field's pointer type</text>
+
+  <rect class="word" x="38" y="164" width="252" height="40"/>
+  <text x="46" y="180" class="small">[4] ENUM 'pid_type' size=4 vlen=5</text>
+  <text x="62" y="194" class="small">'PIDTYPE_PID' val=0 …</text>
+
+  <!-- Type-id references (left margin) -->
+  <path class="ln" d="M38,90 L28,90 L28,133 L36,133" marker-end="url(#a)"/>
+  <path class="ln" d="M38,104 L28,104"/>
+  <path class="ln" d="M38,142 L18,142 L18,72 L36,72" marker-end="url(#a)"/>
+
+  <text x="20" y="224" class="small">records refer to each other by type id</text>
+  <text x="20" y="242" class="small">Layouts, not addresses: DATASEC gives only</text>
+  <text x="20" y="256" class="small">section offsets; there is no release string.</text>
+
+  <!-- ISF entries -->
+  <rect class="word" x="430" y="32" width="252" height="50"/>
+  <text x="438" y="47" class="small lbl">base_types</text>
+  <text x="438" y="61" class="small">"int": {"size": 4, "signed": true,</text>
+  <text x="451" y="74" class="small">"kind": "int", "endian": "little"}</text>
+
+  <rect class="word" x="430" y="90" width="252" height="90"/>
+  <text x="438" y="105" class="small lbl">user_types</text>
+  <text x="438" y="119" class="small">"list_head": {"kind": "struct",</text>
+  <text x="451" y="132" class="small">"size": 16, "fields": {</text>
+  <text x="463" y="145" class="small">"next": {"offset": 0, "type":</text>
+  <text x="476" y="158" class="small">{"kind": "pointer", …}},</text>
+  <text x="463" y="171" class="small">"prev": {"offset": 8, …}}}</text>
+
+  <rect class="word" x="430" y="188" width="252" height="63"/>
+  <text x="438" y="203" class="small lbl">enums</text>
+  <text x="438" y="217" class="small">"pid_type": {"size": 4,</text>
+  <text x="451" y="230" class="small">"base": "unsigned int",</text>
+  <text x="451" y="243" class="small">"constants": {"PIDTYPE_PID": 0, …}}</text>
+
+  <!-- Record to entry -->
+  <path class="ln" d="M290,44 L428,44" marker-end="url(#a)"/>
+  <path class="ln" d="M290,100 L428,100" marker-end="url(#a)"/>
+  <text x="298" y="79" class="small">offset =</text>
+  <text x="298" y="92" class="small">bits_offset ÷ 8</text>
+  <path class="ln" d="M290,196 L428,196" marker-end="url(#a)"/>
+  <text x="298" y="175" class="small">kind_flag 0 →</text>
+  <text x="298" y="188" class="small">unsigned int</text>
+</svg>

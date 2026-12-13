@@ -16,11 +16,27 @@ The read-only data of a Linux kernel can contain three artefacts that describe t
   `CONFIG_DEBUG_INFO_BTF=y`, the kernel stores this information in the
   [`.BTF`](https://elixir.bootlin.com/linux/v6.12/source/include/asm-generic/vmlinux.lds.h#L639)
   section. See [BTF](btf.md).
+
+    ![Four BTF type records, an INT, a STRUCT list_head with two members, a PTR and an ENUM, linked by type id, and the base_types, user_types and enums entries they become in the ISF, with bit offsets divided by eight into byte offsets](../assets/diagrams/btf-types-to-isf.svg)
+
 - **[kallsyms](../reference/glossary.md#kallsyms)** maps symbol names to addresses. The kernel
   uses this compressed table to print stack traces. For the encoding, see
   [kallsyms](kallsyms.md).
+
+    ![Four decoded kallsyms entries with runtime address, type letter and name: two text symbols that every table holds and two data symbols that only a CONFIG_KALLSYMS_ALL=y table holds, and the ISF symbols entries with link-time addresses after the KASLR slide is removed](../assets/diagrams/kallsyms-symbols-to-isf.svg)
+
 - **`linux_banner`** contains the "Linux version ..." string that identifies the kernel release.
   Volatility uses the banner to match a profile to an image. See [Linux banner](banner.md).
+
+Pakunoda translates the three artefacts into the five sections of an ISF profile. The figure
+shows which section each artefact fills and which sources replace an artefact that is missing.
+
+![Three artefacts in the kernel's read-only data, BTF, kallsyms and linux_banner, each with the sources that replace it when it is missing, and arrows to the ISF sections they fill: BTF to base_types, user_types and enums, kallsyms to symbols, and the banner to the constant_data of linux_banner; Pakunoda writes metadata itself](../assets/diagrams/how-it-works-central-idea.svg)
+
+The abbreviated profile below shows the result. The numbers mark the five sections, which
+[ISF output](isf-output.md) describes in detail.
+
+![An abbreviated ISF profile in JSON with numbered markers on its five sections, metadata, base_types, user_types, enums and symbols, and arrows showing that the type of init_task names a user type and that pointer fields and enum bases refer to base_types](../assets/diagrams/isf-output-annotated.svg)
 
 If the image contains all three artefacts, Pakunoda can read their contents and translate them
 into the ISF format. Otherwise, it tries to recover the missing information. By default, each

@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 236" width="700" height="236" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">Decoded kallsyms entries and the ISF symbols they become</title>
+  <desc id="d">Left, four entries of a decoded kallsyms table as /proc/kallsyms prints them, with runtime addresses; all addresses are illustrative. Two text entries, available in every table: ffffffff9f000000 T _stext and ffffffff9f34a1b0 T kfree. Two data entries, drawn dashed because the table holds them only with CONFIG_KALLSYMS_ALL=y: ffffffffa0193200 R linux_banner and ffffffffa0c10940 D init_task. An arrow from the data entries to the right is labelled minus KASLR slide 0x1e000000: subtracting the slide turns each runtime address into its link-time address. Right, the ISF symbols, with link-time addresses written as decimal integers: "linux_banner" with address 18446744071597273600, which is 0xffffffff82193200, and "init_task" with address 18446744071608273216, which is 0xffffffff82c10940, and type struct task_struct. The text entries also become ISF symbols but are not drawn on the right. Footer: kallsyms gives a name, a type letter and an address, but no size and no C type; the symbol's ISF type comes from BTF and what Volatility expects.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+
+  <!-- Headers -->
+  <text x="20" y="20" class="lbl">kallsyms, decoded</text>
+  <text x="20" y="34" class="small">as /proc/kallsyms prints it</text>
+  <text x="20" y="47" class="small">(runtime addresses, illustrative)</text>
+  <text x="430" y="20" class="lbl">ISF symbols</text>
+  <text x="430" y="34" class="small">link-time addresses, in decimal</text>
+
+  <!-- Text entries -->
+  <text x="20" y="66" class="small">text: in every table</text>
+  <rect class="word" x="20" y="72" width="242" height="22"/>
+  <rect class="word" x="20" y="94" width="242" height="22"/>
+  <text x="28" y="87">ffffffff9f000000 T _stext</text>
+  <text x="28" y="109">ffffffff9f34a1b0 T kfree</text>
+
+  <!-- Data entries -->
+  <text x="20" y="136" class="small">data: only with CONFIG_KALLSYMS_ALL=y</text>
+  <rect class="dash" x="20" y="142" width="242" height="22"/>
+  <rect class="dash" x="20" y="164" width="242" height="22"/>
+  <text x="28" y="157">ffffffffa0193200 R linux_banner</text>
+  <text x="28" y="179">ffffffffa0c10940 D init_task</text>
+  <path class="dash" d="M266,143 L272,143 L272,185 L266,185"/>
+
+  <!-- Slide removal -->
+  <path class="ln" d="M272,164 L330,164 L330,75 L428,75" marker-end="url(#a)"/>
+  <path class="ln" d="M330,144 L428,144" marker-end="url(#a)"/>
+  <circle cx="330" cy="144" r="2" fill="currentColor"/>
+  <text x="338" y="102" class="small">− KASLR slide</text>
+  <text x="338" y="115" class="small">0x1e000000</text>
+
+  <!-- ISF symbols -->
+  <rect class="word" x="430" y="56" width="252" height="38"/>
+  <text x="438" y="71" class="small">"linux_banner": {"address":</text>
+  <text x="451" y="85" class="small">18446744071597273600, …}</text>
+
+  <rect class="word" x="430" y="104" width="252" height="80"/>
+  <text x="438" y="119" class="small">"init_task": {"address":</text>
+  <text x="451" y="133" class="small">18446744071608273216,</text>
+  <text x="451" y="147" class="small">↑ = 0xffffffff82c10940</text>
+  <text x="451" y="161" class="small">"type": {"kind": "struct",</text>
+  <text x="464" y="175" class="small">"name": "task_struct"}}</text>
+
+  <!-- Footer -->
+  <text x="20" y="210" class="small">kallsyms gives a name, a type letter and an address: no size, no C type.</text>
+  <text x="20" y="224" class="small">The symbol's ISF type comes from BTF and what Volatility expects.</text>
+</svg>

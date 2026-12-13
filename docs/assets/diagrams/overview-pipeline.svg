@@ -1,0 +1,203 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 375" width="800" height="375" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
+  <title id="t">From a memory image to a Volatility 3 profile</title>
+  <desc id="d">The path from a memory image to a Volatility 3 profile, drawn as four bands from left to right. Input: a memory image, shown with a chip icon; raw, LiME, ELF core and VMware images are accepted. An arrow leads from the memory image into the Pakunoda band, which works in four phases. Phase 1, locate: box a, linux_banner, gives the kernel release and is the first anchor. From a, an arrow forks to b and c, because the banner tells Pakunoda where to search. Phase 2, recover: box b, kallsyms, maps names to addresses and may omit data symbols (it holds only text symbols when the kernel is built with KALLSYMS_ALL=n). Box c, BTF, gives type layouts but no addresses. A dashed box under BTF notes that without BTF the types come from the vmcoreinfo note, from layout recovery on the image, or from an external donor profile. Phase 3, complete: arrows from b and from c lead to box d, symbol completion, which recovers missing data symbols from the image: from the vmcoreinfo note, the __ksymtab export table and the pointers in init_task; the arrow from BTF is there because BTF offsets are used to follow those pointers. An arrow leads down from d to the symbol table: kallsyms plus the recovered names, at link-time addresses. Phase 4, construct: the emphasised box, build ISF, has three inputs. An arrow from a runs up and over the top of the Pakunoda band and carries the banner bytes. An arrow from the symbol table carries the symbols. An arrow from c runs along the bottom of the band and carries the types. Build ISF joins types, symbols and banner bytes, checks the result against ISF schema 6.2.0 and runs static checks that Volatility can load it, without running Volatility. Output: from build ISF an arrow fans out to the five sections of the ISF, in their order: metadata, format and producer, written by Pakunoda; base_types, size, signedness and byte order, from BTF; user_types, fields and offsets, from BTF; enums, constants and base type, from BTF; symbols, each symbol's link-time address and type, plus the banner bytes. The symbol addresses are link-time addresses: Pakunoda removes the KASLR slide. Use: the five sections join into box e, where Volatility 3 loads the ISF from the directory given with -s, the symbols directory, and matches it to the image by the banner bytes. An arrow leads from e down to box f, analysis with plugins such as linux.pslist and linux.lsmod. A line labelled "same image" runs from the memory image along the bottom of the figure, under all four bands, up into f: Volatility reads both the ISF and the same memory image.</desc>
+  <style>
+    svg { color: #1f2328; }
+    .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    .sym { fill: currentColor; fill-opacity: 0.1; stroke: currentColor; stroke-width: 1; }
+    .hit { fill: currentColor; fill-opacity: 0.2; stroke: currentColor; stroke-width: 1; }
+    .cell { fill: none; stroke: currentColor; stroke-width: 1; }
+    .ln { stroke: currentColor; stroke-width: 1.1; fill: none; }
+    .dash { stroke: currentColor; stroke-width: 1; fill: none; stroke-dasharray: 4 3; }
+    .badge { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
+    text { fill: currentColor; }
+    .small { font-size: 10.5px; }
+    .lbl { font-weight: 600; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <g transform="scale(0.97087) translate(12 8)">
+
+  <text x="2" y="15" class="lbl">From a memory image to a Volatility 3 profile</text>
+
+  <!-- Bands -->
+  <rect class="word" x="2" y="24" width="76" height="316"/>
+  <rect class="word" x="82" y="24" width="455" height="316"/>
+  <rect class="word" x="541" y="24" width="142" height="316"/>
+  <rect class="word" x="687" y="24" width="111" height="316"/>
+  <text x="10" y="40" class="lbl">Input</text>
+  <text x="90" y="40" class="lbl">Pakunoda</text>
+  <text x="549" y="40" class="lbl">Output: ISF</text>
+  <text x="695" y="40" class="lbl">Use:</text>
+  <text x="695" y="54" class="lbl">Volatility 3</text>
+
+  <!-- Input -->
+  <rect class="cell" x="22" y="108" width="36" height="22" rx="2"/>
+  <path class="ln" d="M28,103 V108 M36,103 V108 M44,103 V108 M52,103 V108 M28,130 V135 M36,130 V135 M44,130 V135 M52,130 V135"/>
+  <rect class="word" x="7" y="147" width="66" height="40"/>
+  <text x="15" y="164">memory</text>
+  <text x="15" y="178">image</text>
+  <text x="10" y="206" class="small">raw</text>
+  <text x="10" y="219" class="small">LiME</text>
+  <text x="10" y="232" class="small">ELF core</text>
+  <text x="10" y="245" class="small">VMware</text>
+
+  <!-- Phase headers -->
+  <text x="142.5" y="54" class="small" text-anchor="middle">Phase 1</text>
+  <text x="142.5" y="66" class="small" text-anchor="middle">locate</text>
+  <text x="262" y="54" class="small" text-anchor="middle">Phase 2</text>
+  <text x="262" y="66" class="small" text-anchor="middle">recover</text>
+  <text x="381.5" y="54" class="small" text-anchor="middle">Phase 3</text>
+  <text x="381.5" y="66" class="small" text-anchor="middle">complete</text>
+  <text x="486" y="54" class="small" text-anchor="middle">Phase 4</text>
+  <text x="486" y="66" class="small" text-anchor="middle">construct</text>
+  <path class="dash" d="M200,46 V70 M324,46 V70 M439,46 V70"/>
+
+  <!-- Phase 1: (a) linux_banner -->
+  <rect class="badge" x="91" y="121" width="18" height="16" rx="8"/>
+  <text x="100" y="133" class="small" text-anchor="middle">a</text>
+  <rect class="sym" x="91" y="140" width="103" height="54"/>
+  <text x="99" y="158">linux_banner</text>
+  <text x="99" y="173" class="small">release</text>
+  <text x="99" y="186" class="small">first anchor</text>
+
+  <!-- Phase 2: (b) kallsyms, (c) BTF, the no-BTF note -->
+  <rect class="badge" x="206" y="87" width="18" height="16" rx="8"/>
+  <text x="215" y="99" class="small" text-anchor="middle">b</text>
+  <rect class="sym" x="206" y="106" width="112" height="66"/>
+  <text x="214" y="124">kallsyms</text>
+  <text x="214" y="139" class="small">name → address</text>
+  <text x="214" y="152" class="small">may omit data</text>
+  <text x="214" y="165" class="small">symbols</text>
+
+  <rect class="badge" x="206" y="180" width="18" height="16" rx="8"/>
+  <text x="215" y="192" class="small" text-anchor="middle">c</text>
+  <rect class="sym" x="206" y="199" width="112" height="53"/>
+  <text x="214" y="217">BTF</text>
+  <text x="214" y="232" class="small">type layouts,</text>
+  <text x="214" y="245" class="small">no addresses</text>
+
+  <rect class="dash" x="206" y="260" width="112" height="61"/>
+  <text x="214" y="276" class="small">no BTF → types</text>
+  <text x="214" y="289" class="small">vmcoreinfo,</text>
+  <text x="214" y="302" class="small">layout recovery</text>
+  <text x="214" y="315" class="small">or a donor</text>
+
+  <!-- Phase 3: (d) symbol completion, symbol table -->
+  <rect class="badge" x="330" y="87" width="18" height="16" rx="8"/>
+  <text x="339" y="99" class="small" text-anchor="middle">d</text>
+  <rect class="sym" x="330" y="106" width="103" height="107"/>
+  <text x="338" y="124">symbol</text>
+  <text x="338" y="138">completion</text>
+  <text x="338" y="153" class="small">missing data</text>
+  <text x="338" y="166" class="small">symbols,</text>
+  <text x="338" y="179" class="small">recovered</text>
+  <text x="338" y="192" class="small">from the</text>
+  <text x="338" y="205" class="small">image</text>
+
+  <rect class="word" x="330" y="241" width="103" height="79"/>
+  <text x="338" y="259">symbol table</text>
+  <text x="338" y="274" class="small">kallsyms +</text>
+  <text x="338" y="287" class="small">recovered,</text>
+  <text x="338" y="300" class="small">link-time</text>
+  <text x="338" y="313" class="small">addresses</text>
+
+  <!-- Phase 4: build ISF, the emphasised step -->
+  <rect class="hit" x="445" y="106" width="82" height="194"/>
+  <text x="453" y="124">build ISF</text>
+  <text x="453" y="146" class="small">types</text>
+  <text x="453" y="159" class="small">+ symbols</text>
+  <text x="453" y="172" class="small">+ banner</text>
+  <text x="465" y="185" class="small">bytes</text>
+  <text x="453" y="228" class="small">check:</text>
+  <text x="453" y="241" class="small">schema</text>
+  <text x="453" y="254" class="small">6.2.0</text>
+  <text x="453" y="274" class="small">Vol3 load</text>
+  <text x="453" y="287" class="small">gates</text>
+
+  <!-- Output: the five ISF sections, in file order -->
+  <rect class="word" x="550" y="48" width="124" height="49"/>
+  <text x="558" y="64" class="lbl">metadata</text>
+  <text x="558" y="77" class="small">format · producer</text>
+  <text x="558" y="90" class="small">from Pakunoda</text>
+
+  <rect class="word" x="550" y="101" width="124" height="62"/>
+  <text x="558" y="117" class="lbl">base_types</text>
+  <text x="558" y="130" class="small">size · signed ·</text>
+  <text x="558" y="143" class="small">endian</text>
+  <text x="558" y="156" class="small">from BTF</text>
+
+  <rect class="word" x="550" y="167" width="124" height="49"/>
+  <text x="558" y="183" class="lbl">user_types</text>
+  <text x="558" y="196" class="small">fields · offsets</text>
+  <text x="558" y="209" class="small">from BTF</text>
+
+  <rect class="word" x="550" y="220" width="124" height="49"/>
+  <text x="558" y="236" class="lbl">enums</text>
+  <text x="558" y="249" class="small">constants · base</text>
+  <text x="558" y="262" class="small">from BTF</text>
+
+  <rect class="word" x="550" y="273" width="124" height="62"/>
+  <text x="558" y="289" class="lbl">symbols</text>
+  <text x="558" y="302" class="small">link-time address</text>
+  <text x="558" y="315" class="small">and type</text>
+  <text x="558" y="328" class="small">+ banner bytes</text>
+
+  <!-- Use: (e) load ISF, (f) analyse -->
+  <rect class="badge" x="696" y="150" width="18" height="16" rx="8"/>
+  <text x="705" y="162" class="small" text-anchor="middle">e</text>
+  <rect class="word" x="696" y="169" width="94" height="66"/>
+  <text x="704" y="187">load ISF</text>
+  <text x="704" y="202" class="small">-s &lt;dir&gt;</text>
+  <text x="704" y="215" class="small">matched by</text>
+  <text x="704" y="228" class="small">the banner</text>
+
+  <rect class="badge" x="696" y="243" width="18" height="16" rx="8"/>
+  <text x="705" y="255" class="small" text-anchor="middle">f</text>
+  <rect class="word" x="696" y="262" width="94" height="66"/>
+  <text x="704" y="280">analyse</text>
+  <text x="704" y="295" class="small">linux.pslist</text>
+  <text x="704" y="308" class="small">linux.lsmod</text>
+  <text x="704" y="321" class="small">…</text>
+
+  <!-- Edges -->
+  <!-- memory image to (a) -->
+  <path class="ln" d="M73,167 H90" marker-end="url(#a)"/>
+  <!-- (a) forks to (b) and (c): the banner tells Pakunoda where to search -->
+  <path class="ln" d="M194,167 H198 V120 H205" marker-end="url(#a)"/>
+  <path class="ln" d="M198,167 V213 H205" marker-end="url(#a)"/>
+  <circle cx="198" cy="167" r="2" fill="currentColor"/>
+  <!-- (a) to build ISF, over the top: the banner bytes -->
+  <path class="ln" d="M181,140 V81 H486 V105" marker-end="url(#a)"/>
+  <text x="172" y="95" class="small" text-anchor="end">banner bytes</text>
+  <!-- (b) to (d); (c) to (d): BTF offsets follow init_task's pointers -->
+  <path class="ln" d="M318,120 H329" marker-end="url(#a)"/>
+  <path class="ln" d="M318,213 H329" marker-end="url(#a)"/>
+  <!-- (c) to build ISF, along the bottom: the types -->
+  <path class="ln" d="M318,240 H323 V332 H508 V301" marker-end="url(#a)"/>
+  <text x="461" y="327" class="small">types</text>
+  <!-- (d) to symbol table to build ISF -->
+  <path class="ln" d="M381.5,213 V240" marker-end="url(#a)"/>
+  <path class="ln" d="M433,262 H444" marker-end="url(#a)"/>
+  <!-- build ISF fans out to the five sections -->
+  <path class="ln" d="M527,192 H533 M533,72 V304"/>
+  <path class="ln" d="M533,72 H549" marker-end="url(#a)"/>
+  <path class="ln" d="M533,132 H549" marker-end="url(#a)"/>
+  <path class="ln" d="M533,192 H549" marker-end="url(#a)"/>
+  <path class="ln" d="M533,245 H549" marker-end="url(#a)"/>
+  <path class="ln" d="M533,304 H549" marker-end="url(#a)"/>
+  <circle cx="533" cy="192" r="2" fill="currentColor"/>
+  <!-- the five sections join into (e) -->
+  <path class="ln" d="M674,72 H679 M674,132 H679 M674,192 H679 M674,245 H679 M674,304 H679 M679,72 V304"/>
+  <path class="ln" d="M679,192 H695" marker-end="url(#a)"/>
+  <circle cx="679" cy="192" r="2" fill="currentColor"/>
+  <!-- (e) to (f) -->
+  <path class="ln" d="M743,235 V261" marker-end="url(#a)"/>
+  <!-- Volatility also reads the same image -->
+  <path class="ln" d="M67,187 V362 H743 V329" marker-end="url(#a)"/>
+  <text x="373" y="354" class="small">same image</text>
+  </g>
+</svg>

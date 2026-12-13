@@ -10,6 +10,10 @@ generated from DWARF contains the same type information. Consequently, if Pakuno
 kernel's BTF, it can construct the type definitions of an [ISF](../reference/glossary.md#isf)
 from the dump alone.
 
+The figure shows how BTF records become entries in the ISF type sections.
+
+![Four BTF type records, an INT, a STRUCT list_head with two members, a PTR and an ENUM, linked by type id, and the base_types, user_types and enums entries they become in the ISF, with bit offsets divided by eight into byte offsets](../assets/diagrams/btf-types-to-isf.svg)
+
 ## Where BTF lives
 
 The linker places BTF in a separate read-only section,
