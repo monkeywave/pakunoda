@@ -1,4 +1,4 @@
-# Pakunoda
+# ![Pakunoda](assets/images/pakunoda-light.png#only-light){ width="500" } ![Pakunoda](assets/images/pakunoda-dark.png#only-dark){ width="500" } { #pakunoda }
 
 Pakunoda reconstructs a Volatility 3 profile ([ISF](reference/glossary.md#isf) JSON) directly
 from a Linux memory image, even for a previously unknown kernel. It requires neither `vmlinux`

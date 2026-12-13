@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 375" width="800" height="375" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" role="img" aria-labelledby="t d">
   <title id="t">From a memory image to a Volatility 3 profile</title>
-  <desc id="d">The path from a memory image to a Volatility 3 profile, drawn as four bands from left to right. Input: a memory image, shown with a chip icon; raw, LiME, ELF core and VMware images are accepted. An arrow leads from the memory image into the Pakunoda band, which works in four phases. Phase 1, locate: box a, linux_banner, gives the kernel release and is the first anchor. From a, an arrow forks to b and c, because the banner tells Pakunoda where to search. Phase 2, recover: box b, kallsyms, maps names to addresses and may omit data symbols (it holds only text symbols when the kernel is built with KALLSYMS_ALL=n). Box c, BTF, gives type layouts but no addresses. A dashed box under BTF notes that without BTF the types come from the vmcoreinfo note, from layout recovery on the image, or from an external donor profile. Phase 3, complete: arrows from b and from c lead to box d, symbol completion, which recovers missing data symbols from the image: from the vmcoreinfo note, the __ksymtab export table and the pointers in init_task; the arrow from BTF is there because BTF offsets are used to follow those pointers. An arrow leads down from d to the symbol table: kallsyms plus the recovered names, at link-time addresses. Phase 4, construct: the emphasised box, build ISF, has three inputs. An arrow from a runs up and over the top of the Pakunoda band and carries the banner bytes. An arrow from the symbol table carries the symbols. An arrow from c runs along the bottom of the band and carries the types. Build ISF joins types, symbols and banner bytes, checks the result against ISF schema 6.2.0 and runs static checks that Volatility can load it, without running Volatility. Output: from build ISF an arrow fans out to the five sections of the ISF, in their order: metadata, format and producer, written by Pakunoda; base_types, size, signedness and byte order, from BTF; user_types, fields and offsets, from BTF; enums, constants and base type, from BTF; symbols, each symbol's link-time address and type, plus the banner bytes. The symbol addresses are link-time addresses: Pakunoda removes the KASLR slide. Use: the five sections join into box e, where Volatility 3 loads the ISF from the directory given with -s, the symbols directory, and matches it to the image by the banner bytes. An arrow leads from e down to box f, analysis with plugins such as linux.pslist and linux.lsmod. A line labelled "same image" runs from the memory image along the bottom of the figure, under all four bands, up into f: Volatility reads both the ISF and the same memory image.</desc>
+  <desc id="d">The path from a memory image to a Volatility 3 profile, drawn as four bands from left to right. Input: a memory image, shown with a chip icon; raw, LiME, ELF core and VMware images are accepted. An arrow leads from the memory image into the Pakunoda band, which works in four phases. Phase 1, locate: the linux_banner box gives the kernel release and is the first anchor. From linux_banner, an arrow forks to kallsyms and BTF, because the banner tells Pakunoda where to search. Phase 2, recover: the kallsyms box maps names to addresses and may omit data symbols (it holds only text symbols when the kernel is built with KALLSYMS_ALL=n). The BTF box gives type layouts but no addresses. A dashed box under BTF notes that without BTF the types come from the vmcoreinfo note, from layout recovery on the image, or from an external donor profile. Phase 3, complete: arrows from kallsyms and from BTF lead to the symbol completion box, which recovers missing data symbols from the image: from the vmcoreinfo note, the __ksymtab export table and the pointers in init_task; the arrow from BTF is there because BTF offsets are used to follow those pointers. An arrow leads down from symbol completion to the symbol table: kallsyms plus the recovered names, at link-time addresses. Phase 4, construct: the emphasised box, build ISF, has three inputs. An arrow from linux_banner runs up and over the top of the Pakunoda band and carries the banner bytes. An arrow from the symbol table carries the symbols. An arrow from BTF runs along the bottom of the band and carries the types. Build ISF joins types, symbols and banner bytes, checks the result against ISF schema 6.2.0 and runs static checks that Volatility can load it, without running Volatility. Output: from build ISF an arrow fans out to the five sections of the ISF, in their order: metadata, format and producer, written by Pakunoda; base_types, size, signedness and byte order, from BTF; user_types, fields and offsets, from BTF; enums, constants and base type, from BTF; symbols, each symbol's link-time address and type, plus the banner bytes. The symbol addresses are link-time addresses: Pakunoda removes the KASLR slide. Use: the five sections join into the load ISF box, where Volatility 3 loads the ISF from the directory given with -s, the symbols directory, and matches it to the image by the banner bytes. An arrow leads from load ISF down to the analyse box, analysis with plugins such as linux.pslist and linux.lsmod. A line labelled "same image" runs from the memory image along the bottom of the figure, under all four bands, up into analyse: Volatility reads both the ISF and the same memory image.</desc>
   <style>
     svg { color: #1f2328; }
     .word { fill: currentColor; fill-opacity: 0.06; stroke: currentColor; stroke-width: 1; }
@@ -57,24 +57,18 @@
   <path class="dash" d="M200,46 V70 M324,46 V70 M439,46 V70"/>
 
   <!-- Phase 1: (a) linux_banner -->
-  <rect class="badge" x="91" y="121" width="18" height="16" rx="8"/>
-  <text x="100" y="133" class="small" text-anchor="middle">a</text>
   <rect class="sym" x="91" y="140" width="103" height="54"/>
   <text x="99" y="158">linux_banner</text>
   <text x="99" y="173" class="small">release</text>
   <text x="99" y="186" class="small">first anchor</text>
 
   <!-- Phase 2: (b) kallsyms, (c) BTF, the no-BTF note -->
-  <rect class="badge" x="206" y="87" width="18" height="16" rx="8"/>
-  <text x="215" y="99" class="small" text-anchor="middle">b</text>
   <rect class="sym" x="206" y="106" width="112" height="66"/>
   <text x="214" y="124">kallsyms</text>
   <text x="214" y="139" class="small">name → address</text>
   <text x="214" y="152" class="small">may omit data</text>
   <text x="214" y="165" class="small">symbols</text>
 
-  <rect class="badge" x="206" y="180" width="18" height="16" rx="8"/>
-  <text x="215" y="192" class="small" text-anchor="middle">c</text>
   <rect class="sym" x="206" y="199" width="112" height="53"/>
   <text x="214" y="217">BTF</text>
   <text x="214" y="232" class="small">type layouts,</text>
@@ -87,8 +81,6 @@
   <text x="214" y="315" class="small">or a donor</text>
 
   <!-- Phase 3: (d) symbol completion, symbol table -->
-  <rect class="badge" x="330" y="87" width="18" height="16" rx="8"/>
-  <text x="339" y="99" class="small" text-anchor="middle">d</text>
   <rect class="sym" x="330" y="106" width="103" height="107"/>
   <text x="338" y="124">symbol</text>
   <text x="338" y="138">completion</text>
@@ -147,16 +139,12 @@
   <text x="558" y="328" class="small">+ banner bytes</text>
 
   <!-- Use: (e) load ISF, (f) analyse -->
-  <rect class="badge" x="696" y="150" width="18" height="16" rx="8"/>
-  <text x="705" y="162" class="small" text-anchor="middle">e</text>
   <rect class="word" x="696" y="169" width="94" height="66"/>
   <text x="704" y="187">load ISF</text>
   <text x="704" y="202" class="small">-s &lt;dir&gt;</text>
   <text x="704" y="215" class="small">matched by</text>
   <text x="704" y="228" class="small">the banner</text>
 
-  <rect class="badge" x="696" y="243" width="18" height="16" rx="8"/>
-  <text x="705" y="255" class="small" text-anchor="middle">f</text>
   <rect class="word" x="696" y="262" width="94" height="66"/>
   <text x="704" y="280">analyse</text>
   <text x="704" y="295" class="small">linux.pslist</text>
