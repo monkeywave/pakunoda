@@ -20,7 +20,7 @@ We will link the supplementary material here once it is available on Zenodo.
 
 | Material | Zenodo record |
 | --- | --- |
-| Symbol completion | Pending |
+| Symbol completion | [https://doi.org/10.5281/zenodo.25253201](https://zenodo.org/records/25253201) |
 | Kernel configurations and major Linux distributions | Pending |
 
 ## Reproducing the results
