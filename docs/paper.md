@@ -20,8 +20,8 @@ We will link the supplementary material here once it is available on Zenodo.
 
 | Material | Zenodo record |
 | --- | --- |
-| Symbol completion | Pending |
-| Kernel configurations and major Linux distributions | Pending |
+| Kernel configurations and major Linux distributions (Evaluation dataset covering all experiments except symbol completion) | [https://doi.org/10.5281/zenodo.25238829](https://zenodo.org/records/25238829) |
+| Symbol completion | [https://doi.org/10.5281/zenodo.25253201](https://zenodo.org/records/25253201) |
 
 ## Reproducing the results
 
