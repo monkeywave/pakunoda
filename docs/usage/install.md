@@ -1,18 +1,19 @@
 # Installation
 
-Pakunoda requires Python 3.10 or later.
-
-## Install from PyPI
-
-In an active Python environment, install the released package with pip.
+Install Pakunoda from [PyPI](https://pypi.org/project/pakunoda/) with pip:
 
 ```bash
-python -m pip install pakunoda
+pip install pakunoda
 ```
 
-To create a virtual environment first, run `python -m venv .venv`. Activate it with
-`source .venv/bin/activate` on Linux or macOS, or `.\.venv\Scripts\Activate.ps1` in
-Windows PowerShell. Use that environment for the install command and the walkthrough.
+Pakunoda requires Python 3.10 or later.
+
+## Use a virtual environment
+
+To keep Pakunoda separate from other Python packages, create a virtual environment with
+`python -m venv .venv`. Activate it with `source .venv/bin/activate` on Linux or macOS, or
+`.\.venv\Scripts\Activate.ps1` in Windows PowerShell. Use that environment for the install
+command and the walkthrough.
 
 ## From the repository
 

@@ -29,7 +29,13 @@ To cite the paper, use the [citation file](CITATION.cff).
 
 ## Installation
 
+```bash
+pip install pakunoda
+```
+
 Requires Python 3.10 or later.
+
+To install from source instead:
 
 ```bash
 git clone https://github.com/monkeywave/pakunoda.git
@@ -37,7 +43,7 @@ cd pakunoda
 pip install -e .
 ```
 
-To run the test suite, install the development extras instead:
+To run the test suite, install the development extras:
 
 ```bash
 pip install -e ".[dev]"
