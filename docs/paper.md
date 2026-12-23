@@ -25,5 +25,7 @@ We will link the supplementary material here once it is available on Zenodo.
 
 ## Reproducing the results
 
-To reproduce the results, use **Pakunoda 1.0.2** and follow the
-[reproduction guide](https://github.com/monkeywave/pakunoda/blob/main/README_ARTIFACT.md).
+Use the **Pakunoda 1.0.2** source and the corresponding evaluation artefacts. The
+[reproduction guide](https://github.com/monkeywave/pakunoda/blob/main/README_ARTIFACT.md)
+tracks development. Its editable installation uses the version in the source directory,
+so check the version before you run the evaluation.

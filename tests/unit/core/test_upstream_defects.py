@@ -254,7 +254,7 @@ class TestTheRecordedDefects:
         assert len(_prel32_summaries((4, 19))) == 2
 
     def test_the_prel32_window_covers_the_pinned_pip_build(self) -> None:
-        """The build ``pyproject.toml`` installs must not report itself clean.
+        """The build the ``reproduce`` extra pins must not report itself clean.
 
         The window opened at 2.27.1 while `DEFAULT_VOL_BUILD` sat at 2.28.2,
         so nothing noticed. It does now: ``volatility3==2.27.0`` carries

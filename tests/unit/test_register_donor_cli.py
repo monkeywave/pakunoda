@@ -361,7 +361,7 @@ class TestTrimmedFixturesSatisfyRequiredTypes:
         assert missing_required_types(store) == ()
         # Named against the contract rather than as a count: this assertion
         # read ``== 23`` and stayed green while the set it guarded was stale
-        # against the Volatility ``pyproject.toml`` pins, which is the defect
+        # against the Volatility ``reproduce`` pins, which is the defect
         # `mandatory_type_class_names` exists to make impossible.
         assert REQUIRED_TYPE_CLASSES == mandatory_type_class_names()  # noqa: SIM300 - operand order kept: R251 does not alter assertion ASTs
         assert "module_sect_attr" in REQUIRED_TYPE_CLASSES

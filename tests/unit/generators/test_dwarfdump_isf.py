@@ -305,7 +305,7 @@ class TestTheRootSet:
 
         A profile is emitted once and read by whichever build the reader has,
         so the emitter takes the union.  ``module_sect_attr`` is the whole
-        reason: mandatory on pip 2.27.0 (which ``pyproject.toml`` pins),
+        reason: mandatory on pip 2.27.0 (pinned by ``reproduce``),
         demoted to ``optional_set_type_class`` from 2.27.1 on, and absent from
         the 2.10.0 arm64 fork's gate entirely.  Its omission made every i386
         donor profile unloadable on the pinned build while loading cleanly on

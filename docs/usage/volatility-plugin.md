@@ -47,11 +47,11 @@ The name `plugin.Extract` refers to the module `plugin.py`. The plugin accepts `
 - Pass algorithm or group names to `--research`. On its own, the option enables nothing. Use
   `--research all` to enable every algorithm.
 
-The first row of the report gives the verdict. If Volatility 3 cannot load the profile, the
-plugin marks it as unusable even when `--output` writes the file.
+The first row gives Pakunoda's verdict. If the profile fails the load checks, the plugin
+marks it as unusable even when `--output` writes the file.
 
-As with other Volatility plugins, use `--single-location` in place of `-f` for a headerless raw
-image (see [Raw dumps and containers](raw-dumps.md)).
+For a headerless image, use `-f` with the file path or `--single-location` with its file URL
+(see [Raw dumps and containers](raw-dumps.md)).
 
 ```bash
 python vol.py -q --plugin-dir <pakunoda>/src/pakunoda/volatility3 \
@@ -91,9 +91,9 @@ stops after reading the configuration and scanning for the banner at most once.
 3. Volatility has no ISF for the dump's banner. If Volatility has no Linux banners in its cache
    or Pakunoda cannot find a banner in the dump, this check also passes and extraction starts.
 
-After extraction, the fourth check (`loadable?`) determines whether Volatility can load the
-profile. If extraction produced no profile or Volatility cannot load it, the automagic stops
-without using or caching a profile.
+After extraction, the fourth check (`loadable?`) examines Pakunoda's
+[assessment of the profile](../library/api/pipeline-result.md#loadability). If there is no
+profile or it fails the checks, the automagic stops without using or caching it.
 
 You can therefore run the usual Volatility command for an unknown kernel without specifying
 `-s`.
@@ -108,10 +108,14 @@ OFFSET (V)      PID  TID  PPID  COMM      ...
 0x9fc341246100  2    2    0     kthreadd  ...
 ```
 
-The automagic stores the profile in `symbols/pakunoda/` under Volatility's cache directory
-(`$XDG_CACHE_HOME/volatility3`, by default `~/.cache/volatility3`). On the next run, Volatility
-finds the profile there and the automagic stops after one banner scan. To remove all profiles it
-created, delete that `pakunoda` directory.
+The automagic stores the profile in `symbols/pakunoda/` under Volatility's cache directory.
+On Linux, this directory defaults to `~/.cache/volatility3` unless you set `XDG_CACHE_HOME`.
+
+Volatility 3 2.28.2 searches the default cache's `symbols` directory on subsequent runs.
+Version 2.27.0 needs this path again when you start a new process. With the default Linux
+cache, pass `-s "$HOME/.cache/volatility3/symbols"`.
+If Volatility indexes the saved profile and the banner matches, the automagic stops after
+one banner scan. To remove the profiles it created, delete the `pakunoda` subdirectory.
 
 If the automagic fails, it logs the failure and lets the plugin continue as it would without
 Pakunoda. Exceptions do not propagate to Volatility.

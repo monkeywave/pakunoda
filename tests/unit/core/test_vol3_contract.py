@@ -521,13 +521,13 @@ class TestPluginContracts:
         assert entries(VOL_STOCK_DEVELOP) == [True]
 
     def test_the_default_build_is_the_pinned_pip_release(self) -> None:
-        """The default grades the Volatility the project installs.
+        """The default grades the Volatility the ``reproduce`` extra pins.
 
         This asserted `VOL_STOCK_DEVELOP` on the argument that x86_64 is
         validated against 2.28.2. The argument was true and the default was
-        still wrong, because `pyproject.toml` pins ``volatility3==2.27.0``: a
-        grader defaulted to a build the project does not install grades a
-        hypothetical, and it graded one -- an i386 profile missing
+        still wrong, because the ``reproduce`` extra pins ``volatility3==2.27.0``
+        and its gate is the strictest: a laxer default hides what that build
+        refuses, and it did hide one -- an i386 profile missing
         ``module_sect_attr`` came back DEGRADED while the pinned build refused
         to construct the symbol table at all.
         """

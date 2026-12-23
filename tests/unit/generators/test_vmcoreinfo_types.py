@@ -190,7 +190,7 @@ class TestMinimumContract:
         what makes the three legs agree, not what makes them differ.
 
         The substantive half: the omitted tombstone was measured to be fatal.
-        ``volatility3==2.27.0`` -- the version ``pyproject.toml`` pins -- binds
+        ``volatility3==2.27.0`` -- the version the ``reproduce`` extra pins -- binds
         the type with a plain ``set_type_class``, so a profile without it dies
         with ``ValueError: Symbol type not in <name> SymbolTable:
         module_sect_attr`` during symbol-table construction. One surplus

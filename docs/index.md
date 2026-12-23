@@ -26,7 +26,15 @@ Volatility 3 then loads the profile with `-s <symbols dir>` and analyses the sam
 
     Install Pakunoda, build a profile and use it with Volatility 3.
 
-    [Quickstart](usage/quickstart.md)
+    [Quickstart](usage/quickstart.md) · [Installation](usage/install.md)
+
+-   **Paper and supplementary material**{ #paper-and-supplementary-material }
+
+    ---
+
+    Find the paper citation and the datasets used to evaluate Pakunoda.
+
+    [Citation and datasets](paper.md)
 
 -   **Understand it**
 
@@ -46,7 +54,3 @@ Volatility 3 then loads the profile with `-s <symbols dir>` and analyses the sam
     [Library](library/index.md)
 
 </div>
-
-## Paper and supplementary material
-
-The [paper and supplementary material](paper.md) page lists the citation and the Zenodo records.

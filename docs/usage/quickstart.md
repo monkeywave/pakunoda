@@ -1,5 +1,13 @@
 # Quickstart
 
+Install Pakunoda with Python 3.10 or later:
+
+```bash
+python -m pip install pakunoda
+```
+
+For virtual environments, source installs and optional extras, see [Installation](install.md).
+
 Use these five commands to list the processes in a memory image. In this example, `memdump.lime`
 is a [LiME](../reference/glossary.md#lime) capture of an x86_64 guest running Ubuntu 22.04 with
 kernel 5.15 and [BTF](../reference/glossary.md#btf) enabled. The output comes from a single run.
@@ -69,9 +77,10 @@ Ready to use with Volatility 3:
 to the profile. For brevity, the example omits the progress messages (e.g.
 `[    0.3s] btf_scan`), the warnings and the `Time:` line that follows the kernel version.
 
-The *ISF document check* shows whether the profile meets the requirements of each Volatility 3
-plugin. Since the check examines only the profile, it cannot establish whether a plugin will
-return correct rows for this image.
+The *ISF document check* compares the profile with Pakunoda's built-in requirements for
+Volatility 3 and selected plugins. During extraction, the measured architecture and the
+kernel configuration can determine which checks apply. The report cannot establish whether
+a plugin will return correct rows for this image.
 
 ## 4. Check the profile
 
@@ -83,16 +92,18 @@ ISF document check: 34 of 35 Volatility 3 plugin contracts complete, 1 degraded,
   ...
 ```
 
-`validate` checks the file against the Volatility 3 ISF schema and prints the same plugin table.
-With `--strict`, warnings cause a non-zero exit status. To display the type and symbol counts
-and the kernel banner, run `pakunoda info` on the ISF.
+`validate` checks the file against the Volatility 3 ISF schema. It produces the same type of
+report using only the profile, so the verdicts can differ. With `--strict`, warnings cause a
+non-zero exit status. To display the type and symbol counts and the kernel banner, run
+`pakunoda info` on the ISF.
 
 ## 5. Run Volatility 3
 
-Specify the directory that contains the ISF as the symbol directory for Volatility 3.
+Listing processes requires [Volatility 3](install.md#volatility-3). Pass the directory that
+contains the ISF to `vol` with `-s`.
 
 ```console
-$ python vol.py -q -s symbols -f memdump.lime linux.pslist.PsList
+$ vol -q -s symbols -f memdump.lime linux.pslist.PsList
 Volatility 3 Framework 2.28.2
 
 OFFSET (V)      PID  TID  PPID  COMM        UID  GID  EUID  EGID  CREATION TIME                    File output
@@ -106,10 +117,10 @@ Use a version of Volatility 3 that supports the kernel in the image. The install
 (`vol`) and the script in a source checkout (`python vol.py`) accept the same arguments.
 
 !!! tip "Headerless images"
-    With `-f`, Volatility recognises LiME and [ELF cores](../reference/glossary.md#elf-core) by
-    their headers. For a VMware `.vmem` file, keep the corresponding `.vmsn` or `.vmss` in the
-    same directory. You can then use `-f` for this image as well. For a flat raw image, specify
-    `--single-location "file:///path/to/memdump.img"`. See
+    Use `-f` for a local file, including a flat raw image. Volatility recognises LiME and supported
+    [ELF64 cores](../reference/glossary.md#elf-core) by their headers. For a VMware `.vmem` file,
+    keep the corresponding `.vmsn` or `.vmss` in the same directory. You can also specify a file
+    URL with `--single-location "file:///path/to/memdump.img"`. See
     [Raw dumps and containers](raw-dumps.md).
 
 !!! warning "Stale Volatility cache"

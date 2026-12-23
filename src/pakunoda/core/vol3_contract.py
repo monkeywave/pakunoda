@@ -91,7 +91,7 @@ ANY_RELEASE = KernelRange()
 VolBuild: TypeAlias = "tuple[int, int, int]"
 
 #: The four Volatility builds the contract models. `VOL_PIP` is what
-#: ``import volatility3`` resolves to in the venv (``pyproject.toml`` pins it) and
+#: the ``reproduce`` extra pins (``volatility3`` tracks current releases) and
 #: is the only build whose type-class gate requires ``module_sect_attr``.
 #: `VOL_LEGACY_CHECKOUT` is the 2.27.1 evaluation checkout; its gate matches
 #: `VOL_STOCK_DEVELOP`'s.
@@ -111,7 +111,7 @@ SUPPORTED_VOL_BUILDS: tuple[VolBuild, ...] = (
 )
 
 #: The build `PLUGIN_CONTRACTS` describes unless a caller says otherwise: pip
-#: 2.27.0, the build the project installs and the strictest of the four. Its
+#: 2.27.0, which the ``reproduce`` extra pins, the strictest of the four. Its
 #: mandatory type-class gate is a superset of every other build's (2.27.1+ demote
 #: ``module_sect_attr`` to optional; the 2.10.0 arm64 fork also omits
 #: ``hlist_head``), so a profile that grades clean here constructs on all four.
@@ -245,10 +245,10 @@ class NamedDescriptor:
 class ShapeDescriptor:
     """A symbol whose kernel type is anonymous, identified by its member names.
 
-    ``tk_core`` is an anonymous ``struct {seq_count seq; struct timekeeper
-    timekeeper;}`` before 6.13, which dwarf2json names by content hash, so only
-    its member shape is portable. Volatility reads ``tk_core.timekeeper`` by
-    member, so whatever name the profile gives the matched struct is correct.
+    From Linux v3.17 to v6.12, ``tk_core`` has an anonymous structure type
+    with members ``seq`` and ``timekeeper``. A name derived from a content hash
+    can vary between builds. Volatility reads ``tk_core.timekeeper`` by member
+    name, so the profile can use its own name for the matching structure.
 
     A shape has no spelling of its own and so no `as_isf`: `resolve_symbol_type`
     takes a *shape_resolver* callable, which the emitter backs with its type
